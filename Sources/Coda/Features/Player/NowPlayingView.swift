@@ -68,6 +68,9 @@ struct NowPlayingView: View {
     @State private var portraitControlsHeight: CGFloat = 320
     @State private var portraitControlsActivityGeneration = 0
     @State private var portraitControlsInteractionActive = false
+    /// One close per presentation: a cover swipe-down can overlap the
+    /// handle-row dismiss drag, and both must not dismiss twice.
+    @State private var closeRequested = false
     /// The page kept behind the large artwork. Closing a panel to the artwork
     /// keeps that panel until its exit finishes; only then do the lyrics load
     /// behind the artwork, so no switch ever passes through them.
@@ -156,6 +159,11 @@ struct NowPlayingView: View {
             await motionCover.load(motionCoverEnabled ? player.currentTrack : nil)
         }
         #endif
+        #if os(iOS)
+        .onChange(of: player.showNowPlaying) { presented in
+            if presented { closeRequested = false }
+        }
+        #endif
         .onChange(of: player.currentTrack?.id) { _ in
             if playlistTrack != nil { playlistTrack = player.currentTrack }
             iPadComments = iPadPanel == .comments
@@ -175,6 +183,12 @@ struct NowPlayingView: View {
 
     private func close() {
         #if os(iOS)
+        guard !closeRequested else { return }
+        closeRequested = true
+        // Safety net: if the page somehow stays up, don't latch forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            if player.showNowPlaying { closeRequested = false }
+        }
         if let dismissNowPlayingAction {
             dismissNowPlayingAction()
         } else {
@@ -653,15 +667,17 @@ struct NowPlayingView: View {
             let displayedFrame = frame.insetBy(dx: pausedInset, dy: pausedInset)
             let motionReady = motionCover.isReady(for: player.currentTrack)
             // On the artwork page the cover itself takes the swipe: left for
-            // the next song, right for the previous one, tap opens the album
-            // (the clear link underneath keeps the same tap). In the lyrics
-            // header it stays display-only so lyric scrolling is untouched.
+            // the next song, right for the previous one, down to close the
+            // player; tapping it does nothing. In the lyrics header the
+            // shared 72pt cover keeps only the downward close, so lyric
+            // scrolling below it is untouched.
             // With a motion cover up the still cover is invisible, but its
             // gesture surface still covers the artwork area and swipes work.
             NowPlayingArtworkSwipe(
                 cardWidth: displayedFrame.width,
                 canGoPrevious: canGoPreviousTrack,
-                onOpen: portraitAlbumOpenAction,
+                swipesTracks: expanded,
+                onSwipeDown: close,
                 onPrevious: { player.previous() },
                 onNext: { player.next() }
             ) {
@@ -678,32 +694,21 @@ struct NowPlayingView: View {
             // back as it travels to the lyrics header.
             .opacity(expanded && motionReady ? 0 : 1)
             .animation(.easeInOut(duration: 0.35), value: expanded && motionReady)
-            .allowsHitTesting(expanded && player.currentTrack != nil)
-            .accessibilityHidden(!expanded)
-            .accessibilityLabel(portraitAlbumOpenAction == nil ? "专辑封面" : "打开专辑")
-            .accessibilityHint("左右滑动切换上一首或下一首")
+            .allowsHitTesting(true)
+            .accessibilityLabel("专辑封面")
+            .accessibilityHint(expanded
+                ? "左右滑动切换上一首或下一首，下滑关闭播放页"
+                : "下滑关闭播放页")
         }
     }
 
-    @ViewBuilder
+    /// Layout placeholder under the shared artwork overlay, which carries
+    /// the gestures itself; the placeholder never takes touches.
     private func portraitArtworkLink(size: CGFloat, expanded: Bool) -> some View {
-        if let album = player.currentTrack?.album, album.id != 0 {
-            Button {
-                openTrackDestination(.album(album.id))
-            } label: {
-                Color.clear
-                    .frame(width: size, height: size)
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .noFocusRing()
-            .accessibilityLabel("打开专辑：\(album.name)")
+        Color.clear.frame(width: size, height: size)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
             .accessibilityIdentifier(expanded ? "portraitLargeArtwork" : "portraitSmallArtwork")
-        } else {
-            Color.clear.frame(width: size, height: size)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
     }
 
     private var portraitMetadataActionsWidth: CGFloat {
@@ -1288,7 +1293,7 @@ struct NowPlayingView: View {
                              swipesTracks: Bool = false) -> some View {
         Group {
             #if os(iOS)
-            if swipesTracks, player.currentTrack != nil {
+            if swipesTracks {
                 swipeableArtwork(size: size, cornerRadius: cornerRadius)
             } else {
                 tappableArtwork(size: size, cornerRadius: cornerRadius)
@@ -1306,32 +1311,30 @@ struct NowPlayingView: View {
             isFM: player.isFMMode, repeatMode: player.repeatMode) != nil
     }
 
-    private var portraitAlbumOpenAction: (() -> Void)? {
-        guard let album = player.currentTrack?.album, album.id != 0 else { return nil }
-        return { openTrackDestination(.album(album.id)) }
-    }
-
-    /// Landscape artwork: swipe left/right to skip, tap to open the album.
+    /// Landscape artwork: swipe left/right to skip, down to close the
+    /// player; tapping it does nothing.
     private func swipeableArtwork(size: CGFloat, cornerRadius: CGFloat?) -> some View {
-        let album = player.currentTrack?.album
-        let opensAlbum = album.map { $0.id != 0 && !$0.name.isEmpty } ?? false
-        return NowPlayingArtworkSwipe(
+        NowPlayingArtworkSwipe(
             cardWidth: size,
             canGoPrevious: canGoPreviousTrack,
-            onOpen: opensAlbum ? { if let id = album?.id { openTrackDestination(.album(id)) } } : nil,
+            onSwipeDown: close,
             onPrevious: { player.previous() },
             onNext: { player.next() }
         ) {
             artworkSurface(size: size, cornerRadius: cornerRadius)
         }
-        .accessibilityLabel(opensAlbum ? "打开专辑：\(album?.name ?? "")" : "专辑封面")
-        .accessibilityHint("左右滑动切换上一首或下一首")
+        .accessibilityLabel("专辑封面")
+        .accessibilityHint("左右滑动切换上一首或下一首，下滑关闭播放页")
     }
     #endif
 
     @ViewBuilder
     private func tappableArtwork(size: CGFloat, cornerRadius: CGFloat?) -> some View {
         Group {
+            #if os(iOS)
+            // No tap action on the iOS cover.
+            artworkSurface(size: size, cornerRadius: cornerRadius)
+            #else
             if let album = player.currentTrack?.album, album.id != 0, !album.name.isEmpty {
                 Button {
                     openTrackDestination(.album(album.id))
@@ -1344,6 +1347,7 @@ struct NowPlayingView: View {
             } else {
                 artworkSurface(size: size, cornerRadius: cornerRadius)
             }
+            #endif
         }
     }
 
