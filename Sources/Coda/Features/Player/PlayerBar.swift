@@ -28,6 +28,9 @@ struct AdaptiveCapsulePlayerBar: View {
     @EnvironmentObject private var settings: SettingsManager
     #if os(iOS)
     @State private var favoriteSheetTrack: Track?
+    /// Set by the swipe-to-skip drag so its release does not also tap
+    /// through to the player page (see TrackSwipeBarModifier).
+    @State private var suppressBarTap = false
     #endif
 
     private var orderActive: Bool {
@@ -92,6 +95,7 @@ struct AdaptiveCapsulePlayerBar: View {
                     isFM: player.isFMMode, repeatMode: player.repeatMode) != nil,
                 excludedBottomStrip: 12,
                 barHeight: LandscapeChromeBar.height,
+                suppressTap: $suppressBarTap,
                 onPrevious: player.previous,
                 onNext: player.next
             ))
@@ -164,7 +168,7 @@ struct AdaptiveCapsulePlayerBar: View {
         ZStack(alignment: .bottom) {
             HStack(spacing: 4) {
                 HStack(spacing: 9) {
-                    Button(action: showNowPlaying) {
+                    Button(action: openNowPlayingFromTap) {
                         CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128))
                             .frame(width: 32, height: 32)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -181,7 +185,7 @@ struct AdaptiveCapsulePlayerBar: View {
 
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 4) {
-                            Button(action: showNowPlaying) {
+                            Button(action: openNowPlayingFromTap) {
                                 Text(player.currentTrack?.name ?? String(localized: "未在播放"))
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(.primary)
@@ -194,7 +198,7 @@ struct AdaptiveCapsulePlayerBar: View {
                             }
                         }
 
-                        Button(action: showNowPlaying) {
+                        Button(action: openNowPlayingFromTap) {
                             Text(subtitleText)
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
@@ -387,6 +391,19 @@ struct AdaptiveCapsulePlayerBar: View {
                 #endif
                 showNowPlaying()
             }
+    }
+
+    /// Tap entry point: a horizontal swipe-to-skip ends with the touch
+    /// still inside these buttons, so swallow that release instead of
+    /// opening the player page. Swipe-up-to-expand bypasses this.
+    private func openNowPlayingFromTap() {
+        #if os(iOS)
+        if suppressBarTap {
+            suppressBarTap = false
+            return
+        }
+        #endif
+        showNowPlaying()
     }
 
     private func showNowPlaying() {

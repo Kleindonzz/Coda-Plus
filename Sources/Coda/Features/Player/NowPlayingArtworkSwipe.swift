@@ -193,9 +193,14 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
 /// and springs back; the glass surface itself stays put.
 ///
 /// The drag is simultaneous and needs a clear horizontal run before it
-/// commits, so taps (open now playing, transport buttons), the long-press
-/// menu and the bar's swipe-up-to-expand keep working untouched: a mostly
-/// vertical drag never moves the content and never skips.
+/// commits, so the long-press menu and the bar's swipe-up-to-expand keep
+/// working untouched: a mostly vertical drag never moves the content and
+/// never skips. A recognised horizontal drag raises `suppressTap` until
+/// shortly after it ends: the content follows the finger, so the touch
+/// stays inside the bar's open-now-playing button and its tap would
+/// otherwise fire on release, opening the player page mid-skip. The bar's
+/// tap action checks (and consumes) the flag; swipe-up-to-expand calls
+/// its open action directly and is never suppressed.
 struct TrackSwipeBarModifier: ViewModifier {
     let isEnabled: Bool
     let canGoPrevious: Bool
@@ -204,11 +209,15 @@ struct TrackSwipeBarModifier: ViewModifier {
     var excludedBottomStrip: CGFloat = 0
     /// Bar height, used with `excludedBottomStrip` to locate that strip.
     var barHeight: CGFloat = 0
+    /// Raised while a horizontal swipe is in flight and briefly after it
+    /// ends, so the tap under the same touch is swallowed.
+    @Binding var suppressTap: Bool
     let onPrevious: () -> Void
     let onNext: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var offset: CGFloat = 0
+    @State private var suppressGeneration = 0
 
     func body(content: Content) -> some View {
         content
@@ -232,6 +241,7 @@ struct TrackSwipeBarModifier: ViewModifier {
                     if offset != 0 { offset = 0 }
                     return
                 }
+                if !suppressTap { suppressTap = true }
                 // Damped follow; resist at the start of the queue.
                 let resisted = dx > 0 && !canGoPrevious ? dx * 0.3 : dx
                 offset = min(max(resisted * 0.35, -28), 28)
@@ -247,6 +257,17 @@ struct TrackSwipeBarModifier: ViewModifier {
                 let dx = value.translation.width
                 let dy = value.translation.height
                 guard abs(dx) > abs(dy) * 1.5 else { return }
+                // Keep suppressing past touch-up: the button's tap action
+                // fires on release, in no guaranteed order against this
+                // handler. Clear shortly after (unless a newer swipe has
+                // raised it again) so a swipe that ended off the button
+                // does not eat the next genuine tap.
+                suppressTap = true
+                suppressGeneration += 1
+                let generation = suppressGeneration
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if suppressGeneration == generation { suppressTap = false }
+                }
                 let predicted = value.predictedEndTranslation.width
                 let commits = abs(dx) >= 56
                     || (abs(dx) >= 28 && abs(predicted) >= 110 && (predicted < 0) == (dx < 0))

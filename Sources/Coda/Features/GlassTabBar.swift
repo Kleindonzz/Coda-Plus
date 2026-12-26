@@ -235,6 +235,9 @@ struct IOSMiniPlayerBar: View {
     }
 
     @EnvironmentObject private var player: PlayerService
+    /// Set by the swipe-to-skip drag so its release does not also tap
+    /// through to the player page (see TrackSwipeBarModifier).
+    @State private var suppressBarTap = false
     let presentation: Presentation
     /// Marks the bar as the Now Playing zoom source (bars that draw their own glass).
     var transitionNamespace: Namespace.ID? = nil
@@ -264,7 +267,7 @@ struct IOSMiniPlayerBar: View {
     // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
     private var content: some View {
         HStack(spacing: presentation.isInline ? 8 : 10) {
-            Button(action: showNowPlaying) {
+            Button(action: openNowPlayingFromTap) {
                 trackSummary
             }
             .buttonStyle(.plain)
@@ -305,6 +308,7 @@ struct IOSMiniPlayerBar: View {
             canGoPrevious: PlaybackAdvancePlan.previousIndex(
                 queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
                 isFM: player.isFMMode, repeatMode: player.repeatMode) != nil,
+            suppressTap: $suppressBarTap,
             onPrevious: player.previous,
             onNext: player.next
         ))
@@ -370,6 +374,19 @@ struct IOSMiniPlayerBar: View {
                 #endif
                 showNowPlaying()
             }
+    }
+
+    /// Tap entry point: a horizontal swipe-to-skip ends with the touch
+    /// still inside this button, so swallow that release instead of
+    /// opening the player page. Swipe-up-to-expand bypasses this.
+    private func openNowPlayingFromTap() {
+        #if os(iOS)
+        if suppressBarTap {
+            suppressBarTap = false
+            return
+        }
+        #endif
+        showNowPlaying()
     }
 
     private func showNowPlaying() {
