@@ -7,6 +7,12 @@ struct CodaIOSApp: App {
     var body: some Scene {
         WindowGroup {
             IOSMainWindow()
+                .onOpenURL { url in
+                    // Widget tap target (coda://now-playing).
+                    if url.scheme == "coda", url.host == "now-playing" {
+                        CodaWidgetAppGlue.openNowPlaying()
+                    }
+                }
         }
     }
 }
@@ -15,6 +21,10 @@ final class DownloadAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         RunLog.recordLaunch()
+        // Publish now-playing state to the widget and route its commands.
+        // Early, so an AudioPlaybackIntent that launched us in the
+        // background finds the handler registered.
+        CodaWidgetAppGlue.activate()
         PerformanceMonitor.shared.start()
         ShakeOrientationController.shared.activate()
         return true

@@ -17,6 +17,14 @@
 		D9F91CD66CD84FCA9C9D1BF7 /* ThirdPartyNotices in Resources */ = {isa = PBXBuildFile; fileRef = AC5271E2EF9EB2DAABE700F6 /* ThirdPartyNotices */; };
 		F0DD9710241D4A0C3C2100D9 /* CodaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 132004D72BE5242D792F7076 /* CodaCore */; };
 		F8599876FBD0CC842D0B5E84 /* CarPlayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D3392DE1AE24C9863DD9E48 /* CarPlayTests.swift */; };
+		DD4B5F4643537D00F653515B /* CodaWidgetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8568D1238A75D9F2814678A /* CodaWidgetShared.swift */; };
+		49B5155F2C2F5681793B48B8 /* CodaWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74DFE932DF83A6BC3CBD74D7 /* CodaWidgetIntents.swift */; };
+		8BD5FDEA466A322BAE0E7D83 /* CodaWidgetAppGlue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9812C74D75ABA9161E06AA1D /* CodaWidgetAppGlue.swift */; };
+		3954BB959D7B9D991070F8F8 /* CodaWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FBD6B5FEB22D5ECBA2E566D /* CodaWidget.swift */; };
+		0DBAF7AE2399781DEDE4F202 /* CodaWidgetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8568D1238A75D9F2814678A /* CodaWidgetShared.swift */; };
+		BA914C9F355D44D777AFC4D3 /* CodaWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74DFE932DF83A6BC3CBD74D7 /* CodaWidgetIntents.swift */; };
+		E9F91403A1EDA79016735873 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CEA5E7043A9DC60B33A5BDE1 /* PrivacyInfo.xcprivacy */; };
+		6B94AC1853C9217BA3AD291B /* CodaWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 90410D5A0ADC854A1FE9B8BC /* CodaWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -27,7 +35,28 @@
 			remoteGlobalIDString = 96483245763A5282848511CE;
 			remoteInfo = CodaIOS;
 		};
+		80F36A1150321B782940C103 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 7A4D419366FFBB9BCA87E059 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1C82E1C1169C97CA6C110153;
+			remoteInfo = CodaWidget;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		3ED7B95EEDBD833021A174EA /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				6B94AC1853C9217BA3AD291B /* CodaWidget.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		4F4C6821CD0A5450563AE1EF /* CodaIOSCoreTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CodaIOSCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -45,6 +74,14 @@
 		DE922B3FD74800DAA3596CB9 /* Tests.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Tests.xcconfig; sourceTree = "<group>"; };
 		E2D57F7E6C3F5136DAF6322F /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		F5E2B88CF2AA16179D9F69E8 /* COPYING */ = {isa = PBXFileReference; path = COPYING; sourceTree = "<group>"; };
+		B8568D1238A75D9F2814678A /* CodaWidgetShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodaWidgetShared.swift; sourceTree = "<group>"; };
+		74DFE932DF83A6BC3CBD74D7 /* CodaWidgetIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodaWidgetIntents.swift; sourceTree = "<group>"; };
+		9812C74D75ABA9161E06AA1D /* CodaWidgetAppGlue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodaWidgetAppGlue.swift; sourceTree = "<group>"; };
+		4FBD6B5FEB22D5ECBA2E566D /* CodaWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodaWidget.swift; sourceTree = "<group>"; };
+		6766BC88CCD4E6CFC564293A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CCE7B2E509827C9092C70C5F /* CodaWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CodaWidget.entitlements; sourceTree = "<group>"; };
+		CEA5E7043A9DC60B33A5BDE1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		90410D5A0ADC854A1FE9B8BC /* CodaWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CodaWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -61,6 +98,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				F0DD9710241D4A0C3C2100D9 /* CodaCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6371BACA7416CCDFCB165826 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -137,6 +181,7 @@
 				71BE902DF48C9652E0BC1163 /* CodaIOS.app */,
 				4F4C6821CD0A5450563AE1EF /* CodaIOSCoreTests.xctest */,
 				779EB0DAAFDB96CBE879E3D4 /* CodaIOSUITests.xctest */,
+				90410D5A0ADC854A1FE9B8BC /* CodaWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -147,6 +192,8 @@
 				740558CDDA39D33906E0EF9A /* Coda */,
 				CA5FA9E3098CFA3BF58778E2 /* CodaIOS */,
 				16A9A00F556B790BBDE1C94D /* CodaIOSUITests */,
+				3E8C5AC99F938DC4B473C91E /* CodaWidget */,
+				FE31297A76ECA543646F6BD4 /* CodaWidgetShared */,
 				BA1033F9F966A89957E8D579 /* Packages */,
 				A23FA285C6D4761E4FE84773 /* Products */,
 			);
@@ -185,6 +232,27 @@
 			path = "iOS&iPadOS";
 			sourceTree = "<group>";
 		};
+		FE31297A76ECA543646F6BD4 /* CodaWidgetShared */ = {
+			isa = PBXGroup;
+			children = (
+				B8568D1238A75D9F2814678A /* CodaWidgetShared.swift */,
+				74DFE932DF83A6BC3CBD74D7 /* CodaWidgetIntents.swift */,
+				9812C74D75ABA9161E06AA1D /* CodaWidgetAppGlue.swift */,
+			);
+			path = CodaWidgetShared;
+			sourceTree = "<group>";
+		};
+		3E8C5AC99F938DC4B473C91E /* CodaWidget */ = {
+			isa = PBXGroup;
+			children = (
+				4FBD6B5FEB22D5ECBA2E566D /* CodaWidget.swift */,
+				6766BC88CCD4E6CFC564293A /* Info.plist */,
+				CCE7B2E509827C9092C70C5F /* CodaWidget.entitlements */,
+				CEA5E7043A9DC60B33A5BDE1 /* PrivacyInfo.xcprivacy */,
+			);
+			path = CodaWidget;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -214,10 +282,12 @@
 				91EC136582BF779CFE626C2C /* Sources */,
 				FBBC62CA24B748C5B6839C08 /* Resources */,
 				00A1DB2AECD549A3374C46B6 /* Frameworks */,
+				3ED7B95EEDBD833021A174EA /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				9D2C13ED851C431206A88EF8 /* PBXTargetDependency */,
 			);
 			name = CodaIOS;
 			packageProductDependencies = (
@@ -245,6 +315,25 @@
 			productReference = 779EB0DAAFDB96CBE879E3D4 /* CodaIOSUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		1C82E1C1169C97CA6C110153 /* CodaWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3F5CAFC3BDC56A6F9AC74AE5 /* Build configuration list for PBXNativeTarget "CodaWidget" */;
+			buildPhases = (
+				CBE9616B8B37609F6A4CD028 /* Sources */,
+				575D74E0998066B215A7BFC1 /* Resources */,
+				6371BACA7416CCDFCB165826 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CodaWidget;
+			packageProductDependencies = (
+			);
+			productName = CodaWidget;
+			productReference = 90410D5A0ADC854A1FE9B8BC /* CodaWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -263,6 +352,9 @@
 					};
 					D5EFED5B949AEA5FA3DBAF7D = {
 						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					1C82E1C1169C97CA6C110153 = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -285,6 +377,7 @@
 			projectRoot = "";
 			targets = (
 				96483245763A5282848511CE /* CodaIOS */,
+				1C82E1C1169C97CA6C110153 /* CodaWidget */,
 				7C6D7277A32475D977434568 /* CodaIOSCoreTests */,
 				D5EFED5B949AEA5FA3DBAF7D /* CodaIOSUITests */,
 			);
@@ -301,6 +394,14 @@
 				08B0DE0148ADA0B394AB613F /* LICENSE in Resources */,
 				0A2B4E3E38405A59DBC1AEA2 /* PrivacyInfo.xcprivacy in Resources */,
 				D9F91CD66CD84FCA9C9D1BF7 /* ThirdPartyNotices in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		575D74E0998066B215A7BFC1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E9F91403A1EDA79016735873 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -328,6 +429,19 @@
 			buildActionMask = 2147483647;
 			files = (
 				579F287B9B2563ECED9A522E /* CodaIOSApp.swift in Sources */,
+				DD4B5F4643537D00F653515B /* CodaWidgetShared.swift in Sources */,
+				49B5155F2C2F5681793B48B8 /* CodaWidgetIntents.swift in Sources */,
+				8BD5FDEA466A322BAE0E7D83 /* CodaWidgetAppGlue.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CBE9616B8B37609F6A4CD028 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3954BB959D7B9D991070F8F8 /* CodaWidget.swift in Sources */,
+				0DBAF7AE2399781DEDE4F202 /* CodaWidgetShared.swift in Sources */,
+				BA914C9F355D44D777AFC4D3 /* CodaWidgetIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -338,6 +452,11 @@
 			isa = PBXTargetDependency;
 			target = 96483245763A5282848511CE /* CodaIOS */;
 			targetProxy = 1BC3B8BD3E5F425E6ADFBF9D /* PBXContainerItemProxy */;
+		};
+		9D2C13ED851C431206A88EF8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1C82E1C1169C97CA6C110153 /* CodaWidget */;
+			targetProxy = 80F36A1150321B782940C103 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -553,6 +672,50 @@
 			};
 			name = Debug;
 		};
+		E6F71F5858F4C37FF8CE17E4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 977AC5BC0767B03AD12C37A3 /* Debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = CodaWidget/CodaWidget.entitlements;
+				DEVELOPMENT_TEAM = 9ZGVJ862WJ;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CodaWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CODA_BUNDLE_IDENTIFIER).widget";
+				PRODUCT_NAME = CodaWidget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		E099AAFEB5E8B6E49306E906 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B00277ADAC538A9623C07E30 /* Release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = CodaWidget/CodaWidget.entitlements;
+				DEVELOPMENT_TEAM = M2DXV97G43;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CodaWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CODA_BUNDLE_IDENTIFIER).widget";
+				PRODUCT_NAME = CodaWidget;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -588,6 +751,15 @@
 			buildConfigurations = (
 				CCF361D258D13322F7F32CF0 /* Debug */,
 				6953BE5DDF40886DA228FC03 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		3F5CAFC3BDC56A6F9AC74AE5 /* Build configuration list for PBXNativeTarget "CodaWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E6F71F5858F4C37FF8CE17E4 /* Debug */,
+				E099AAFEB5E8B6E49306E906 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

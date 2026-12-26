@@ -34,6 +34,7 @@ struct SettingsView: View {
             settingsForm
                 .accessibilityIdentifier("settingsForm")
         }
+        .opaqueSettingsBackground()
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
     }
 
@@ -79,6 +80,14 @@ struct SettingsPageView: View {
     let page: SettingsPage
 
     var body: some View {
+        Group {
+            pageContent
+        }
+        .opaqueSettingsBackground()
+    }
+
+    @ViewBuilder
+    private var pageContent: some View {
         switch page {
         case .general: GeneralSettingsPage()
         #if os(macOS)
@@ -207,6 +216,14 @@ private struct GeneralSettingsPage: View {
                 Text("在屏幕上悬浮显示当前歌词，可拖动调整位置")
             }
             Section {
+                Toggle("底栏歌词", isOn: $settings.showBottomBarLyrics)
+                autoPlayPicker
+            } header: {
+                Text("播放")
+            } footer: {
+                Text(autoPlayFooter)
+            }
+            Section {
                 Toggle("动态封面", isOn: $settings.motionCoverEnabled)
                 if settings.motionCoverEnabled {
                     motionCoverNetworkPicker
@@ -221,6 +238,32 @@ private struct GeneralSettingsPage: View {
         #else
         SettingsPageForm {
             Section { themePicker }
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                Section {
+                    Picker("底栏样式", selection: $settings.bottomBarStyle) {
+                        ForEach(BottomBarStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                } footer: {
+                    Text("滚动收缩：滚动时底栏收起为推荐与播放条。Safari：左推荐、右音乐库，中间播放胶囊上划进探索、左右滑切歌、点按进播放页。仅竖屏生效。")
+                }
+            }
+            Section {
+                CustomBackgroundSettingsSection()
+            } header: {
+                Text("自定义背景")
+            } footer: {
+                Text("竖屏时作为页面背景，横屏恢复系统底色；浅色与深色共用同一张图片，设置页保持不透明。")
+            }
+            Section {
+                toggle("底栏歌词", detail: "在底部播放条的歌手名位置显示当前歌词行", isOn: $settings.showBottomBarLyrics)
+                autoPlayPicker
+            } header: {
+                Text("播放")
+            } footer: {
+                Text(autoPlayFooter)
+            }
             Section {
                 toggle("播放页常亮", detail: "停留在播放页时屏幕不会自动锁定", isOn: $settings.keepNowPlayingAwake)
                 toggle("允许与其他应用同时播放", detail: "锁屏、控制中心与车载将不显示播放的歌曲", isOn: $settings.mixWithOtherApps)
@@ -241,6 +284,19 @@ private struct GeneralSettingsPage: View {
         }
         .settingsPageTitle("通用")
         #endif
+    }
+
+    private var autoPlayPicker: some View {
+        Picker("自动播放", selection: $settings.autoPlayMode) {
+            ForEach(AutoPlayMode.allCases) { mode in
+                Text(mode.displayName).tag(mode)
+            }
+        }
+        .accessibilityIdentifier("autoPlayMode")
+    }
+
+    private var autoPlayFooter: String {
+        String(localized: "打开应用时自动继续播放上次暂停的歌曲：「首次进入」只在应用启动后第一次进入时触发，「每次打开」在每次回到应用时都会触发。正在播放或没有歌曲时不会触发，播放失败会自动重试。")
     }
 
     private var motionCoverNetworkPicker: some View {

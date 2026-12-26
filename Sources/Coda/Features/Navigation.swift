@@ -685,7 +685,9 @@ final class PlayerChromeState: ObservableObject {
 /// floating player bar.
 struct PlayerClearanceSpacer: View {
     @Environment(\.compactWindowLayout) private var compactWindowLayout
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ObservedObject private var player = PlayerChromeState.shared
+    @ObservedObject private var settings = SettingsManager.shared
 
     var body: some View {
         if compactWindowLayout {
@@ -694,6 +696,15 @@ struct PlayerClearanceSpacer: View {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .pad {
             Color.clear.frame(height: Theme.Layout.scrollBreathingMargin)
+        } else if settings.bottomBarStyle == .safari, verticalSizeClass != .compact {
+            // The Safari row floats over the content on every release —
+            // no native bar or accessory expands the safe area for it —
+            // so the last row needs its height kept clear explicitly.
+            Color.clear.frame(
+                height: Theme.Layout.FloatingChrome.miniPlayerHeight
+                    + Theme.Layout.FloatingChrome.bottomMargin
+                    + Theme.Layout.FloatingChrome.extraPadding
+            )
         } else if #available(iOS 26.0, *) {
             // On iOS 26+, the native TabView bottom accessory automatically
             // expands the content safe area insets; keep only the breathing margin.

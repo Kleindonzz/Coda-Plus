@@ -12,7 +12,7 @@ CarPlay 单元测试源码位于根目录的 `Tests/CodaIOSCoreTests`，使用 `
 xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS -configuration Debug \
   -destination 'generic/platform=iOS' -derivedDataPath /tmp/coda-device-build \
   -allowProvisioningUpdates DEVELOPMENT_TEAM="$CODA_DEVELOPMENT_TEAM" \
-  PRODUCT_BUNDLE_IDENTIFIER=wow.caicai.coda.dev2 \
+  CODA_BUNDLE_IDENTIFIER=wow.caicai.coda.dev2 \
   INFOPLIST_KEY_CFBundleDisplayName='Coda Dev' build
 ```
 
@@ -27,3 +27,15 @@ python3 Scripts/deploy-ipad-network.py /tmp/coda-device-build/Build/Products/Deb
 ```
 
 该脚本依赖本机 pymobiledevice3，显式选择 Network，验证安装版本并关闭会话，不启用辅助功能检查。
+
+## 播放器小组件（CodaWidget）
+
+`CodaWidget` 是 WidgetKit 扩展（小/中/大号），嵌入主 App 的 `PlugIns/`，标识为 `$(CODA_BUNDLE_IDENTIFIER).widget`。它不链接 `CodaCore`：主 App 通过 App Group `group.$(CODA_BUNDLE_IDENTIFIER)` 的共享 defaults 发布正在播放快照（封面、歌名、歌手、进度、封面平均色），并把降采样封面缓存进共享容器；小组件据此渲染融色背景。共享源码在 `CodaWidgetShared/`，同时编译进两个 target；`CodaWidgetAppGlue.swift` 仅主 App 编译，负责写快照与执行命令。主 App 侧的播放状态来自 `CodaCore` 的 `WidgetPlaybackBridge`。
+
+播放/暂停与切歌按钮需要 iOS 17+（交互式小组件 + `AudioPlaybackIntent`，由主 App 在后台执行）；iOS 16 上小组件仅展示，点击打开 App 的播放页（`coda://now-playing`）。
+
+签名注意：
+
+- 两个 App ID 都需要 App Groups 能力并包含上述 group，否则真机签名失败。自动签名会在首次构建时注册；免费团队亦可使用 App Groups，但 group 标识须能在该团队下注册。
+- 开发版覆盖标识时改用 `CODA_BUNDLE_IDENTIFIER=wow.caicai.coda.dev2`（见上方命令），不要再覆盖 `PRODUCT_BUNDLE_IDENTIFIER`：命令行覆盖对所有 target 生效，会让主 App 与小组件同标识而无法嵌入。覆盖 `CODA_BUNDLE_IDENTIFIER` 后小组件自动变为 `…dev2.widget`、group 变为 `group.…dev2`。
+- 未签名 IPA（CI 的 `CODE_SIGNING_ALLOWED=NO`）会包含未签名的 `CodaWidget.appex`。重签名工具必须同时签扩展并保留 App Group entitlement，小组件才能读到播放状态；若工具剥离 entitlement 或改标识后 group 对不上，小组件会降级为“未在播放”空状态（仍可点击打开 App），不会导致 App 无法安装或崩溃。TrollStore 安装可完整保留 entitlement。

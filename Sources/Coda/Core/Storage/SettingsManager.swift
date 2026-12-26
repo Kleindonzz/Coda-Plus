@@ -115,6 +115,65 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+/// The iPhone portrait bottom bar: the tab bar that collapses on scroll,
+/// or the Safari-style row (推荐 circle, player capsule, 音乐库 circle)
+/// that stays put. Landscape and iPad keep their own chrome either way.
+enum BottomBarStyle: String, CaseIterable, Identifiable {
+    case scrollCollapse
+    case safari
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .scrollCollapse: return String(localized: "滚动收缩")
+        case .safari: return "Safari"
+        }
+    }
+}
+
+/// When opening the app resumes the song that was left paused.
+enum AutoPlayMode: String, CaseIterable, Identifiable, Sendable {
+    /// Never resume on its own.
+    case off
+    /// Only the first time the app comes to the front after launching.
+    case firstEntry
+    /// Every time the app comes back to the front.
+    case everyOpen
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .off: return String(localized: "关闭")
+        case .firstEntry: return String(localized: "首次进入")
+        case .everyOpen: return String(localized: "每次打开")
+        }
+    }
+
+    /// Whether coming to the front should try to resume playback.
+    /// `isFirstEntry` is the first foreground entry since launch.
+    func shouldTrigger(isFirstEntry: Bool) -> Bool {
+        switch self {
+        case .off: return false
+        case .firstEntry: return isFirstEntry
+        case .everyOpen: return true
+        }
+    }
+
+    /// Attempts made for one entry before giving up: the first try plus
+    /// retries while the network or the account session is still settling.
+    static let maximumAttempts = 3
+
+    /// Wait before a retry, by the attempt that just failed (0-based).
+    static func retryDelay(afterAttempt attempt: Int) -> Duration {
+        switch attempt {
+        case 0: return .seconds(2)
+        default: return .seconds(5)
+        }
+    }
+}
+
 /// What to show above Japanese lyrics.
 enum LyricsAnnotation: String, CaseIterable, Identifiable {
     case off
@@ -248,6 +307,8 @@ final class SettingsManager: ObservableObject {
         static let legacySourceKeys = ["settings.enableUnblock", "settings.enabledUnblockSources"]
         static let autoCheckUpdates = "settings.autoCheckUpdates"
         static let desktopLyrics = "settings.showDesktopLyrics"
+        static let bottomBarLyrics = "settings.showBottomBarLyrics"
+        static let autoPlayMode = "settings.autoPlayMode"
         static let automix = "settings.automixEnabled"
         /// Removed with the old macOS AutoMix stack, deleted at launch.
         static let legacyAutoMixKeys = [
@@ -260,6 +321,7 @@ final class SettingsManager: ObservableObject {
         static let keepNowPlayingAwake = "settings.keepNowPlayingAwake"
         static let mixWithOtherApps = "settings.mixWithOtherApps"
         static let shakeToRotate = "settings.shakeToRotate"
+        static let bottomBarStyle = "settings.bottomBarStyle"
         #endif
         static let desktopLyricsCentered = "settings.desktopLyricsCentered"
         static let wideCoverFlowEnabled = "settings.wideCoverFlowEnabled"
@@ -461,6 +523,18 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("桌面歌词", oldValue, showDesktopLyrics); UserDefaults.standard.set(showDesktopLyrics, forKey: Keys.desktopLyrics) }
     }
 
+    /// The current lyric line in the bottom player bar, in place of the
+    /// artist line. Opt-in: the bar otherwise keeps showing the artist.
+    @Published var showBottomBarLyrics: Bool {
+        didSet { RunLog.setting("底栏歌词", oldValue, showBottomBarLyrics); UserDefaults.standard.set(showBottomBarLyrics, forKey: Keys.bottomBarLyrics) }
+    }
+
+    /// Resume the paused song when the app is opened. Off until chosen:
+    /// playback otherwise starts only when asked.
+    @Published var autoPlayMode: AutoPlayMode {
+        didSet { RunLog.setting("自动播放", oldValue, autoPlayMode); UserDefaults.standard.set(autoPlayMode.rawValue, forKey: Keys.autoPlayMode) }
+    }
+
     /// The AutoMix master switch (MeloX AutoMix, both platforms). Opt-in:
     /// AutoMix analyzes the upcoming track's audio, which costs CPU and,
     /// for streamed tracks, an extra download.
@@ -499,6 +573,11 @@ final class SettingsManager: ObservableObject {
     /// the system orientation lock on.
     @Published var shakeToRotate: Bool {
         didSet { RunLog.setting("摇一摇切换横竖屏", oldValue, shakeToRotate); UserDefaults.standard.set(shakeToRotate, forKey: Keys.shakeToRotate) }
+    }
+
+    /// iPhone portrait bottom-bar style; scroll-collapse until chosen otherwise.
+    @Published var bottomBarStyle: BottomBarStyle {
+        didSet { RunLog.setting("底栏样式", oldValue, bottomBarStyle); UserDefaults.standard.set(bottomBarStyle.rawValue, forKey: Keys.bottomBarStyle) }
     }
     #endif
 
@@ -574,6 +653,8 @@ final class SettingsManager: ObservableObject {
         Keys.legacySourceKeys.forEach(defaults.removeObject(forKey:))
         autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
+        showBottomBarLyrics = defaults.bool(forKey: Keys.bottomBarLyrics)
+        autoPlayMode = defaults.string(forKey: Keys.autoPlayMode).flatMap(AutoPlayMode.init) ?? .off
         automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
         Keys.legacyAutoMixKeys.forEach(defaults.removeObject(forKey:))
         motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)
@@ -583,6 +664,8 @@ final class SettingsManager: ObservableObject {
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)
         mixWithOtherApps = defaults.bool(forKey: Keys.mixWithOtherApps)
         shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
+        bottomBarStyle = defaults.string(forKey: Keys.bottomBarStyle)
+            .flatMap(BottomBarStyle.init) ?? .scrollCollapse
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
         wideCoverFlowEnabled = defaults.object(forKey: Keys.wideCoverFlowEnabled) as? Bool ?? true

@@ -43,7 +43,6 @@ final class CollectionsPage: ObservableObject {
 
 /// 我的收藏 — the saved albums and followed artists of every platform.
 struct CollectionsView: View {
-    private var trackLayout = MusicLibraryTrackLayout()
     private var phoneLayout = PhonePageLayout()
     @State private var hasLoaded = false
     @ObservedObject private var page = CollectionsPage.shared
@@ -78,7 +77,7 @@ struct CollectionsView: View {
 
     var body: some View {
         wall
-        .background(trackLayout.background)
+        .background(PageBaseBackground())
         .musicLibraryNavigationTitle(String(localized: "我的收藏"), enabled: false)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

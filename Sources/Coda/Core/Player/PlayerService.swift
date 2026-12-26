@@ -331,6 +331,15 @@ final class PlayerService: ObservableObject {
     private var pendingSeek: (target: TimeInterval, itemID: UUID)?
     private var seekCompletion: (@MainActor () -> Void)?
     private var clockSampling: Task<Void, Never>?
+    /// Autoplay （自动播放）: whether the app has come to the front since
+    /// launch, the entry attempt still being watched, and a guard so a
+    /// `pause()` the attempt itself causes (a drained feed reloading) does
+    /// not cancel the watching.
+    private var hasEnteredForeground = false
+    private var autoPlayTask: Task<Void, Never>?
+    private var autoPlayTaskID: UUID?
+    private var isAutoPlayResuming = false
+    private var autoPlaySettingObservation: AnyCancellable?
     private var lyricsResync: Task<Void, Never>?
     private var streamCache: StreamingAudioCacheWriter?
     private var audioCacheLease: UUID?
@@ -517,6 +526,7 @@ final class PlayerService: ObservableObject {
         // Restoring a paused session does not call startPlaying. Its lyrics
         // still need to load before the player is opened for the first time.
         Task { await loadCurrentLyricsIfNeeded() }
+        setUpAutoPlay()
     }
 
     /// Set while the user drags the seek bar so the time observer doesn't fight the thumb.
@@ -729,6 +739,11 @@ final class PlayerService: ObservableObject {
     }
 
     func pause() {
+        // A pause the user asked for (or the sleep timer, a lost output
+        // route, an account change) ends any autoplay retry still pending:
+        // it must not restart what was just stopped. The attempt's own
+        // synchronous pause, reloading a drained feed, is exempt.
+        if !isAutoPlayResuming { cancelAutoPlayRetry() }
         if isPlaying { RunLog.info(.playback, "暂停 \(currentTrack?.id ?? 0) at=\(Int(progress))") }
         fmLoadID = nil
         cancelQishuiFeedLoad()
@@ -758,6 +773,169 @@ final class PlayerService: ObservableObject {
             isFM: isFMMode, repeatMode: repeatMode) else { return }
         currentIndex = idx
         startPlaying(activeQueue[idx])
+    }
+
+    // MARK: - Autoplay
+
+    /// Watches the app coming to the front and, per `AutoPlayMode`, resumes
+    /// the paused song. Registered after the session is restored, so the
+    /// first entry already knows what would play.
+    private func setUpAutoPlay() {
+        #if os(iOS)
+        // Returning from the background is "opening" the app again.
+        // `didBecomeActive` would also fire after the control centre or a
+        // system prompt, which is not an opening.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleAppEntry() }
+        }
+        // A retry still waiting when the app leaves must not start playback
+        // in the background; the next entry tries again where the mode asks.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cancelAutoPlayRetry() }
+        }
+        #else
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleAppEntry() }
+        }
+        #endif
+        // Turning the setting off stops a retry already waiting.
+        autoPlaySettingObservation = SettingsManager.shared.$autoPlayMode
+            .removeDuplicates().dropFirst().sink { [weak self] mode in
+                guard mode == .off else { return }
+                Task { @MainActor in self?.cancelAutoPlayRetry() }
+            }
+        // The launch itself is the first entry, unless the app started in
+        // the background: then the first foreground return is, and the
+        // observers above catch it. Deferred a turn so the restored
+        // session and the first scene are settled.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            #if os(iOS)
+            guard UIApplication.shared.applicationState != .background else { return }
+            #else
+            guard NSApp?.isActive == true else { return }
+            #endif
+            self.handleAppEntry()
+        }
+    }
+
+    /// One foreground entry. Every entry counts, whatever the mode, so
+    /// switching to 首次进入 mid-session cannot trigger on a later return.
+    private func handleAppEntry() {
+        let isFirstEntry = !hasEnteredForeground
+        hasEnteredForeground = true
+        let mode = SettingsManager.shared.autoPlayMode
+        guard mode.shouldTrigger(isFirstEntry: isFirstEntry) else { return }
+        beginAutoPlay()
+    }
+
+    /// Resumes playback if there is a paused song to resume, then watches
+    /// the outcome: a start that fails (the network or the account session
+    /// still settling at launch) is retried with a fresh source resolution,
+    /// up to `AutoPlayMode.maximumAttempts` attempts. Already playing,
+    /// already loading a feed, or no song at all means nothing to do.
+    private func beginAutoPlay() {
+        guard autoPlayTask == nil, currentTrack != nil, !isPlaying,
+              fmLoadID == nil, pendingQishuiScene == nil, !isLoadingQishuiFeed
+        else { return }
+        RunLog.info(.playback, "自动播放：\(SettingsManager.shared.autoPlayMode.displayName)，尝试继续播放")
+        let id = UUID()
+        autoPlayTaskID = id
+        autoPlayTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.autoPlayTaskID == id {
+                    self?.autoPlayTask = nil
+                    self?.autoPlayTaskID = nil
+                }
+            }
+            for attempt in 0..<AutoPlayMode.maximumAttempts {
+                guard let self, !Task.isCancelled else { return }
+                if attempt > 0 {
+                    do { try await Task.sleep(for: AutoPlayMode.retryDelay(afterAttempt: attempt - 1)) }
+                    catch { return }
+                    guard !Task.isCancelled else { return }
+                    // The user started something meanwhile, or the setting
+                    // was turned off: either way the retry is moot.
+                    if self.isPlaying || SettingsManager.shared.autoPlayMode == .off { return }
+                    RunLog.info(.playback, "自动播放：第 \(attempt + 1) 次尝试")
+                }
+                guard self.currentTrack != nil, !self.isPlaying,
+                      self.fmLoadID == nil, self.pendingQishuiScene == nil,
+                      !self.isLoadingQishuiFeed else { return }
+                self.resumeForAutoPlay(reResolves: attempt > 0)
+                switch await self.waitForAutoPlayOutcome() {
+                case .playing, .interrupted:
+                    return
+                case .failed:
+                    continue
+                }
+            }
+            RunLog.info(.playback, "自动播放：\(AutoPlayMode.maximumAttempts) 次尝试后仍未播放，放弃")
+        }
+    }
+
+    private enum AutoPlayOutcome {
+        /// Sound is coming out, or playback is still resolving past the
+        /// watching window and the stall watchdog owns it from here.
+        case playing
+        /// Nothing is playing and nothing is on its way.
+        case failed
+        /// An audio interruption took the session; the system's own resume
+        /// decides, and a retry must not fight it.
+        case interrupted
+    }
+
+    private func waitForAutoPlayOutcome() async -> AutoPlayOutcome {
+        // Long enough for a slow source race; the stall watchdog restarts
+        // a resolution that hangs past this.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !Task.isCancelled {
+            if engine.state == .playing { return .playing }
+            #if os(iOS)
+            if wasPlayingBeforeInterruption, !isPlaying { return .interrupted }
+            #endif
+            let inProgress = isPlaying || isBuffering || isLoadingQishuiFeed
+                || fmLoadID != nil || pendingQishuiScene != nil
+                || trackResolution != nil
+            if !inProgress { return .failed }
+            if ContinuousClock.now >= deadline { return .playing }
+            do { try await Task.sleep(for: .milliseconds(250)) }
+            catch { return .interrupted }
+        }
+        return .interrupted
+    }
+
+    /// The resume itself, mirroring `togglePlayPause` without the toggle:
+    /// a loaded item just plays again on the first attempt, while a retry
+    /// re-resolves the source from scratch at the paused position.
+    private func resumeForAutoPlay(reResolves: Bool) {
+        guard let track = currentTrack, !isPlaying else { return }
+        isAutoPlayResuming = true
+        defer { isAutoPlayResuming = false }
+        if !isLoadingQishuiFeed, qishuiFeedDrained, source.qishuiFeed?.hasMore == true {
+            advanceToNext(userInitiated: false)
+            return
+        }
+        if !reResolves, engine.hasCurrentItem {
+            engine.play()
+            isPlaying = engine.state == .playing || engine.state == .loading
+            if isPlaying { scrobbleStartIfNeeded() }
+            NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+            return
+        }
+        startPlaying(track, resumeAt: progress)
+    }
+
+    private func cancelAutoPlayRetry() {
+        autoPlayTask?.cancel()
+        autoPlayTask = nil
+        autoPlayTaskID = nil
     }
 
     /// Recomputes the current lyric line, publishing only on a change.

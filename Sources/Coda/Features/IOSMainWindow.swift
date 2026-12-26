@@ -821,6 +821,14 @@ public struct IOSMainWindow: View {
         UIDevice.current.userInterfaceIdiom == .phone && verticalSizeClass == .compact
     }
 
+    /// The Safari bottom bar stands in for the tab bar, its mini-player
+    /// accessory and the scroll collapse, on iPhone portrait only.
+    private var usesSafariBottomBar: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+            && !isPhoneLandscape
+            && settings.bottomBarStyle == .safari
+    }
+
     /// The app's intended scheme, read on this ancestor so the search-active
     /// tab environment can't invert it (#31).
     private var resolvedColorScheme: ColorScheme {
@@ -868,7 +876,8 @@ public struct IOSMainWindow: View {
             // for every page/scroll container (see IOSChromeCollapse.swift).
             // Explicit state, not environment, so it cannot read the inert
             // default instance.
-            .background(ChromeCollapseGestureInstaller(state: chromeCollapse))
+            .background(ChromeCollapseGestureInstaller(state: chromeCollapse,
+                                                       isEnabled: !usesSafariBottomBar))
             .environment(\.iosChromeCollapse, chromeCollapse)
             .environment(\.nowPlayingTransitionNamespace, nowPlayingTransition)
             .modifier(PlayerChromeGate { showsNowPlaying in
@@ -1095,7 +1104,15 @@ public struct IOSMainWindow: View {
             #endif
         }
         .overlay(alignment: .bottom) {
-            if !isPhoneLandscape {
+            if usesSafariBottomBar {
+                SafariBottomBar(
+                    selection: selectedTab,
+                    transitionNamespace: nowPlayingTransition,
+                    onSelect: { tabSelection.wrappedValue = $0 },
+                    onReselect: popToRoot
+                )
+                .zIndex(5)
+            } else if !isPhoneLandscape {
                 ChromeCollapseGate { state in
                     if state.isCollapsed {
                         CollapsedChromeBar(transitionNamespace: nowPlayingTransition)
@@ -1106,7 +1123,8 @@ public struct IOSMainWindow: View {
         }
         .modifier(MiniPlayerAccessoryModifier(
             transitionNamespace: nowPlayingTransition,
-            isEnabled: !isPhoneLandscape,
+            // The Safari capsule carries the player itself.
+            isEnabled: !isPhoneLandscape && !usesSafariBottomBar,
             chromeCollapse: chromeCollapse
         ))
     }
@@ -1123,7 +1141,8 @@ public struct IOSMainWindow: View {
             // shrank back into, the middle of the screen.
             .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
             .background(ChromeCollapseGate { state in
-                NativeTabBarVisibility(hidesBar: isPhoneLandscape || state.isCollapsed)
+                NativeTabBarVisibility(hidesBar: isPhoneLandscape || usesSafariBottomBar
+                                       || state.isCollapsed)
             })
     }
 
@@ -1173,7 +1192,7 @@ public struct IOSMainWindow: View {
             // Changes made under Cover Flow's own row push follow at once.
             .onChange(of: selectedTab) { pagerTab = $0 }
 
-            if !isPhoneLandscape {
+            if !isPhoneLandscape && !usesSafariBottomBar {
                 ChromeCollapseGate { state in
                     if !state.isCollapsed {
                         GlassTabBar(items: IOSTab.barItems, selection: tabSelection, onReselect: popToRoot)

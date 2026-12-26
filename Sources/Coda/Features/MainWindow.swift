@@ -326,8 +326,9 @@ struct MainWindow: View {
         }
         #if os(iOS)
         .backgroundPreferenceValue(AppPageBackgroundKey.self) { color in
-            (color ?? Theme.LikedMusic.background(colorScheme))
-                .ignoresSafeArea(.container)
+            // The custom photo replaces the system base color in portrait;
+            // a page-supplied color (detail artwork tint) still wins.
+            CustomPageBackground(pageColor: color)
         }
         #endif
         .coordinateSpace(name: "mainWindow")

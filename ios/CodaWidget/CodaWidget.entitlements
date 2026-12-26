@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Shared with the containing app: now-playing snapshot, cached cover
+	     and the fallback command queue live in this App Group. Signing
+	     requires the App Groups capability (with this group) on both App
+	     IDs; unsigned builds and re-signing tools that strip it degrade to
+	     the widget's empty state. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.$(CODA_BUNDLE_IDENTIFIER)</string>
+	</array>
+</dict>
+</plist>

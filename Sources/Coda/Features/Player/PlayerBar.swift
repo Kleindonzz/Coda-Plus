@@ -1,5 +1,66 @@
 import SwiftUI
 
+/// The player bar's second line: the artist (or artist — album) normally,
+/// the current lyric line while 底栏歌词 is on. The line follows the shared
+/// lyrics cursor, so it stays in step with the player page and the desktop
+/// lyrics, and falls back to `fallback` before the first line, between
+/// songs, and whenever the song has no timed lyrics. The height is fixed
+/// by the caller, so a line change never resizes the bar.
+struct PlayerBarLyricSubtitle: View {
+    /// Shown whenever no lyric line is current.
+    let fallback: String
+    var font: Font
+    var fallbackColor: Color
+    /// Lyrics read a step stronger than the artist line they replace.
+    var lyricColor: Color = .primary.opacity(0.85)
+    var height: CGFloat
+
+    @ObservedObject private var player = PlayerService.shared
+    @ObservedObject private var settings = SettingsManager.shared
+    @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The line the cursor is on, read from the same synchronized lines the
+    /// cursor indexes so the two can never disagree about which line it is.
+    private var currentLine: TimedLyricLine? {
+        guard settings.showBottomBarLyrics, player.hasCurrentTrack,
+              let lyrics = player.lyrics,
+              let index = lyricsCursor.activeIndex else { return nil }
+        let lines = lyrics.synchronizedLines
+        guard lines.indices.contains(index) else { return nil }
+        let line = lines[index]
+        return line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : line
+    }
+
+    var body: some View {
+        let line = currentLine
+        // Line ids repeat across songs, so the track is part of the identity.
+        let identity = line.map { "lyric:\(player.currentTrack?.id ?? 0):\($0.id)" } ?? "fallback"
+        ZStack(alignment: .leading) {
+            Text(line?.text ?? fallback)
+                .font(line == nil ? font : font.weight(.medium))
+                .foregroundStyle(line == nil ? fallbackColor : lyricColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // A new line rises into place as the old one leaves upward;
+                // the fallback keeps one identity, so artist changes on a
+                // track switch swap in place instead of sliding.
+                .id(identity)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .move(edge: .bottom).combined(with: .opacity),
+                    removal: .move(edge: .top).combined(with: .opacity)
+                ))
+        }
+        .frame(height: height)
+        .clipped()
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.35),
+                   value: identity)
+        // VoiceOver keeps hearing the artist; the lyric is a visual line.
+        .accessibilityLabel(fallback)
+    }
+}
+
 /// Window-owned chrome delegates all content and sizing to the shared dock.
 #if os(macOS)
 struct PlayerBar: View {
@@ -203,10 +264,12 @@ struct AdaptiveCapsulePlayerBar: View {
                         }
 
                         Button(action: openNowPlayingFromTap) {
-                            Text(subtitleText)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            PlayerBarLyricSubtitle(
+                                fallback: subtitleText,
+                                font: .system(size: 11.5),
+                                fallbackColor: .secondary,
+                                height: 15
+                            )
                         }
                         .buttonStyle(.plain)
                     }
@@ -632,11 +695,12 @@ private struct DockedPlayerBar: View {
                         .frame(height: 18)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(player.currentTrack?.artistNames ?? "Coda")
-                        .font(Theme.Typography.secondary)
-                        .frame(height: 16)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    PlayerBarLyricSubtitle(
+                        fallback: player.currentTrack?.artistNames ?? "Coda",
+                        font: Theme.Typography.secondary,
+                        fallbackColor: .secondary,
+                        height: 16
+                    )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

@@ -59,6 +59,22 @@
     <!-- Custom keys cannot come from INFOPLIST_KEY_ build settings (Xcode only
          maps keys it knows), so they are declared here and expanded from
          Config/AppIdentity.xcconfig at build time. -->
+    <!-- App Group shared with the CodaWidget extension; read by
+         CodaWidgetStore and must match both targets' entitlements. -->
+    <key>CodaAppGroupIdentifier</key>
+    <string>group.$(CODA_BUNDLE_IDENTIFIER)</string>
+    <!-- Widget tap target: coda://now-playing -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>$(CODA_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>coda</string>
+            </array>
+        </dict>
+    </array>
     <key>CodaReleaseRepository</key>
     <string>$(CODA_REPOSITORY)</string>
     <key>CodaDeveloperName</key>

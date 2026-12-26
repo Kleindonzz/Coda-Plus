@@ -259,16 +259,28 @@ struct IOSMiniPlayerBar: View {
         case inlineAccessory
         case legacyOverlay
         case compactOverlay
+        /// The Safari bottom bar's center capsule: cover, title, artist and
+        /// play/pause only — skipping is the horizontal swipe, 探索 the
+        /// swipe up (`onSwipeUp`), the player page a tap.
+        case safariCapsule
 
         var isInline: Bool { self == .inlineAccessory || self == .compactOverlay }
-        var drawsBackground: Bool { self == .legacyOverlay || self == .compactOverlay }
+        var drawsBackground: Bool {
+            self == .legacyOverlay || self == .compactOverlay || self == .safariCapsule
+        }
+        var showsSkipButtons: Bool { !isInline && self != .safariCapsule }
     }
 
     @EnvironmentObject private var player: PlayerService
     /// Set by the swipe-to-skip drag so its release does not also tap
     /// through to the player page (see TrackSwipeBarModifier).
     @State private var suppressBarTap = false
+    /// Generation guard for clearing `suppressBarTap` after a swipe up,
+    /// as in TrackSwipeBarModifier.
+    @State private var suppressGeneration = 0
     let presentation: Presentation
+    /// Safari capsule only: a swipe up on the capsule opens 探索.
+    var onSwipeUp: (() -> Void)? = nil
     /// Marks the bar as the Now Playing zoom source (bars that draw their own glass).
     var transitionNamespace: Namespace.ID? = nil
     /// Type and control color; nil follows the surrounding color scheme.
@@ -276,9 +288,18 @@ struct IOSMiniPlayerBar: View {
 
     var body: some View {
         #if os(iOS)
-        // Tap only: no swipe-up-to-expand, so a diagonal swipe-to-skip
-        // can never be read as an expand and open the player page.
-        playerBarSurface
+        if onSwipeUp != nil {
+            // Safari capsule: swipe up opens 探索. Vertically dominant
+            // only, so a diagonal swipe-to-skip stays a skip, and the
+            // tap under the same touch is suppressed on release.
+            playerBarSurface
+                .simultaneousGesture(swipeUpGesture)
+                .accessibilityAction(named: "探索") { onSwipeUp?() }
+        } else {
+            // Tap only: no swipe-up-to-expand, so a diagonal swipe-to-skip
+            // can never be read as an expand and open the player page.
+            playerBarSurface
+        }
         #else
         playerBarSurface
             .simultaneousGesture(expandGesture)
@@ -316,7 +337,7 @@ struct IOSMiniPlayerBar: View {
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 
-            if !presentation.isInline {
+            if presentation.showsSkipButtons {
                 PlayerTransportButton(icon: "backward.fill", label: "上一首", size: controlIconSize,
                                       width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, disabled: player.isFMMode,
                                       action: player.previous)
@@ -327,13 +348,13 @@ struct IOSMiniPlayerBar: View {
                                   size: controlIconSize, width: controlSize, tint: ink ?? PlayerControlAppearance.barTint,
                                   height: controlSize, action: player.togglePlayPause)
 
-            if !presentation.isInline {
+            if presentation.showsSkipButtons {
                 PlayerTransportButton(icon: "forward.fill", label: "下一首", size: controlIconSize,
                                       width: controlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlSize, action: player.next)
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
         }
-        .padding(.horizontal, presentation.isInline ? 8 : 12)
+        .padding(.horizontal, presentation.isInline || presentation == .safariCapsule ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
         .frame(maxWidth: .infinity)
         #if os(iOS)
@@ -369,17 +390,20 @@ struct IOSMiniPlayerBar: View {
 
                 // The compact inline accessory has room for the title only.
                 if !presentation.isInline {
-                    Text(player.currentTrack?.artistNames ?? "Coda")
-                        .font(.caption)
-                        .foregroundStyle(ink.map { $0.opacity(0.6) } ?? .secondary)
-                        .lineLimit(1)
+                    PlayerBarLyricSubtitle(
+                        fallback: player.currentTrack?.artistNames ?? "Coda",
+                        font: .caption,
+                        fallbackColor: ink.map { $0.opacity(0.6) } ?? .secondary,
+                        lyricColor: ink.map { $0.opacity(0.9) } ?? .primary.opacity(0.85),
+                        height: 16
+                    )
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(Rectangle())
         // Shift cover + title right a touch; transport buttons stay put.
-        .padding(.leading, presentation.isInline ? 4 : 6)
+        .padding(.leading, presentation.isInline ? 4 : presentation == .safariCapsule ? 2 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -405,6 +429,38 @@ struct IOSMiniPlayerBar: View {
             .onEnded { value in
                 guard value.translation.height < -24 || value.predictedEndTranslation.height < -60 else { return }
                 showNowPlaying()
+            }
+    }
+    #endif
+
+    #if os(iOS)
+    /// Safari capsule swipe up to 探索: vertically dominant, committed by
+    /// distance or a fast flick, mirroring TrackSwipeBarModifier's
+    /// thresholds. A mostly-horizontal drag is left to swipe-to-skip.
+    private var swipeUpGesture: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dy < -12, abs(dy) > abs(dx) * 1.5 else { return }
+                if !suppressBarTap { suppressBarTap = true }
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard dy < 0, abs(dy) > abs(dx) * 1.5 else { return }
+                // Keep suppressing past touch-up, as TrackSwipeBarModifier
+                // does: the tap under this touch fires on release, in no
+                // guaranteed order against this handler.
+                suppressBarTap = true
+                suppressGeneration += 1
+                let generation = suppressGeneration
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if suppressGeneration == generation { suppressBarTap = false }
+                }
+                let predicted = value.predictedEndTranslation.height
+                guard dy <= -36 || (dy <= -20 && predicted <= -90) else { return }
+                onSwipeUp?()
             }
     }
     #endif

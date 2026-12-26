@@ -245,6 +245,9 @@
 "无损与 Hi-Res 需要黑胶 VIP，未开通时自动回落到可用音质" = "Lossless and Hi-Res require VIP; falls back automatically otherwise";
 "外观" = "Appearance";
 "主题" = "Theme";
+"底栏样式" = "Bottom Bar Style";
+"滚动收缩" = "Scroll to Collapse";
+"滚动收缩：滚动时底栏收起为推荐与播放条。Safari：左推荐、右音乐库，中间播放胶囊上划进探索、左右滑切歌、点按进播放页。仅竖屏生效。" = "Scroll to Collapse: the bottom bar shrinks to Home and the player as you scroll. Safari: Home on the left, Library on the right, and a player capsule in the middle — swipe it up for Explore, sideways to skip tracks, or tap it for the player. Portrait only.";
 "跟随系统" = "System";
 "浅色" = "Light";
 "深色" = "Dark";
@@ -822,3 +825,9 @@
 "已开启" = "On";
 "已关闭" = "Off";
 "需要处理" = "Needs Attention";
+"底栏歌词" = "Player Bar Lyrics";
+"自动播放" = "Autoplay";
+"首次进入" = "On First Open";
+"每次打开" = "On Every Open";
+"在底部播放条的歌手名位置显示当前歌词行" = "Show the current lyric line in place of the artist in the bottom player bar";
+"打开应用时自动继续播放上次暂停的歌曲：「首次进入」只在应用启动后第一次进入时触发，「每次打开」在每次回到应用时都会触发。正在播放或没有歌曲时不会触发，播放失败会自动重试。" = "Resume the last paused song when the app opens: “On First Open” triggers only the first time the app comes to the front after launching, “On Every Open” triggers every time you return to the app. Nothing happens while a song is already playing or no song is queued, and a failed start is retried automatically.";

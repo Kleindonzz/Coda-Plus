@@ -17,6 +17,12 @@ targets:
     platform: iOS
     sources:
       - path: "../Sources/iOS&iPadOS/CodaIOSApp.swift"
+      # Widget shared code + app-side glue. CodaWidgetShared.swift and
+      # CodaWidgetIntents.swift are also compiled into the CodaWidget
+      # extension; the glue is app-only (it imports CodaCore/WidgetKit).
+      - path: CodaWidgetShared/CodaWidgetShared.swift
+      - path: CodaWidgetShared/CodaWidgetIntents.swift
+      - path: CodaWidgetShared/CodaWidgetAppGlue.swift
       - path: CodaIOS/Assets.xcassets
         buildPhase: resources
       - path: ../ThirdPartyNotices
@@ -34,12 +40,54 @@ targets:
     dependencies:
       - package: Coda
         product: CodaCore
+      # Embedded into PlugIns/ as CodaWidget.appex.
+      - target: CodaWidget
+        embed: true
     settings:
       base:
         # CODE_SIGN_ENTITLEMENTS is deliberately NOT set here. Target-level build
         # settings override xcconfig, which would pin the entitlements file and
         # silently defeat the CarPlay overlay in Config/Shared.xcconfig. The
         # setting lives there instead, behind $(CODA_ENTITLEMENTS_FILE).
+        ENABLE_PREVIEWS: YES
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: 9ZGVJ862WJ
+        Release:
+          DEVELOPMENT_TEAM: M2DXV97G43
+  # Player widget (WidgetKit). Deliberately does NOT link CodaCore: the
+  # extension only needs the shared snapshot/intent sources, which keeps it
+  # small and extension-API-safe. State arrives via the App Group
+  # (group.$(CODA_BUNDLE_IDENTIFIER)); see CodaWidgetShared.swift.
+  CodaWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CodaWidget/CodaWidget.swift
+      - path: CodaWidgetShared/CodaWidgetShared.swift
+      - path: CodaWidgetShared/CodaWidgetIntents.swift
+      - path: CodaWidget/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    # Reuses the app xcconfigs for identity/version/deployment settings;
+    # the target settings below override everything that must differ
+    # (target-level settings win over xcconfig). Note the app entitlements
+    # overlay (CarPlay/TrollStore) does not apply here: CODE_SIGN_ENTITLEMENTS
+    # is pinned to the widget's own file.
+    configFiles:
+      Debug: "../Sources/iOS&iPadOS/Config/Debug.xcconfig"
+      Release: "../Sources/iOS&iPadOS/Config/Release.xcconfig"
+    settings:
+      base:
+        PRODUCT_NAME: CodaWidget
+        # Must stay prefixed by the host app's identifier. Dev builds
+        # override CODA_BUNDLE_IDENTIFIER (not PRODUCT_BUNDLE_IDENTIFIER,
+        # which would force app and widget to the same identifier).
+        PRODUCT_BUNDLE_IDENTIFIER: $(CODA_BUNDLE_IDENTIFIER).widget
+        INFOPLIST_FILE: CodaWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: CodaWidget/CodaWidget.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
         ENABLE_PREVIEWS: YES
       configs:
         Debug:

@@ -152,7 +152,7 @@ struct DetailArtworkBackground: ViewModifier {
                     }
                     .ignoresSafeArea().accessibilityHidden(true)
                 } else {
-                    Theme.LikedMusic.background(systemScheme)
+                    PageBaseBackground()
                 }
             }
             .preference(key: AppPageBackgroundKey.self,

@@ -16,6 +16,17 @@ final class IOSChromeCollapseState: ObservableObject {
     /// Quantized so scroll reporting does not re-render per frame.
     @Published private(set) var topFrostProgress: CGFloat = 0
     private var upwardAccumulation: CGFloat = 0
+    /// Off while the Safari bottom bar is up (iPhone portrait): that bar
+    /// never collapses, and a stale collapsed flag would greet the user
+    /// when they switch back to the scroll-collapse style. Plain, not
+    /// published — the gesture installer re-asserts it on every update.
+    private(set) var isCollapseEnabled = true
+
+    func setCollapseEnabled(_ enabled: Bool) {
+        guard isCollapseEnabled != enabled else { return }
+        isCollapseEnabled = enabled
+        if !enabled { expand() }
+    }
 
     static func frostProgress(offsetY: CGFloat) -> CGFloat {
         let raw = min(max(offsetY / 48, 0), 1)
@@ -30,6 +41,7 @@ final class IOSChromeCollapseState: ObservableObject {
     /// Fed by the primary scroll view probe while the finger (or momentum)
     /// is scrolling. `offsetY` is measured from the top resting position.
     func reportScroll(offsetY: CGFloat, deltaY: CGFloat) {
+        guard isCollapseEnabled else { return }
         if offsetY < 24 {
             upwardAccumulation = 0
             setCollapsed(false)
@@ -55,6 +67,7 @@ final class IOSChromeCollapseState: ObservableObject {
     /// anywhere in the window collapses the bottom bar, whatever scroll
     /// container the page uses.
     func collapseFromGlobalDrag() {
+        guard isCollapseEnabled else { return }
         upwardAccumulation = 0
         reportTopFrost(progress: 1)
         setCollapsed(true)
@@ -222,6 +235,8 @@ struct CollapsedChromeBar: View {
 /// scroll-back-to-top restore path.
 struct ChromeCollapseGestureInstaller: UIViewRepresentable {
     let state: IOSChromeCollapseState
+    /// False while the Safari bottom bar replaces the collapsing chrome.
+    var isEnabled = true
 
     func makeCoordinator() -> Coordinator { Coordinator(state: state) }
 
@@ -235,6 +250,9 @@ struct ChromeCollapseGestureInstaller: UIViewRepresentable {
 
     func updateUIView(_ probe: Probe, context: Context) {
         context.coordinator.state = state
+        // Re-asserted here so launch, style switches and rotation all
+        // land on the right side without an onChange of their own.
+        MainActor.assumeIsolated { state.setCollapseEnabled(isEnabled) }
         probe.coordinator = context.coordinator
         probe.installIfNeeded()
     }
