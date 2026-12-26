@@ -228,6 +228,14 @@ struct CoverFlowOverlay: View {
     @State private var isTurning = false
     @State private var isWaiting = false
     @State private var turn: Task<Void, Never>?
+    /// The page the running turn leads to. A page change to anywhere else
+    /// came from outside Cover Flow (the player bar's 前往来源歌单, a
+    /// shortcut taken mid-slide): that navigation replaces the turn, whose
+    /// task may already be cancelled, so the row must settle instead of
+    /// mounting behind a turn that will never hand over. Left turning, the
+    /// row stays visible with hit testing off — it can neither slide nor
+    /// open a playlist until some later navigation happens to settle it.
+    @State private var turnTarget: Page?
     /// The row being left, while its picture slides away.
     @State private var hidesRow = false
     /// Being pushed in over an ordinary page: Core Animation draws the floor too.
@@ -281,7 +289,18 @@ struct CoverFlowOverlay: View {
         }
         .onChange(of: page) { next in
             // During a turn this is the page it leads to; its row mounts behind the turning cover.
-            if isTurning { mount(next) } else { settle(on: next) }
+            // Any other page means outside navigation replaced the turn: settle on it.
+            if isTurning, turnTarget == nil || next == turnTarget { mount(next) } else { settle(on: next) }
+        }
+        // A turn whose task was cancelled without a page change (interrupted
+        // slide, main-thread stall) would leave the row hit-test-disabled
+        // for good. Real turns finish well inside this; waiting for songs
+        // is exempt, as that state already lets the user turn back.
+        .task(id: isTurning) {
+            guard isTurning else { return }
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, isTurning, !isWaiting else { return }
+            settle(on: page)
         }
         .onDisappear {
             CoverFlowControls.shared.detach(controlsOwner)
@@ -389,10 +408,10 @@ struct CoverFlowOverlay: View {
         let order = LandscapeShortcut.leading + LandscapeShortcut.trailing
         let to = order.firstIndex(of: item) ?? 0
         let from = current.flatMap { order.firstIndex(of: $0) } ?? 0
-        slide(forward: to >= from) { onShortcut(item) }
+        slide(to: next, forward: to >= from) { onShortcut(item) }
     }
 
-    private func slide(forward: Bool, navigate: @escaping () -> Void) {
+    private func slide(to target: Page, forward: Bool, navigate: @escaping () -> Void) {
         turn?.cancel()
         isWaiting = false
         let row = items(of: displayed)
@@ -405,6 +424,7 @@ struct CoverFlowOverlay: View {
         flip.holdOut(row: row, index: index, forward: forward, size: size,
                      bottomInset: bottomInset, scale: displayScale,
                      floor: CoverFlowReflection.floor(colorScheme))
+        turnTarget = target
         isTurning = true
         hidesRow = true
         turn = Task {
@@ -423,6 +443,7 @@ struct CoverFlowOverlay: View {
     /// takes over, at the same place, once the picture is in.
     private func enter(in knownSize: CGSize? = nil) {
         guard !reduceMotion, animatesEntrySlide else { return }
+        turnTarget = displayed
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) {
@@ -572,6 +593,7 @@ struct CoverFlowOverlay: View {
                        bottomInset: bottomInset, scale: displayScale,
                        floor: CoverFlowReflection.floor(colorScheme))
         }
+        turnTarget = next
         isTurning = true
         turn = Task {
             // The turn is under way before the page below starts to open.
@@ -618,6 +640,7 @@ struct CoverFlowOverlay: View {
         flip.holdOut(row: row, index: index, forward: true, size: size,
                      bottomInset: bottomInset, scale: displayScale,
                      floor: CoverFlowReflection.floor(colorScheme))
+        turnTarget = nil
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) {
@@ -653,6 +676,8 @@ struct CoverFlowOverlay: View {
 
     private func settle(on page: Page) {
         turn?.cancel()
+        turnTarget = nil
+        if CoverFlowPush.drawnByLayer == controlsOwner { CoverFlowPush.drawnByLayer = nil }
         flip.end()
         var still = Transaction()
         still.disablesAnimations = true
