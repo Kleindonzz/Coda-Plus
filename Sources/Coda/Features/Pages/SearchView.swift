@@ -369,7 +369,7 @@ struct SearchView: View {
             chromeCollapse.registerSearch(.init(
                 id: searchRegistrationID,
                 placeholder: String(localized: "搜索歌曲、歌手、专辑、歌单"),
-                text: $searchText, isGlobal: true,
+                text: $searchText,
                 onSubmit: { commitSearch(searchText) }))
         }
         .onDisappear { chromeCollapse.unregisterSearch(id: searchRegistrationID) }
@@ -470,11 +470,12 @@ struct SearchView: View {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
                 if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
-                    // Scrolled: inline field hides, same search floats
-                    // at the top instead (FloatingTopSearchOverlay).
+                    // Scrolled: inline field hides, same search sticks
+                    // to the top instead (FloatingTopSearchOverlay).
                     ChromeCollapseGate { state in
-                        if !(state.isCollapsed || state.searchPresented) {
+                        if !state.isSearchFloating {
                             inlineSearchField
+                                .background { searchVisibilityReporter }
                                 .padding(.horizontal, phoneLayout.contentInset)
                                 .pageHeaderTopPadding(8)
                                 .aboveHorizontalScroller()
@@ -521,6 +522,29 @@ struct SearchView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+
+    #if os(iOS)
+    /// Reports whether this page is horizontally on screen, so the
+    /// mounted-but-offscreen 探索 tab never floats its search over
+    /// another page. Attached to the inline field only: once it hides
+    /// in favour of the floating capsule, the last report stands.
+    private var searchVisibilityReporter: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear { reportSearchVisibility(proxy) }
+                .onChange(of: proxy.frame(in: .global).midX) { _ in
+                    reportSearchVisibility(proxy)
+                }
+        }
+    }
+
+    private func reportSearchVisibility(_ proxy: GeometryProxy) {
+        let midX = proxy.frame(in: .global).midX
+        chromeCollapse.updateSearchVisibility(
+            id: searchRegistrationID,
+            isOnScreen: midX >= 0 && midX <= UIScreen.main.bounds.width)
+    }
+    #endif
 
     private var trimmedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)

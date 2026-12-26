@@ -228,27 +228,50 @@ struct PlaylistSearchBar: View {
 
     var body: some View {
         #if os(iOS)
-        // Scrolled down, this inline field hides and the same search
-        // stays floating at the top (see FloatingTopSearchOverlay), so
-        // it is always reachable and never shown twice. A pinned field
-        // only yields while the floating one is explicitly presented.
+        // As soon as the page scrolls, this inline field hides and the
+        // same search sticks to the top (see FloatingTopSearchOverlay),
+        // so it is always reachable and never shown twice. A pinned field
+        // is already fixed at the top and stays put.
         ChromeCollapseGate { state in
-            if isPinned ? !state.searchPresented
-                        : !(state.isCollapsed || state.searchPresented) {
+            if isPinned || !state.isSearchFloating {
                 searchField
+                    .background { searchVisibilityReporter }
                     .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .trailing)))
             }
         }
         .onAppear {
             chromeCollapse.registerSearch(.init(
                 id: registrationID, placeholder: placeholder, text: $text,
-                onCancel: { text = "" }, floatsWhenCollapsed: !isPinned))
+                onCancel: { text = "" }, floatsWhenScrolled: !isPinned))
         }
         .onDisappear { chromeCollapse.unregisterSearch(id: registrationID) }
         #else
         searchField
         #endif
     }
+
+    #if os(iOS)
+    /// Reports whether this field's page is horizontally on screen, so a
+    /// mounted-but-offscreen tab page never floats its search over the
+    /// visible page. Attached to the inline field only: once it hides in
+    /// favour of the floating capsule, the last report stands.
+    private var searchVisibilityReporter: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear { reportSearchVisibility(proxy) }
+                .onChange(of: proxy.frame(in: .global).midX) { _ in
+                    reportSearchVisibility(proxy)
+                }
+        }
+    }
+
+    private func reportSearchVisibility(_ proxy: GeometryProxy) {
+        let midX = proxy.frame(in: .global).midX
+        chromeCollapse.updateSearchVisibility(
+            id: registrationID,
+            isOnScreen: midX >= 0 && midX <= UIScreen.main.bounds.width)
+    }
+    #endif
 
     private var searchField: some View {
         HStack(spacing: Theme.Spacing.small) {

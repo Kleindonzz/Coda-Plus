@@ -871,13 +871,6 @@ public struct IOSMainWindow: View {
             .background(ChromeCollapseGestureInstaller(state: chromeCollapse))
             .environment(\.iosChromeCollapse, chromeCollapse)
             .overlay(alignment: .top) { FloatingTopSearchOverlay() }
-            .onAppear {
-                chromeCollapse.openGlobalSearch = { [self] in
-                    if UIDevice.current.userInterfaceIdiom != .pad {
-                        tabSelection.wrappedValue = .search
-                    }
-                }
-            }
             .environment(\.nowPlayingTransitionNamespace, nowPlayingTransition)
             .modifier(PlayerChromeGate { showsNowPlaying in
                 OfflinePlaybackAlert(player: player, onDownloads: { openDestination(.downloaded) }, enabled: !showsNowPlaying)
