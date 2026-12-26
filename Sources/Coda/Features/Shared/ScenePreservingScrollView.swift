@@ -102,13 +102,18 @@ struct ScenePreservingScrollView<Content: View>: View {
                 .padding(.vertical, verticalClearance)
                 .padding(.leading, leadingChromeOverflow)
         }
+        #if os(iOS)
+        // Directly on the ScrollView: onScrollGeometryChange/onScrollPhaseChange
+        // only bind to the scroll view they modify; behind the padding wrappers
+        // below they never fired and the chrome never collapsed.
+        .modifier(ChromeCollapseScrollReporter(
+            enabled: isPrimaryContent && axes == .vertical, state: chromeCollapse))
+        #endif
         .padding(.vertical, -verticalClearance)
         .padding(.leading, -leadingChromeOverflow)
         // Measured outside the negative padding: only attach when chrome overflow is active.
         .modifier(ChromeOverflowMinXReader(enabled: axes == .horizontal && allowsChromeOverflow, layoutMinX: $layoutMinX))
         #if os(iOS)
-        .modifier(ChromeCollapseScrollReporter(
-            enabled: isPrimaryContent && axes == .vertical, state: chromeCollapse))
         .modifier(IPadScrollOverflow(enabled: allowsChromeOverflow))
         #elseif os(macOS)
         .modifier(DesktopScrollOverflow(enabled: allowsChromeOverflow))
@@ -165,6 +170,7 @@ private struct ChromeCollapseScrollReporter: ViewModifier {
         if enabled, #available(iOS 18.0, *) {
             content
                 .onScrollPhaseChange { _, phase in
+                    RunLog.info(.library, "chrome collapse phase \(phase)")
                     switch phase {
                     case .interacting, .decelerating:
                         isUserScrolling = true

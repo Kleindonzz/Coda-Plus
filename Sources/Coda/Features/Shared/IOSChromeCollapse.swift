@@ -78,6 +78,7 @@ final class IOSChromeCollapseState: ObservableObject {
 
     private func setCollapsed(_ collapsed: Bool) {
         guard isCollapsed != collapsed else { return }
+        RunLog.info(.library, "chrome collapse -> \(collapsed)")
         withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
             isCollapsed = collapsed
         }
