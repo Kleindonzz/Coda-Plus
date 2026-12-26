@@ -115,8 +115,8 @@ struct ScenePreservingScrollView<Content: View>: View {
         #endif
         #if os(iOS)
         // Gradient frost over the top/navigation area once scrolled:
-        // blur and opacity fade downward to clear, transparent at the
-        // top. Sits above scrolling content but below the system bar's
+        // pure blur, zero tint, fading downward to zero blur at the
+        // band's bottom edge. Sits above scrolling content but below the system bar's
         // own buttons/title (and below overlays a page adds outside,
         // e.g. the 探索 sticky header row).
         .overlay(alignment: .top) {

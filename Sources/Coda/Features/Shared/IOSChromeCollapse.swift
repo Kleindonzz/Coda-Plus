@@ -99,18 +99,17 @@ struct ChromeCollapseGate<Content: View>: View {
     }
 }
 
-/// Top frost whose blur and opacity both fade from top to bottom:
-/// most opaque/most blurred at the very top, dissolving to fully
-/// transparent and clear at its bottom edge. An alpha-gradient mask
-/// over the material makes the blur itself thin out downward, and a
-/// background-tint gradient on top fades the opacity the same way.
+/// Top frost with zero tint: pure blur only, no background-color
+/// opacity layer. An alpha-gradient mask over the material makes the
+/// blur itself strongest at the very top and thin out downward to
+/// zero blur at the band's bottom edge, where content is fully clear.
 /// `progress` (0 at the page top, 1 once scrolled) fades the whole
-/// band in; at the top it is invisible. Never takes touches.
+/// band in; at the top it is invisible. Never takes touches. Shared
+/// by every scrollable page (primary vertical scroll views and
+/// List/Form pages via `nativeTabBarScrolling()`).
 struct TopGradientFrost: View {
     var progress: CGFloat
     var height: CGFloat = 190
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var fadeMask: LinearGradient {
         LinearGradient(stops: [
@@ -122,18 +121,8 @@ struct TopGradientFrost: View {
     }
 
     var body: some View {
-        ZStack {
-            if reduceTransparency {
-                Rectangle().fill(Color(.systemBackground))
-            } else {
-                Rectangle().fill(.regularMaterial)
-                Rectangle().fill(LinearGradient(
-                    colors: [Color(.systemBackground).opacity(colorScheme == .dark ? 0.45 : 0.55),
-                             Color(.systemBackground).opacity(0)],
-                    startPoint: .top, endPoint: .bottom))
-            }
-        }
-        .mask(fadeMask)
+        Rectangle().fill(.regularMaterial)
+            .mask(fadeMask)
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .opacity(progress)
