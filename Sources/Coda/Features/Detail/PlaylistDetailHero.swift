@@ -224,26 +224,24 @@ struct PlaylistSearchBar: View {
     #if os(iOS)
     @State private var registrationID = UUID()
     @Environment(\.iosChromeCollapse) private var chromeCollapse
+    @Environment(\.iosCurrentTab) private var currentTab
     #endif
 
     var body: some View {
         #if os(iOS)
-        // As soon as the page scrolls, this inline field hides and the
-        // same search sticks to the top (see FloatingTopSearchOverlay),
-        // so it is always reachable and never shown twice. A pinned field
-        // is already fixed at the top and stays put.
-        ChromeCollapseGate { state in
-            if isPinned || !state.isSearchFloating {
-                searchField
-                    .background { searchVisibilityReporter }
-                    .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .trailing)))
+        // The search always lives in the top floating capsule (see
+        // FloatingTopSearchOverlay); the inline field never shows on
+        // iOS, so the same search is never on screen twice. Only the
+        // visibility reporter remains, at zero height.
+        Color.clear
+            .frame(height: 0)
+            .background { searchVisibilityReporter }
+            .accessibilityHidden(true)
+            .onAppear {
+                chromeCollapse.registerSearch(.init(
+                    id: registrationID, placeholder: placeholder, text: $text,
+                    onCancel: { text = "" }, tab: currentTab))
             }
-        }
-        .onAppear {
-            chromeCollapse.registerSearch(.init(
-                id: registrationID, placeholder: placeholder, text: $text,
-                onCancel: { text = "" }, floatsWhenScrolled: !isPinned))
-        }
         .onDisappear { chromeCollapse.unregisterSearch(id: registrationID) }
         #else
         searchField

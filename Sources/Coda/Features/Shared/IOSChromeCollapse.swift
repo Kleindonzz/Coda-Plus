@@ -4,17 +4,36 @@ import SwiftUI
 /// Unified bottom-chrome collapse state for one iOS window.
 ///
 /// Finger-up scrolling in any primary vertical scroll view collapses the
-/// bottom navigation to [推荐 icon][mini player]. A page with a search
-/// field keeps that field floating at the top while scrolled: as soon as
-/// scrolling starts, the inline field hides and the same search reappears
-/// as a liquid-glass capsule pinned above the content, so it never scrolls
-/// away and never shows twice. Pages without a search field show no top
-/// capsule. Scrolling back to the top restores the inline field; tapping
-/// 推荐 restores the full bar.
+/// bottom navigation to [推荐 icon][mini player]; tapping 推荐 (or
+/// scrolling back to the top) restores the full bar.
+///
+/// The search field floats at the top of every page, always: a page with
+/// its own search registers it and the capsule binds that search (the
+/// inline field hides, so it never shows twice); a page without one gets
+/// the global search, whose submit jumps to 探索 and runs the query
+/// there. The capsule lives in the root's top safe-area inset, so page
+/// content — back button and title included — lays out below it instead
+/// of underneath. The player is a full-screen cover above the root, so
+/// it never shows the capsule.
 @MainActor
 final class IOSChromeCollapseState: ObservableObject {
     @Published private(set) var isCollapsed = false
-    @Published private(set) var isSearchFloating = false
+    /// The tab currently shown, fed by the window roots. Registrations
+    /// from other (still mounted) tabs never float over this one.
+    @Published var currentTab: IOSTab = .home
+    /// Global search text, for pages without a search of their own.
+    @Published var globalSearchText = ""
+    /// A global query waiting for 探索's `SearchView` to run it.
+    @Published private(set) var pendingGlobalQuery: PendingGlobalQuery?
+
+    struct PendingGlobalQuery: Equatable {
+        let id = UUID()
+        let query: String
+    }
+
+    /// Set by the active window root: switch to 探索, then deliver the
+    /// query through `pendingGlobalQuery`.
+    var openGlobalSearch: ((String) -> Void)?
     /// Bumped when registrations change so the top overlay can re-evaluate
     /// which page's search (if any) is currently on screen.
     @Published private(set) var searchRegistrationRevision = 0
@@ -28,11 +47,8 @@ final class IOSChromeCollapseState: ObservableObject {
         var onSubmit: () -> Void = {}
         /// 取消 in the floating field; page-local filters clear themselves.
         var onCancel: () -> Void = {}
-        /// The inline field scrolls with the page, so while the page is
-        /// scrolled this search stays floating at the top instead. False
-        /// for fields already pinned outside the scroll view (wide-window
-        /// sidebar header), which must not duplicate at the top.
-        var floatsWhenScrolled = true
+        /// The tab this search belongs to, when known.
+        var tab: IOSTab?
         /// Whether the inline field's page is horizontally on screen.
         /// Custom tab pages stay mounted off to the side; their search
         /// must not float over the visible page. Vertical position is
@@ -44,49 +60,57 @@ final class IOSChromeCollapseState: ObservableObject {
     private var registrations: [SearchRegistration] = []
     private var upwardAccumulation: CGFloat = 0
 
-    /// The topmost on-screen page's search, if it has one.
+    /// The topmost on-screen page's search in the current tab, if any.
     var activeSearch: SearchRegistration? {
-        registrations.last { $0.isOnScreen }
+        registrations.last { $0.isOnScreen && ($0.tab == nil || $0.tab == currentTab) }
     }
 
-    /// Search shown in the top floating capsule while its page is
-    /// scrolled. Nil on pages without a search field.
-    var floatingSearch: SearchRegistration? {
-        guard isSearchFloating, let active = activeSearch,
-              active.floatsWhenScrolled else { return nil }
-        return active
+    /// Search shown in the always-on top capsule: the current page's own
+    /// search when it has one, otherwise the global search.
+    var floatingSearch: SearchRegistration {
+        if let active = activeSearch { return active }
+        return SearchRegistration(
+            id: Self.globalSearchID,
+            placeholder: String(localized: "搜索歌曲、歌手、专辑、歌单"),
+            text: Binding(get: { [weak self] in self?.globalSearchText ?? "" },
+                          set: { [weak self] in self?.globalSearchText = $0 }),
+            onSubmit: { [weak self] in self?.submitGlobalSearch() },
+            onCancel: { [weak self] in self?.globalSearchText = "" })
+    }
+
+    private static let globalSearchID = UUID()
+
+    func submitGlobalSearch() {
+        let query = globalSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        openGlobalSearch?(query)
+    }
+
+    /// 探索's root calls this once it is showing, so the pending query
+    /// runs there exactly once.
+    func deliverGlobalQuery(_ query: String) {
+        pendingGlobalQuery = PendingGlobalQuery(query: query)
+    }
+
+    func consumePendingGlobalQuery() {
+        pendingGlobalQuery = nil
     }
 
     func registerSearch(_ registration: SearchRegistration) {
-        let previousActiveID = activeSearch?.id
         registrations.removeAll { $0.id == registration.id }
         registrations.append(registration)
-        // A newly pushed search page starts at its inline field; the
-        // previous page's floating capsule must not carry over.
-        if isSearchFloating, activeSearch?.id != previousActiveID {
-            isSearchFloating = false
-        }
         searchRegistrationRevision += 1
     }
 
     func unregisterSearch(id: UUID) {
-        let wasActive = activeSearch?.id == id
         registrations.removeAll { $0.id == id }
-        // Leaving the search page (e.g. pushing a detail page without a
-        // search field) drops the capsule instead of floating it over
-        // the new page.
-        if wasActive || registrations.isEmpty { isSearchFloating = false }
         searchRegistrationRevision += 1
     }
 
     func updateSearchVisibility(id: UUID, isOnScreen: Bool) {
         guard let index = registrations.firstIndex(where: { $0.id == id }),
               registrations[index].isOnScreen != isOnScreen else { return }
-        let previousActiveID = activeSearch?.id
         registrations[index].isOnScreen = isOnScreen
-        if isSearchFloating, activeSearch?.id != previousActiveID {
-            isSearchFloating = false
-        }
         searchRegistrationRevision += 1
     }
 
@@ -95,13 +119,9 @@ final class IOSChromeCollapseState: ObservableObject {
     func reportScroll(offsetY: CGFloat, deltaY: CGFloat) {
         if offsetY < 24 {
             upwardAccumulation = 0
-            setSearchFloating(false)
             setCollapsed(false)
             return
         }
-        // The search field sticks to the top as soon as the page scrolls,
-        // ahead of the bottom bar collapsing.
-        setSearchFloating(true)
         if deltaY > 0 {
             upwardAccumulation += deltaY
             if upwardAccumulation > 32, offsetY > 90 {
@@ -114,14 +134,7 @@ final class IOSChromeCollapseState: ObservableObject {
 
     func expand() {
         upwardAccumulation = 0
-        setSearchFloating(false)
         setCollapsed(false)
-    }
-
-    /// Global drag observer, early in the drag: stick the current page's
-    /// search field to the top as soon as vertical scrolling starts.
-    func floatSearchFromGlobalDrag() {
-        setSearchFloating(true)
     }
 
     /// Global window drag observer entry point (see
@@ -129,15 +142,7 @@ final class IOSChromeCollapseState: ObservableObject {
     /// in the window collapses, whatever scroll container the page uses.
     func collapseFromGlobalDrag() {
         upwardAccumulation = 0
-        setSearchFloating(true)
         setCollapsed(true)
-    }
-
-    private func setSearchFloating(_ floating: Bool) {
-        guard isSearchFloating != floating else { return }
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
-            isSearchFloating = floating
-        }
     }
 
     private func setCollapsed(_ collapsed: Bool) {
@@ -148,11 +153,10 @@ final class IOSChromeCollapseState: ObservableObject {
         }
     }
 
-    /// 取消 in the floating field: clear the search, restore the inline
-    /// field and the full bottom bar.
+    /// 取消 in the floating field: clear the search. The capsule itself
+    /// always stays.
     func cancelFloatingSearch() {
-        activeSearch?.onCancel()
-        expand()
+        floatingSearch.onCancel()
     }
 }
 
@@ -162,7 +166,18 @@ private struct IOSChromeCollapseKey: EnvironmentKey {
     static let defaultValue: IOSChromeCollapseState = MainActor.assumeIsolated { IOSChromeCollapseState() }
 }
 
+private struct IOSCurrentTabKey: EnvironmentKey {
+    static let defaultValue: IOSTab? = nil
+}
+
 extension EnvironmentValues {
+    /// The tab a page belongs to, injected by each tab stack so its
+    /// search registration can be told apart from other tabs' pages.
+    var iosCurrentTab: IOSTab? {
+        get { self[IOSCurrentTabKey.self] }
+        set { self[IOSCurrentTabKey.self] = newValue }
+    }
+
     var iosChromeCollapse: IOSChromeCollapseState {
         get { self[IOSChromeCollapseKey.self] }
         set { self[IOSChromeCollapseKey.self] = newValue }
@@ -214,23 +229,24 @@ struct CollapsedChromeBar: View {
     }
 }
 
-/// Floating liquid-glass search field pinned to the top while its page
-/// is scrolled. It does not steal focus; tapping it raises the keyboard.
+/// Always-on liquid-glass search field at the top of every page. The
+/// root places it in the top safe-area inset, so back buttons and titles
+/// lay out below it. It does not steal focus; tapping raises the
+/// keyboard. `leadingInset` leaves room for chrome that ignores the
+/// safe area (the phone-landscape back button).
 struct FloatingTopSearchOverlay: View {
+    var leadingInset: CGFloat = 0
     @Environment(\.iosChromeCollapse) private var state
 
     var body: some View {
         ChromeCollapseGate { state in
-            if let search = state.floatingSearch {
-                FloatingTopSearchField(search: search)
-                    .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(3)
-            }
+            FloatingTopSearchField(search: state.floatingSearch)
+                .padding(.leading, Theme.Layout.FloatingChrome.horizontalMargin + leadingInset)
+                .padding(.trailing, Theme.Layout.FloatingChrome.horizontalMargin)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
         }
-        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: state.floatingSearch?.id)
-        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: state.isCollapsed)
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: state.floatingSearch.id)
     }
 }
 
@@ -268,6 +284,7 @@ private struct FloatingTopSearchField: View {
                 .accessibilityLabel("清空搜索")
             }
             Button("取消") {
+                focused = false
                 state.cancelFloatingSearch()
             }
             .buttonStyle(.plain)
@@ -348,7 +365,6 @@ struct ChromeCollapseGestureInstaller: UIViewRepresentable {
         private var pan: PassivePanGestureRecognizer?
         private var startPoint: CGPoint = .zero
         private var directionLockedVertical: Bool?
-        private var searchFired = false
         private var fired = false
         private var suppressed = false
 
@@ -391,7 +407,6 @@ struct ChromeCollapseGestureInstaller: UIViewRepresentable {
             case .began:
                 startPoint = gesture.location(in: window)
                 directionLockedVertical = nil
-                searchFired = false
                 fired = false
                 suppressed = false
             case .changed:
@@ -400,9 +415,6 @@ struct ChromeCollapseGestureInstaller: UIViewRepresentable {
                    max(abs(translation.x), abs(translation.y)) > 12 {
                     directionLockedVertical = abs(translation.y) > abs(translation.x) * 1.2
                 }
-                if directionLockedVertical == true, translation.y < -20 {
-                    fireSearchIfAllowed(in: window)
-                }
                 if directionLockedVertical == true, translation.y < -44 {
                     fireIfAllowed(in: window)
                 }
@@ -410,7 +422,6 @@ struct ChromeCollapseGestureInstaller: UIViewRepresentable {
                 let translation = gesture.translation(in: window)
                 let velocity = gesture.velocity(in: window)
                 if directionLockedVertical == true, translation.y < -24, velocity.y < -700 {
-                    fireSearchIfAllowed(in: window)
                     fireIfAllowed(in: window)
                 }
                 directionLockedVertical = nil
@@ -419,14 +430,6 @@ struct ChromeCollapseGestureInstaller: UIViewRepresentable {
             default:
                 break
             }
-        }
-
-        private func fireSearchIfAllowed(in window: UIWindow) {
-            guard !searchFired,
-                  !MainActor.assumeIsolated({ state.isSearchFloating }),
-                  isAllowed(in: window) else { return }
-            searchFired = true
-            MainActor.assumeIsolated { state.floatSearchFromGlobalDrag() }
         }
 
         private func fireIfAllowed(in window: UIWindow) {
@@ -438,8 +441,8 @@ struct ChromeCollapseGestureInstaller: UIViewRepresentable {
         }
 
         /// Drags that start on the bottom chrome itself (tab bar, mini
-        /// player horizontal swipe, collapsed row) never collapse or float
-        /// the search. Sheets, full-screen covers (Now Playing) and alerts
+        /// player horizontal swipe, collapsed row) never collapse. Sheets,
+        /// full-screen covers (Now Playing) and alerts
         /// own their scrolling; changing the chrome underneath them is
         /// wrong.
         private func isAllowed(in window: UIWindow) -> Bool {

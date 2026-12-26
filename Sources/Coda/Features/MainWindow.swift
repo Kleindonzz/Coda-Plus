@@ -114,6 +114,9 @@ struct MainWindow: View {
     #endif
 
     @State private var compactWindowLayout = false
+    #if os(iOS)
+    @Environment(\.iosChromeCollapse) private var chromeCollapse
+    #endif
     @State private var selectedTab: IOSTab = .home
     @State private var pagerTab: IOSTab = .home
     @State private var leavingTab: IOSTab?
@@ -201,6 +204,23 @@ struct MainWindow: View {
 
     var body: some View {
         stageWithLifecycle
+            #if os(iOS)
+            .onAppear {
+                // iPad owns its tab selection: global floating-search
+                // submits land here (phone installs its own handler).
+                chromeCollapse.currentTab = selectedTab
+                chromeCollapse.openGlobalSearch = { query in
+                    if selectedTab != .search {
+                        openShortcut(.tab(.search))
+                    }
+                    searchPath = []
+                    chromeCollapse.deliverGlobalQuery(query)
+                }
+            }
+            .onChange(of: selectedTab) { tab in
+                chromeCollapse.currentTab = tab
+            }
+            #endif
             .onChange(of: accountSession.sessionRevision) { _ in
                 homePath = []
                 searchPath = []
@@ -620,6 +640,7 @@ struct MainWindow: View {
                 .nativeIPadWideTopClearance()
                 #if os(iOS)
                 .environment(\.sceneScrollPage, .init(section: scrollSection, path: []))
+                .environment(\.iosCurrentTab, tab)
                 #endif
                 .playerContentInset()
                 .appDestinations()
