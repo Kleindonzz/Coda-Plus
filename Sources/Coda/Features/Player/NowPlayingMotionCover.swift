@@ -175,10 +175,12 @@ private struct LoopingVideo: PlatformViewRepresentable {
 /// a second layer mirrors the face into Cover Flow's floor, sharing the one
 /// player so the reflection never drifts from the face.
 #if os(iOS)
-final class LoopingVideoView: UIView {
+typealias LoopingVideoBaseView = UIView
 #else
-final class LoopingVideoView: NSView {
+typealias LoopingVideoBaseView = NSView
 #endif
+
+final class LoopingVideoView: LoopingVideoBaseView {
     var onReady: () -> Void = {}
     var playing = false { didSet { if playing != oldValue { apply() } } }
 
