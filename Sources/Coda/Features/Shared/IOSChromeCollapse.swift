@@ -144,7 +144,7 @@ final class IOSChromeCollapseState: ObservableObject {
 private struct IOSChromeCollapseKey: EnvironmentKey {
     /// Inert fallback for previews/macOS-hosted subtrees; real windows
     /// inject their own instance at the root.
-    static let defaultValue = IOSChromeCollapseState()
+    static let defaultValue: IOSChromeCollapseState = MainActor.assumeIsolated { IOSChromeCollapseState() }
 }
 
 extension EnvironmentValues {
