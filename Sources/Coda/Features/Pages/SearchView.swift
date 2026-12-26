@@ -396,7 +396,12 @@ struct SearchView: View {
         }
     }
 
-    private var inlineSearchField: some View {
+    private var inlineSearchField: some View { searchField(glass: false) }
+
+    /// Liquid-glass capsule variant for the pinned 探索 header row.
+    private var glassSearchField: some View { searchField(glass: true) }
+
+    private func searchField(glass: Bool) -> some View {
         HStack(spacing: Theme.Spacing.small) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
@@ -427,8 +432,8 @@ struct SearchView: View {
         }
         .padding(.leading, Theme.Spacing.component)
         .padding(.trailing, searchText.isEmpty ? 16 : 4)
-        .frame(minHeight: 48)
-        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .frame(height: 48)
+        .modifier(SearchFieldSurface(glass: glass))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("iPadSearchBar")
         .task(id: focusRequested) {
@@ -459,12 +464,11 @@ struct SearchView: View {
             // 探索 title and search share one pinned row: same height,
             // side by side, and the row stays at the top while the page
             // scrolls under it instead of scrolling away.
-            VStack(spacing: 0) {
-                exploreStickyHeader
-                ScenePreservingScrollView {
-                    exploreScrollContent(includeHeader: false)
-                }
+            ScenePreservingScrollView {
+                exploreScrollContent(includeHeader: false)
+                    .padding(.top, 64)
             }
+            .overlay(alignment: .top) { exploreStickyHeader }
         } else {
             ScenePreservingScrollView {
                 exploreScrollContent(includeHeader: true)
@@ -478,6 +482,9 @@ struct SearchView: View {
     }
 
     #if os(iOS)
+    /// 探索 title and the liquid-glass search capsule share one floating
+    /// row pinned over the scrolling content: both 48pt tall, title text
+    /// and field text sized to match, content scrolls underneath.
     private var exploreStickyHeader: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.control) {
             Text("探索")
@@ -486,14 +493,16 @@ struct SearchView: View {
                 .minimumScaleFactor(0.6)
                 .accessibilityAddTraits(.isHeader)
                 .fixedSize(horizontal: true, vertical: false)
-            inlineSearchField
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .modifier(FloatingGlassSurface(shape: Capsule(), interactive: false))
+                .contentShape(Capsule())
+            glassSearchField
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
         }
         .padding(.horizontal, phoneLayout.contentInset)
-        .padding(.vertical, Theme.Spacing.small)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.top, Theme.Spacing.small)
         .aboveHorizontalScroller()
         .zIndex(1)
     }
@@ -999,4 +1008,23 @@ private struct SearchArtistCard: View {
 private enum SearchLayout {
     static let songRows = 5
     static let artistSize: CGFloat = 128
+}
+
+
+/// Search field surface: plain tinted rounded rect inline, liquid-glass
+/// capsule in the pinned 探索 header.
+private struct SearchFieldSurface: ViewModifier {
+    let glass: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if glass {
+            content
+                .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
+                .contentShape(Capsule())
+        } else {
+            content
+                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
 }
