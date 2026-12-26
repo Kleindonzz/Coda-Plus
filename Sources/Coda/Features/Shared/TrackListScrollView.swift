@@ -604,7 +604,8 @@ struct MusicLibraryHeader: View {
             avatarURL: account.profile?.avatarUrl,
             metadataText: subtitle.map { "\(tracks.count) 首歌曲 · \($0)" } ?? "\(tracks.count) 首歌曲",
             filter: $filter, searchFocused: $searchFocused,
-            searchPlaceholder: String(localized: "搜索歌曲")
+            searchPlaceholder: String(localized: "搜索歌曲"),
+            searchInNavigationBar: true
         ) {
             playlistActions()
         }

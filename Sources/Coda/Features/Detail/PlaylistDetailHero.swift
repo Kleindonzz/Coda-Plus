@@ -18,11 +18,12 @@ struct PlaylistHeader<Actions: View>: View {
     @Binding var searchFocused: Bool
     var searchPlaceholder: String = String(localized: "在歌单中搜索")
     var isLoading = false
-    /// Phone playlist pages only: the page puts the search field in the
-    /// navigation bar row beside the floating back button, so the header
-    /// must not also stack it below that row. Other collection pages keep
-    /// the stacked field; landscape keeps it too (no navigation bar there).
-    var searchInNavigationBar = false
+    /// Every playlist/collection page: on phone portrait the search field
+    /// sits in the navigation bar row beside the floating back button
+    /// (added by this header's own toolbar below), never stacked below
+    /// that row. Landscape keeps the stacked field (no navigation bar
+    /// there); wide/sidebar layouts keep their pinned field.
+    var searchInNavigationBar = true
     #if os(iOS)
     @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
     #endif
@@ -36,7 +37,14 @@ struct PlaylistHeader<Actions: View>: View {
         #endif
     }
 
+    /// The toolbar search replaces the stacked field exactly when the
+    /// stacked field is omitted, so no page shows it twice or not at all.
+    private var showsNavigationBarSearch: Bool {
+        omitsStackedSearch && sidebarLayout == nil
+    }
+
     var body: some View {
+        Group {
         if let sidebarLayout {
             SplitDetailSidebarHeader(
                 layout: sidebarLayout,
@@ -85,6 +93,23 @@ struct PlaylistHeader<Actions: View>: View {
             // the header from its rows; pull the rows closer to the actions.
             .padding(.bottom, -Theme.Spacing.small)
         }
+        }
+        #if os(iOS)
+        .toolbar {
+            // Same row as the floating back button, aligned with it, on
+            // every playlist page using this header — platform/official
+            // recommended playlists, recommendation collections, Coda
+            // playlists, liked/downloaded/recents/cloud and albums.
+            if showsNavigationBarSearch {
+                ToolbarItem(placement: .principal) {
+                    PlaylistSearchBar(text: $filter, isFocused: $searchFocused,
+                                      placeholder: searchPlaceholder)
+                        .disabled(isLoading)
+                        .frame(minWidth: 220, maxWidth: .infinity)
+                }
+            }
+        }
+        #endif
     }
 }
 

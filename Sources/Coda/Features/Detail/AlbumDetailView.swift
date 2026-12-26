@@ -219,7 +219,8 @@ struct AlbumDetailView: View {
             avatarURL: album.artist?.picUrl,
             metadataText: album.publishTime > 0 ? "\(tracks.count) 首歌曲 · \(totalDuration) · \(Formatters.date(fromMS: album.publishTime))" : "\(tracks.count) 首歌曲 · \(totalDuration)",
             filter: $filter, searchFocused: $searchFocused,
-            searchPlaceholder: String(localized: "在专辑中搜索")
+            searchPlaceholder: String(localized: "在专辑中搜索"),
+            searchInNavigationBar: true
         ) {
             PlaylistPrimaryActions(
                 isSaved: isSubscribed, canSave: provider.supports(.collectionAlbums) && account.isLoggedIn(on: provider) && !isLoading,

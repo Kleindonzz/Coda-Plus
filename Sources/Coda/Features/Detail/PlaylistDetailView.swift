@@ -56,9 +56,6 @@ struct PlaylistDetailView: View {
     @EnvironmentObject private var account: AccountStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
-    #if os(iOS)
-    @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
-    #endif
     @State private var showFullDescription = false
     @State private var isSubscribing = false
     @State private var isDeleting = false
@@ -450,17 +447,8 @@ struct PlaylistDetailView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
-        .toolbar {
-            // Same row as the floating back button, not stacked below it.
-            // Landscape has no navigation bar, so the header keeps its
-            // stacked field there (see PlaylistHeader).
-            if phoneLayout.isEnabled && !phoneLandscapeChrome {
-                ToolbarItem(placement: .principal) {
-                    PlaylistSearchBar(text: $model.filter, isFocused: $searchFocused)
-                        .frame(minWidth: 220, maxWidth: .infinity)
-                }
-            }
-        }
+        // The navigation-bar-row search beside the back button comes from
+        // PlaylistHeader itself (shared by every playlist page).
         #endif
     }
 

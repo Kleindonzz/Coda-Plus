@@ -82,7 +82,8 @@ struct DailySongsView: View {
             metadataText: [String(localized: "\(tracks.count) 首歌曲"), account.provider.descriptor.dailySongsRefreshNote]
                 .compactMap { $0 }.joined(separator: " · "),
             filter: $filter, searchFocused: $searchFocused,
-            searchPlaceholder: String(localized: "在推荐中搜索")
+            searchPlaceholder: String(localized: "在推荐中搜索"),
+            searchInNavigationBar: true
         ) {
             PlaylistPrimaryActions(
                 isSaved: false, canSave: false, canPlay: !displayed.isEmpty,
