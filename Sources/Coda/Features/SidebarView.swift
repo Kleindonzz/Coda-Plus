@@ -936,7 +936,8 @@ struct AccountSwitcherPopover: View {
     }
 }
 
-/// Compact floating glass capsule in the top-left of Mac/iPad wide windows for switching platforms.
+/// Top-left of Mac/iPad wide windows: macOS lays the platforms out as chips
+/// directly; iPad keeps the compact capsule that opens the switcher popover.
 struct AccountSwitcherGlassPill: View {
     @ObservedObject private var accountManager = MusicAccountManager.shared
     @ObservedObject private var aggregateMode = AggregateMode.shared
@@ -956,6 +957,15 @@ struct AccountSwitcherGlassPill: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        // macOS has the width: lay every platform out directly instead of
+        // hiding the signed-in ones behind a click-to-open popover.
+        platformChips
+            .task(id: "\(accountManager.currentID ?? "guest")|\(currentAccount?.credentials.hashValue ?? 0)") {
+                try? accountManager.rememberCurrent()
+                await accountManager.refreshMemberships()
+            }
+        #else
         Button { showPopover = true } label: {
             HStack(spacing: 8) {
                 AppIconImage(cornerRadius: 6)
@@ -992,7 +1002,86 @@ struct AccountSwitcherGlassPill: View {
             try? accountManager.rememberCurrent()
             if let current = currentAccount { await accountManager.refreshStatus(of: current) }
         }
+        #endif
     }
+
+    #if os(macOS)
+    /// One chip per platform/account, in account-management order: platform
+    /// mark and name, the account nickname (or 未登录) and its login-validity
+    /// dot. Tapping a chip enables/disables it, as the popover rows did.
+    private var platformChips: some View {
+        HStack(spacing: 8) {
+            ForEach(AccountCardEntry.all) { entry in
+                switch entry {
+                case .account(let item):
+                    platformChip(AccountCardIdentity(item), isOn: aggregateMode.isUsing(item)) { toggle(item) }
+                case .guest(let provider):
+                    platformChip(.guest(provider), isOn: aggregateMode.isUsingGuest(provider)) {
+                        aggregateMode.toggleGuest(provider)
+                    }
+                }
+            }
+            if accountManager.isSwitching {
+                ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+            }
+        }
+        .accessibilityIdentifier("sidebarPlatformMenu")
+    }
+
+    private func platformChip(_ identity: AccountCardIdentity, isOn: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                PlatformMark(provider: identity.provider, size: 18)
+                    .accessibilityHidden(true)
+                Text(identity.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                if identity.isGuest {
+                    Text("未登录")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    AccountValidityBadge(status: identity.validity)
+                    if !identity.nickname.isEmpty {
+                        Text(identity.nickname)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 80, alignment: .leading)
+                    }
+                }
+                if isOn {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .foregroundStyle(.primary)
+            .opacity(isOn ? 1 : 0.55)
+            .padding(.horizontal, 12)
+            .frame(height: height)
+            .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .blocksTouchPassThrough(in: Capsule())
+        .disabled(accountManager.isSwitching)
+        .help(identity.accessibilityText)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(identity.accessibilityText)
+        .accessibilityValue(isOn ? "已启用" : "已关闭")
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityIdentifier("platformChip-\(identity.provider.rawValue)")
+    }
+
+    private func toggle(_ item: MusicAccount) {
+        Task {
+            do { try await aggregateMode.toggle(item) } catch { ToastCenter.shared.show(error.localizedDescription) }
+        }
+    }
+    #endif
 }
 
 /// Keeps the account switcher a popover in compact widths (iPad Slide Over/Split View).
