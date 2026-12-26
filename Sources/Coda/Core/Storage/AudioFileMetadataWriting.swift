@@ -97,7 +97,11 @@ extension AudioFileMetadata {
                 body.append(0) // empty description
                 for syllable in syllables {
                     body.append(Data(syllable.text.utf8)); body.append(0)
-                    TagBytes.appendU32BE(Int((syllable.time * 1000).rounded()), to: &body)
+                    // A stamp past a day (or not finite at all) must not
+                    // trap the Int conversion; clamp into SYLT's range.
+                    let seconds = syllable.time.isFinite
+                        ? min(max(syllable.time, 0), 86_400) : 0
+                    TagBytes.appendU32BE(Int((seconds * 1000).rounded()), to: &body)
                 }
                 frame("SYLT", body)
             }
@@ -348,12 +352,19 @@ extension AudioFileMetadata {
     /// Walks a rebuilt moov adjusting stco/co64 entries in place; the box
     /// layout does not change, only the offset values inside it.
     private static func adjustChunkOffsets(_ bytes: inout [UInt8], delta: Int) {
-        func walk(from start: Int, to end: Int) {
-            guard let boxes = MP4Tags.boxes(bytes, from: start, to: end) else { return }
+        func walk(from start: Int, to end: Int, depth: Int = 0) {
+            // A crafted moov nesting containers without end must not
+            // recurse until the stack gives out.
+            guard depth <= 64,
+                  let boxes = MP4Tags.boxes(bytes, from: start, to: end) else { return }
             for box in boxes {
                 if box.type == "stco" || box.type == "co64" {
-                    guard let count = TagBytes.u32BE(bytes, box.bodyStart + 4) else { continue }
+                    guard let declared = TagBytes.u32BE(bytes, box.bodyStart + 4) else { continue }
                     let entrySize = box.type == "stco" ? 4 : 8
+                    // The declared entry count is untrusted: never read or
+                    // write past the end of this box.
+                    let fits = max(0, (box.end - (box.bodyStart + 8)) / entrySize)
+                    let count = min(declared, fits)
                     for index in 0..<count {
                         let at = box.bodyStart + 8 + index * entrySize
                         if entrySize == 4, let value = TagBytes.u32BE(bytes, at) {
@@ -371,7 +382,7 @@ extension AudioFileMetadata {
                         }
                     }
                 } else if ["moov", "trak", "mdia", "minf", "stbl", "edts", "dinf"].contains(box.type) {
-                    walk(from: box.bodyStart, to: box.end)
+                    walk(from: box.bodyStart, to: box.end, depth: depth + 1)
                 }
             }
         }
@@ -498,7 +509,9 @@ extension AudioFileMetadata {
                 appendWAVChunk("id3 ", tag, to: &body)
                 wroteTag = true
             }
-            body.append(Data(bytes[(chunk.bodyStart - 8)..<chunk.end]))
+            // A final odd-sized chunk may lack its pad byte, leaving
+            // chunk.end one past the file; copy only what is there.
+            body.append(Data(bytes[(chunk.bodyStart - 8)..<min(chunk.end, bytes.count)]))
         }
         if !wroteTag { appendWAVChunk("id3 ", tag, to: &body) }
         var result = Data("RIFF".utf8)

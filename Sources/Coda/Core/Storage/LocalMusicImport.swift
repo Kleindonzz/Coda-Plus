@@ -34,6 +34,12 @@ enum LocalMusicImporter {
     /// Reads a file's container, embedded tags, cover, lyrics and duration.
     /// Throws when the bytes are not audio this device can decode.
     static func probe(url: URL) throws -> LocalMusicCandidate {
+        // Judge the size before reading: a multi-gigabyte file must be
+        // refused without first loading it whole into memory.
+        let fileSize = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let fileSize, fileSize > 0, fileSize <= 2_000_000_000 else {
+            throw OfflineAudioError.invalidResource
+        }
         let data = try Data(contentsOf: url)
         guard !data.isEmpty, data.count <= 2_000_000_000 else { throw OfflineAudioError.invalidResource }
         guard let container = AudioContainer.sniff(data.prefix(64 * 1024)),
@@ -119,12 +125,17 @@ enum LocalMusicImporter {
         guard !syllables.isEmpty else { return nil }
         var lines: [String] = []
         var current: [(time: TimeInterval, text: String)] = []
+        // A stamp past a day (or not finite at all) must not trap the
+        // Int conversion; clamp into the same range the parsers allow.
+        func milliseconds(_ time: TimeInterval) -> Int {
+            time.isFinite ? Int((min(max(time, 0), 86_400) * 1000).rounded()) : 0
+        }
         func flush() {
             guard let first = current.first else { return }
-            let startMS = Int((first.time * 1000).rounded())
-            let endMS = Int(((current.last?.time ?? first.time) * 1000).rounded()) + 500
+            let startMS = milliseconds(first.time)
+            let endMS = milliseconds(current.last?.time ?? first.time) + 500
             let words = current.map {
-                "(\(Int(($0.time * 1000).rounded())),500,0)\($0.text)"
+                "(\(milliseconds($0.time)),500,0)\($0.text)"
             }.joined()
             lines.append("[\(startMS),\(max(500, endMS - startMS))]\(words)")
             current = []

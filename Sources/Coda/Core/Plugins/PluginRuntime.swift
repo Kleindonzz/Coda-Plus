@@ -273,7 +273,15 @@ final class PluginRuntime: @unchecked Sendable {
         }
     }
 
-    private final class CallBox: @unchecked Sendable { var id: Int? }
+    /// Written on the runtime queue, read from the cancellation handler;
+    /// the lock keeps that handoff free of a data race.
+    private final class CallBox: @unchecked Sendable {
+        private let storage = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        var id: Int? {
+            get { storage.withLock { $0 } }
+            set { storage.withLock { $0 = newValue } }
+        }
+    }
 
     private func finish(_ id: Int, _ result: Result<JSONValue, PluginError>) {
         calls.removeValue(forKey: id)?(result)

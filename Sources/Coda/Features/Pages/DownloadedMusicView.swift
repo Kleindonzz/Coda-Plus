@@ -93,7 +93,7 @@ struct DownloadedMusicView: View {
         .panelRefresh(key: "downloads") { force in
             await downloads.start()
             guard let ticket = refreshGate.begin(key: "downloads", lifetime: 60, force: force) else { return }
-            await downloads.refreshLibrary()
+            await downloads.refreshLibrary(immediate: true)
             refreshGate.finish(ticket, success: true)
         }
         .toolbar {

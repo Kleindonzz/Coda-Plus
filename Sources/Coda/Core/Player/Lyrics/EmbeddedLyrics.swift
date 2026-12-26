@@ -263,8 +263,12 @@ enum EmbeddedLyrics {
         let stamp = text[text.index(after: text.startIndex)..<end]
         let parts = stamp.split(separator: ":")
         guard parts.count == 2, let minutes = Double(parts[0]),
-              let seconds = Double(parts[1].replacingOccurrences(of: ":", with: ".")) else { return nil }
-        return (minutes * 60 + seconds, text[text.index(after: end)...])
+              let seconds = Double(parts[1].replacingOccurrences(of: ":", with: ".")),
+              minutes >= 0, seconds >= 0 else { return nil }
+        let time = minutes * 60 + seconds
+        // An absurd stamp (or "inf") would trap later Int conversions.
+        guard time.isFinite, time <= 86_400 else { return nil }
+        return (time, text[text.index(after: end)...])
     }
 
     // MARK: - Tag parsing

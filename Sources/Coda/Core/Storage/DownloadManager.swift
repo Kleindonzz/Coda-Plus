@@ -160,7 +160,12 @@ final class DownloadManager: ObservableObject {
     private var backgroundCompletion: (() -> Void)?
     private var backgroundEventsDelivered = false
     private var libraryScanID = UUID()
-    private var libraryRefresh: (id: UUID, task: Task<Void, Never>)?
+    private var libraryRefresh: (id: UUID, task: Task<Void, Never>, includesDeferredWork: Bool)?
+    /// When this manager came up (app launch, for the shared one). The
+    /// downloads-folder scan and the tag-embedding backfill are heavy
+    /// enough to keep out of the first minute unless the user asks.
+    private let launchedAt = Date()
+    private var deferredLibraryRefresh: Task<Void, Never>?
     /// Songs merged while the current scan runs; their entries are newer than
     /// the scan's snapshot, so the scan keeps them when it publishes.
     private var libraryMergedTrackIDs: Set<Int> = []
@@ -625,6 +630,8 @@ final class DownloadManager: ObservableObject {
     }
 
     func shutdown() {
+        deferredLibraryRefresh?.cancel()
+        deferredLibraryRefresh = nil
         isReady = false
         networkRetryTasks.values.forEach { $0.cancel() }
         networkRetryTasks.removeAll()
@@ -1513,20 +1520,52 @@ final class DownloadManager: ObservableObject {
     /// Single-flight: concurrent callers (foreground, restore, views)
     /// share one scan instead of interleaving at await points and
     /// mutating the catalog under each other.
-    func refreshLibrary() async {
-        if let running = libraryRefresh { await running.task.value; return }
+    ///
+    /// Within a minute of launch the downloads-folder scan and the
+    /// tag-embedding backfill at the end of a refresh stay out of the
+    /// way: they are skipped and one refresh is arranged for when the
+    /// minute is up. `immediate` (the user opening the downloads page)
+    /// runs them now. Embedding triggered by a download's own metadata
+    /// arriving is not part of the backfill and is never deferred.
+    func refreshLibrary(immediate: Bool = false) async {
+        let elapsed = Date().timeIntervalSince(launchedAt)
+        let includesDeferredWork = immediate || elapsed >= 60
+        if immediate {
+            deferredLibraryRefresh?.cancel()
+            deferredLibraryRefresh = nil
+        } else if !includesDeferredWork, deferredLibraryRefresh == nil {
+            deferredLibraryRefresh = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60 - elapsed))
+                guard !Task.isCancelled, let self else { return }
+                self.deferredLibraryRefresh = nil
+                // Immediate so a still-running launch refresh (which
+                // skipped the deferred work) is followed by one that
+                // does it, instead of being joined and forgotten.
+                await self.refreshLibrary(immediate: true)
+            }
+        }
+        while let running = libraryRefresh {
+            if running.includesDeferredWork || !includesDeferredWork {
+                await running.task.value
+                return
+            }
+            // The running refresh skipped the deferred work this caller
+            // needs; wait it out, then run one that includes it.
+            await running.task.value
+            if libraryRefresh?.id == running.id { libraryRefresh = nil }
+        }
         let id = UUID()
-        let task = Task { await self.performRefreshLibrary() }
-        libraryRefresh = (id, task)
+        let task = Task { await self.performRefreshLibrary(includesDeferredWork: includesDeferredWork) }
+        libraryRefresh = (id, task, includesDeferredWork)
         await task.value
         if libraryRefresh?.id == id { libraryRefresh = nil }
     }
 
-    private func performRefreshLibrary() async {
+    private func performRefreshLibrary(includesDeferredWork: Bool) async {
         guard isReady else { return }
         // Files dropped into the downloads folder, and known songs renamed
         // or put back there, are recognised before the library is read.
-        await scanPublicFolder()
+        if includesDeferredWork { await scanPublicFolder() }
         let requestID = UUID()
         libraryScanID = requestID
         libraryMergedTrackIDs = []
@@ -1587,9 +1626,12 @@ final class DownloadManager: ObservableObject {
             if !(await metadata.hasLyrics(trackID: job.track.id, scope: scope)) { fetchMetadata(job) }
         }
         // Downloads from before tags were embedded get theirs written now;
-        // the fingerprint keeps later scans from rewriting them.
-        for job in catalog.jobs where job.status == .complete && !job.owners.isEmpty {
-            embedMetadataIfNeeded(job)
+        // the fingerprint keeps later scans from rewriting them. This
+        // backfill is the deferred work a launch refresh skips.
+        if includesDeferredWork {
+            for job in catalog.jobs where job.status == .complete && !job.owners.isEmpty {
+                embedMetadataIfNeeded(job)
+            }
         }
         await pruneCollections()
         await refreshCachedTracks()
