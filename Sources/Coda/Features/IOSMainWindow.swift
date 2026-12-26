@@ -864,6 +864,11 @@ public struct IOSMainWindow: View {
 
     public var body: some View {
         presentationRoot
+            // Window-level passive drag observer: the one collapse trigger
+            // for every page/scroll container (see IOSChromeCollapse.swift).
+            // Explicit state, not environment, so it cannot read the inert
+            // default instance.
+            .background(ChromeCollapseGestureInstaller(state: chromeCollapse))
             .environment(\.iosChromeCollapse, chromeCollapse)
             .overlay(alignment: .top) { FloatingTopSearchOverlay() }
             .onAppear {

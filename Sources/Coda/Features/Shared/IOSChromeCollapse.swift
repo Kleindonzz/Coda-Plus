@@ -76,6 +76,15 @@ final class IOSChromeCollapseState: ObservableObject {
         setCollapsed(false)
     }
 
+    /// Global window drag observer entry point (see
+    /// `ChromeCollapseGestureInstaller`): a vertical finger-up drag anywhere
+    /// in the window collapses, whatever scroll container the page uses.
+    func collapseFromGlobalDrag() {
+        guard !searchPresented else { return }
+        upwardAccumulation = 0
+        setCollapsed(true)
+    }
+
     private func setCollapsed(_ collapsed: Bool) {
         guard isCollapsed != collapsed else { return }
         RunLog.info(.library, "chrome collapse -> \(collapsed)")
@@ -246,5 +255,174 @@ private struct FloatingTopSearchField: View {
             DispatchQueue.main.async { focused = true }
         }
     }
+}
+
+/// Global collapse trigger: one passive pan recognizer on the window.
+///
+/// The previous design fed collapse only from each primary scroll view
+/// (`ChromeCollapseScrollReporter` / the UIKit probe in
+/// `ScenePreservingScrollView`), and on device it never fired on any page:
+/// the reporting chain has too many single points of failure (modifier
+/// placement, phase gating, probe ancestor walk, pages that do not use
+/// `ScenePreservingScrollView` at all — List/Form/plain ScrollView).
+/// Observing the drag at window level covers every page and every scroll
+/// container uniformly. The recognizer never cancels or delays touches and
+/// recognizes simultaneously with everything, so scrolling, tapping,
+/// long-press menus, horizontal shelves, swipe actions and the mini
+/// player's own horizontal swipe are untouched; only a vertically dominant
+/// finger-up drag collapses. The per-scroll-view reporter stays as the
+/// scroll-back-to-top restore path.
+struct ChromeCollapseGestureInstaller: UIViewRepresentable {
+    let state: IOSChromeCollapseState
+
+    func makeCoordinator() -> Coordinator { Coordinator(state: state) }
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        probe.backgroundColor = .clear
+        probe.coordinator = context.coordinator
+        return probe
+    }
+
+    func updateUIView(_ probe: Probe, context: Context) {
+        context.coordinator.state = state
+        probe.coordinator = context.coordinator
+        probe.installIfNeeded()
+    }
+
+    static func dismantleUIView(_ probe: Probe, coordinator: Coordinator) {
+        coordinator.uninstall()
+    }
+
+    final class Probe: UIView {
+        weak var coordinator: Coordinator?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                coordinator?.uninstall()
+            } else {
+                installIfNeeded()
+            }
+        }
+
+        func installIfNeeded() {
+            guard let window else { return }
+            coordinator?.install(on: window)
+        }
+    }
+
+    // Not @MainActor: UIGestureRecognizerDelegate requirements are
+    // nonisolated. Every entry point here runs on the main thread
+    // (representable lifecycle, gesture callbacks); state access goes
+    // through assumeIsolated.
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var state: IOSChromeCollapseState
+        private weak var window: UIWindow?
+        private var pan: PassivePanGestureRecognizer?
+        private var startPoint: CGPoint = .zero
+        private var directionLockedVertical: Bool?
+        private var fired = false
+
+        init(state: IOSChromeCollapseState) {
+            self.state = state
+        }
+
+        func install(on window: UIWindow) {
+            if self.window === window, pan != nil { return }
+            uninstall()
+            let pan = PassivePanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = self
+            window.addGestureRecognizer(pan)
+            self.window = window
+            self.pan = pan
+            RunLog.info(.library, "chrome collapse global drag observer installed")
+        }
+
+        func uninstall() {
+            if let pan { window?.removeGestureRecognizer(pan) }
+            pan = nil
+            window = nil
+        }
+
+        // Passive observer: never block, delay or fail another recognizer.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRequireFailureOf other: UIGestureRecognizer) -> Bool { false }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { false }
+
+        @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+            guard let window else { return }
+            switch gesture.state {
+            case .began:
+                startPoint = gesture.location(in: window)
+                directionLockedVertical = nil
+                fired = false
+            case .changed:
+                let translation = gesture.translation(in: window)
+                if directionLockedVertical == nil,
+                   max(abs(translation.x), abs(translation.y)) > 12 {
+                    directionLockedVertical = abs(translation.y) > abs(translation.x) * 1.2
+                }
+                if directionLockedVertical == true, translation.y < -44 {
+                    fireIfAllowed(in: window)
+                }
+            case .ended:
+                let translation = gesture.translation(in: window)
+                let velocity = gesture.velocity(in: window)
+                if directionLockedVertical == true, translation.y < -24, velocity.y < -700 {
+                    fireIfAllowed(in: window)
+                }
+                directionLockedVertical = nil
+            case .cancelled, .failed:
+                directionLockedVertical = nil
+            default:
+                break
+            }
+        }
+
+        private func fireIfAllowed(in window: UIWindow) {
+            guard !fired, !MainActor.assumeIsolated({ state.isCollapsed }) else { return }
+            // Drags that start on the bottom chrome itself (tab bar, mini
+            // player horizontal swipe, collapsed row) never collapse.
+            let chromeZone: CGFloat = window.bounds.height < 500 ? 90 : 150
+            guard startPoint.y < window.bounds.height - chromeZone else {
+                RunLog.info(.library, "chrome collapse drag ignored: started in bottom chrome")
+                fired = true
+                return
+            }
+            // Sheets, full-screen covers (Now Playing) and alerts own their
+            // scrolling; collapsing the bar underneath them is wrong.
+            guard !Self.hasPresentedController(in: window.rootViewController) else {
+                RunLog.info(.library, "chrome collapse drag ignored: modal presented")
+                fired = true
+                return
+            }
+            fired = true
+            RunLog.info(.library, "chrome collapse global drag fired")
+            MainActor.assumeIsolated { state.collapseFromGlobalDrag() }
+        }
+
+        private static func hasPresentedController(in controller: UIViewController?) -> Bool {
+            guard let controller else { return false }
+            if controller.presentedViewController != nil { return true }
+            return controller.children.contains { hasPresentedController(in: $0) }
+        }
+    }
+}
+
+/// Pan recognizer that can neither prevent nor be prevented by any other
+/// recognizer, so scroll views, shelves and buttons always win their own
+/// touches while this one merely observes.
+private final class PassivePanGestureRecognizer: UIPanGestureRecognizer {
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 #endif
