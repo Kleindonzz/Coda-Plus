@@ -652,18 +652,36 @@ struct NowPlayingView: View {
             let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.74) / 2 : 0
             let displayedFrame = frame.insetBy(dx: pausedInset, dy: pausedInset)
             let motionReady = motionCover.isReady(for: player.currentTrack)
-            NowPlayingPortraitArtwork(image: artworkImage, isArtworkPage: expanded, isPlaying: player.isPlaying)
-                .frame(width: displayedFrame.width, height: displayedFrame.height)
-                .position(x: displayedFrame.midX, y: displayedFrame.midY)
-                .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expanded)
-                .animation(reducePlayerMotion ? nil : PortraitPageMotion.smooth(duration: 0.48),
-                           value: player.isPlaying)
-                // The motion cover takes over the page; the still cover comes
-                // back as it travels to the lyrics header.
-                .opacity(expanded && motionReady ? 0 : 1)
-                .animation(.easeInOut(duration: 0.35), value: expanded && motionReady)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            // On the artwork page the cover itself takes the swipe: left for
+            // the next song, right for the previous one, tap opens the album
+            // (the clear link underneath keeps the same tap). In the lyrics
+            // header it stays display-only so lyric scrolling is untouched.
+            // With a motion cover up the still cover is invisible, but its
+            // gesture surface still covers the artwork area and swipes work.
+            NowPlayingArtworkSwipe(
+                cardWidth: displayedFrame.width,
+                canGoPrevious: canGoPreviousTrack,
+                onOpen: portraitAlbumOpenAction,
+                onPrevious: { player.previous() },
+                onNext: { player.next() }
+            ) {
+                NowPlayingPortraitArtwork(image: artworkImage, isArtworkPage: expanded,
+                                          isPlaying: player.isPlaying)
+                    .frame(width: displayedFrame.width, height: displayedFrame.height)
+            }
+            .frame(width: displayedFrame.width, height: displayedFrame.height)
+            .position(x: displayedFrame.midX, y: displayedFrame.midY)
+            .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expanded)
+            .animation(reducePlayerMotion ? nil : PortraitPageMotion.smooth(duration: 0.48),
+                       value: player.isPlaying)
+            // The motion cover takes over the page; the still cover comes
+            // back as it travels to the lyrics header.
+            .opacity(expanded && motionReady ? 0 : 1)
+            .animation(.easeInOut(duration: 0.35), value: expanded && motionReady)
+            .allowsHitTesting(expanded && player.currentTrack != nil)
+            .accessibilityHidden(!expanded)
+            .accessibilityLabel(portraitAlbumOpenAction == nil ? "专辑封面" : "打开专辑")
+            .accessibilityHint("左右滑动切换上一首或下一首")
         }
     }
 
@@ -1238,7 +1256,7 @@ struct NowPlayingView: View {
                     .environment(\.nowPlayingFlushPanelEdges, true)
                     .frame(maxHeight: .infinity)
             } else {
-                artworkView(size: artworkDim)
+                artworkView(size: artworkDim, swipesTracks: true)
                     .frame(maxHeight: .infinity)
             }
             if !showsContentPanel {
@@ -1282,16 +1300,24 @@ struct NowPlayingView: View {
     }
 
     #if os(iOS)
+    private var canGoPreviousTrack: Bool {
+        PlaybackAdvancePlan.previousIndex(
+            queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
+            isFM: player.isFMMode, repeatMode: player.repeatMode) != nil
+    }
+
+    private var portraitAlbumOpenAction: (() -> Void)? {
+        guard let album = player.currentTrack?.album, album.id != 0 else { return nil }
+        return { openTrackDestination(.album(album.id)) }
+    }
+
     /// Landscape artwork: swipe left/right to skip, tap to open the album.
     private func swipeableArtwork(size: CGFloat, cornerRadius: CGFloat?) -> some View {
         let album = player.currentTrack?.album
         let opensAlbum = album.map { $0.id != 0 && !$0.name.isEmpty } ?? false
-        let canGoPrevious = PlaybackAdvancePlan.previousIndex(
-            queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
-            isFM: player.isFMMode, repeatMode: player.repeatMode) != nil
         return NowPlayingArtworkSwipe(
             cardWidth: size,
-            canGoPrevious: canGoPrevious,
+            canGoPrevious: canGoPreviousTrack,
             onOpen: opensAlbum ? { if let id = album?.id { openTrackDestination(.album(id)) } } : nil,
             onPrevious: { player.previous() },
             onNext: { player.next() }

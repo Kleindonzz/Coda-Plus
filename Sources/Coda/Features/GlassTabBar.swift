@@ -297,6 +297,18 @@ struct IOSMiniPlayerBar: View {
         .padding(.horizontal, presentation.isInline ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
         .frame(maxWidth: .infinity)
+        #if os(iOS)
+        // Swipe left/right on the bar to skip tracks; tap, long-press menu
+        // and swipe-up-to-expand are unaffected (see TrackSwipeBarModifier).
+        .modifier(TrackSwipeBarModifier(
+            isEnabled: player.hasCurrentTrack,
+            canGoPrevious: PlaybackAdvancePlan.previousIndex(
+                queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
+                isFM: player.isFMMode, repeatMode: player.repeatMode) != nil,
+            onPrevious: player.previous,
+            onNext: player.next
+        ))
+        #endif
     }
 
     private var trackSummary: some View {

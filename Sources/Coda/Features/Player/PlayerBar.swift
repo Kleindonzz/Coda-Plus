@@ -81,6 +81,21 @@ struct AdaptiveCapsulePlayerBar: View {
             }
             .padding(.horizontal, usesAppleMusicSplit ? 14 : 12)
             .frame(width: width, height: LandscapeChromeBar.height)
+            #if os(iOS)
+            // Swipe left/right on the capsule to skip tracks. The bottom
+            // strip is the scrubber's, so drags starting there never skip;
+            // tap, long-press menu and swipe-up-to-expand are unaffected.
+            .modifier(TrackSwipeBarModifier(
+                isEnabled: player.hasCurrentTrack,
+                canGoPrevious: PlaybackAdvancePlan.previousIndex(
+                    queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
+                    isFM: player.isFMMode, repeatMode: player.repeatMode) != nil,
+                excludedBottomStrip: 12,
+                barHeight: LandscapeChromeBar.height,
+                onPrevious: player.previous,
+                onNext: player.next
+            ))
+            #endif
         }
         .frame(height: LandscapeChromeBar.height)
         .blocksTouchPassThrough(in: Capsule())

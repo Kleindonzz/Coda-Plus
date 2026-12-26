@@ -148,4 +148,78 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
         }
     }
 }
+
+/// Horizontal swipe-to-skip for a player bar: left for the next song, right
+/// for the previous one. The bar's content follows the finger with damping
+/// and springs back; the glass surface itself stays put.
+///
+/// The drag is simultaneous and needs a clear horizontal run before it
+/// commits, so taps (open now playing, transport buttons), the long-press
+/// menu and the bar's swipe-up-to-expand keep working untouched: a mostly
+/// vertical drag never moves the content and never skips.
+struct TrackSwipeBarModifier: ViewModifier {
+    let isEnabled: Bool
+    let canGoPrevious: Bool
+    /// Height of a bottom strip (the capsule scrubber) where a drag must not
+    /// skip; zero when the bar has no scrubber.
+    var excludedBottomStrip: CGFloat = 0
+    /// Bar height, used with `excludedBottomStrip` to locate that strip.
+    var barHeight: CGFloat = 0
+    let onPrevious: () -> Void
+    let onNext: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var offset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offset)
+            .simultaneousGesture(swipeGesture)
+    }
+
+    private func isExcluded(_ value: DragGesture.Value) -> Bool {
+        excludedBottomStrip > 0 && barHeight > 0
+            && value.startLocation.y > barHeight - excludedBottomStrip
+    }
+
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .onChanged { value in
+                guard isEnabled, !isExcluded(value) else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                // Mostly vertical: leave it to swipe-up-to-expand.
+                guard abs(dx) > abs(dy) * 1.5 else {
+                    if offset != 0 { offset = 0 }
+                    return
+                }
+                // Damped follow; resist at the start of the queue.
+                let resisted = dx > 0 && !canGoPrevious ? dx * 0.3 : dx
+                offset = min(max(resisted * 0.35, -28), 28)
+            }
+            .onEnded { value in
+                defer {
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                                               : .spring(response: 0.38, dampingFraction: 0.78)) {
+                        offset = 0
+                    }
+                }
+                guard isEnabled, !isExcluded(value) else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard abs(dx) > abs(dy) * 1.5 else { return }
+                let predicted = value.predictedEndTranslation.width
+                let commits = abs(dx) >= 56
+                    || (abs(dx) >= 28 && abs(predicted) >= 110 && (predicted < 0) == (dx < 0))
+                guard commits else { return }
+                if dx < 0 {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onNext()
+                } else if canGoPrevious {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onPrevious()
+                }
+            }
+    }
+}
 #endif
