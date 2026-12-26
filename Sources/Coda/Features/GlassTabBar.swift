@@ -245,8 +245,14 @@ struct IOSMiniPlayerBar: View {
     var ink: Color? = nil
 
     var body: some View {
+        #if os(iOS)
+        // Tap only: no swipe-up-to-expand, so a diagonal swipe-to-skip
+        // can never be read as an expand and open the player page.
+        playerBarSurface
+        #else
         playerBarSurface
             .simultaneousGesture(expandGesture)
+        #endif
     }
 
     @ViewBuilder
@@ -301,8 +307,8 @@ struct IOSMiniPlayerBar: View {
         .padding(.vertical, presentation.isInline ? 3 : 6)
         .frame(maxWidth: .infinity)
         #if os(iOS)
-        // Swipe left/right on the bar to skip tracks; tap, long-press menu
-        // and swipe-up-to-expand are unaffected (see TrackSwipeBarModifier).
+        // Swipe left/right on the bar to skip tracks; tap and long-press
+        // menu are unaffected (see TrackSwipeBarModifier).
         .modifier(TrackSwipeBarModifier(
             isEnabled: player.hasCurrentTrack,
             canGoPrevious: PlaybackAdvancePlan.previousIndex(
@@ -361,24 +367,19 @@ struct IOSMiniPlayerBar: View {
         return "\(title)，\(artist)"
     }
 
+    #if os(macOS)
     private var expandGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onEnded { value in
-                #if os(iOS)
-                guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
-                    translation: value.translation.height,
-                    predictedTranslation: value.predictedEndTranslation.height
-                ) else { return }
-                #else
                 guard value.translation.height < -24 || value.predictedEndTranslation.height < -60 else { return }
-                #endif
                 showNowPlaying()
             }
     }
+    #endif
 
     /// Tap entry point: a horizontal swipe-to-skip ends with the touch
     /// still inside this button, so swallow that release instead of
-    /// opening the player page. Swipe-up-to-expand bypasses this.
+    /// opening the player page.
     private func openNowPlayingFromTap() {
         #if os(iOS)
         if suppressBarTap {

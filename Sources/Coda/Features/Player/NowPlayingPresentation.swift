@@ -13,8 +13,6 @@ enum NowPlayingPresentationMetrics {
 
     static let dismissDistance: CGFloat = 110
     static let dismissPrediction: CGFloat = 190
-    static let miniPlayerExpandDistance: CGFloat = 28
-    static let miniPlayerExpandPrediction: CGFloat = 72
     // A full-height spring overshoots above its final position and briefly
     // exposes the browsing page below the player's bottom edge. Keep the
     // entrance monotonic so the backdrop always covers that edge as it settles.
@@ -28,14 +26,6 @@ enum NowPlayingPresentationMetrics {
         predictedTranslation: CGFloat
     ) -> Bool {
         translation > dismissDistance || predictedTranslation > dismissPrediction
-    }
-
-    static func shouldExpandFromMiniPlayer(
-        translation: CGFloat,
-        predictedTranslation: CGFloat
-    ) -> Bool {
-        translation < -miniPlayerExpandDistance
-            || predictedTranslation < -miniPlayerExpandPrediction
     }
 
     /// The system can briefly report no accessory placement while it reparents

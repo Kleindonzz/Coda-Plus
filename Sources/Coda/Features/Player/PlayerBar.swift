@@ -87,7 +87,7 @@ struct AdaptiveCapsulePlayerBar: View {
             #if os(iOS)
             // Swipe left/right on the capsule to skip tracks. The bottom
             // strip is the scrubber's, so drags starting there never skip;
-            // tap, long-press menu and swipe-up-to-expand are unaffected.
+            // tap and long-press menu are unaffected.
             .modifier(TrackSwipeBarModifier(
                 isEnabled: player.hasCurrentTrack,
                 canGoPrevious: PlaybackAdvancePlan.previousIndex(
@@ -105,7 +105,11 @@ struct AdaptiveCapsulePlayerBar: View {
         .blocksTouchPassThrough(in: Capsule())
         .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true, isZoomSource: transitionNamespace != nil))
         .modifier(CapsuleZoomSource(namespace: transitionNamespace))
+        #if os(macOS)
+        // iOS is tap-only: no swipe-up-to-expand, so a diagonal
+        // swipe-to-skip can never open the player page.
         .simultaneousGesture(expandGesture)
+        #endif
         #if os(iOS)
         .sheet(item: $favoriteSheetTrack) { AddToPlaylistSheet(track: $0) }
         #endif
@@ -378,24 +382,19 @@ struct AdaptiveCapsulePlayerBar: View {
         return "\(title)，\(artist)"
     }
 
+    #if os(macOS)
     private var expandGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onEnded { value in
-                #if os(iOS)
-                guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
-                    translation: value.translation.height,
-                    predictedTranslation: value.predictedEndTranslation.height
-                ) else { return }
-                #else
                 guard value.translation.height < -24 || value.predictedEndTranslation.height < -60 else { return }
-                #endif
                 showNowPlaying()
             }
     }
+    #endif
 
     /// Tap entry point: a horizontal swipe-to-skip ends with the touch
     /// still inside these buttons, so swallow that release instead of
-    /// opening the player page. Swipe-up-to-expand bypasses this.
+    /// opening the player page.
     private func openNowPlayingFromTap() {
         #if os(iOS)
         if suppressBarTap {

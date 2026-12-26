@@ -193,14 +193,14 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
 /// and springs back; the glass surface itself stays put.
 ///
 /// The drag is simultaneous and needs a clear horizontal run before it
-/// commits, so the long-press menu and the bar's swipe-up-to-expand keep
-/// working untouched: a mostly vertical drag never moves the content and
-/// never skips. A recognised horizontal drag raises `suppressTap` until
+/// commits, so the long-press menu keeps working untouched: a mostly
+/// vertical drag never moves the content, never skips and never opens
+/// the player page (the bar is tap-only). A recognised horizontal drag
+/// raises `suppressTap` until
 /// shortly after it ends: the content follows the finger, so the touch
 /// stays inside the bar's open-now-playing button and its tap would
 /// otherwise fire on release, opening the player page mid-skip. The bar's
-/// tap action checks (and consumes) the flag; swipe-up-to-expand calls
-/// its open action directly and is never suppressed.
+/// tap action checks (and consumes) the flag.
 struct TrackSwipeBarModifier: ViewModifier {
     let isEnabled: Bool
     let canGoPrevious: Bool
@@ -236,7 +236,7 @@ struct TrackSwipeBarModifier: ViewModifier {
                 guard isEnabled, !isExcluded(value) else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                // Mostly vertical: leave it to swipe-up-to-expand.
+                // Mostly vertical: ignore it; the bar opens on tap only.
                 guard abs(dx) > abs(dy) * 1.5 else {
                     if offset != 0 { offset = 0 }
                     return
