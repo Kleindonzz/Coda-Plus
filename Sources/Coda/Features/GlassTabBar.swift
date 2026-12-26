@@ -348,11 +348,13 @@ struct IOSMiniPlayerBar: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(Rectangle())
+        // Shift cover + title right a touch; transport buttons stay put.
+        .padding(.leading, presentation.isInline ? 4 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var artworkSize: CGFloat {
-        presentation.isInline ? 30 : 40
+        presentation.isInline ? 27 : 36
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol.
