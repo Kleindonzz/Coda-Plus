@@ -1,13 +1,15 @@
 import SwiftUI
 
-/// The served-quality badge under the scrubber. Tapping it opens 音源优选,
-/// where the quality preference, the platform's tiers and every custom
-/// source's answers live together. While AutoMix hands over to the next
-/// song, the badge gives way to MeloX's 混音中 status pill.
+/// The served-quality badge under the scrubber. Tapping it pops up the
+/// quality tiers (highest first, down to 标准) with 音源优选 below them;
+/// picking a tier switches the current song to it. While AutoMix hands
+/// over to the next song, the badge gives way to MeloX's 混音中 status pill.
 struct NowPlayingQualityControl: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var autoMix = PlayerService.shared.autoMixStatus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var settings = SettingsManager.shared
+    @State private var showsOptions = false
 
     private var currentQuality: AudioQuality? {
         player.servedQuality.flatMap(AudioQuality.init(rawValue:))
@@ -65,13 +67,14 @@ struct NowPlayingQualityControl: View {
     /// The drawn capsule's frame in `rowSpace`, so the scrubber row's finger
     /// fallback can match the visible badge exactly.
     var visibleFrame: Binding<CGRect>? = nil
+    /// Set by the scrubber row's finger fallback (iOS 16) to pop the options.
+    var optionsRequest: Binding<Bool>? = nil
 
-    /// Opens 音源优选 for the current track; shared with the scrubber row's
-    /// finger fallback (see `NowPlayingScrubber`).
-    @MainActor static func open(player: PlayerService) {
-        // The 混音中 status is not a control: the scrubber row's finger
-        // fallback, which still holds the badge's last frame, must not open
-        // 音源优选 through it mid-hand-over.
+    /// Opens 音源优选 for the current track (the last entry in the quality
+    /// options pop-up).
+    @MainActor static func openSourcePicker(player: PlayerService) {
+        // The 混音中 status is not a control: nothing may open 音源优选
+        // through it mid-hand-over.
         guard let track = player.currentTrack, !player.isSwitchingAudioQuality,
               !player.autoMixStatus.isActive else { return }
         MeteredDownloadCenter.shared.playbackSourceRequest = DownloadSourceRequest(track: track)
@@ -79,7 +82,7 @@ struct NowPlayingQualityControl: View {
 
     private var qualityButton: some View {
         Button {
-            Self.open(player: player)
+            showsOptions = true
         } label: {
             HStack(spacing: 4) {
                 if player.isSwitchingAudioQuality {
@@ -112,8 +115,30 @@ struct NowPlayingQualityControl: View {
         .disabled(player.currentTrack == nil || player.isSwitchingAudioQuality)
         .accessibilityLabel("当前音质")
         .accessibilityValue(title)
-        .accessibilityHint("打开音源优选，选择音质或音源")
+        .accessibilityHint("选择音质，或打开音源优选")
         .accessibilityIdentifier("nowPlayingAudioQuality")
+        .confirmationDialog("音质", isPresented: $showsOptions, titleVisibility: .visible) {
+            ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
+                Button {
+                    Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
+                } label: {
+                    if settings.activePlaybackQuality == level {
+                        Label("\(level.title) · \(level.detail)", systemImage: "checkmark")
+                    } else {
+                        Text("\(level.title) · \(level.detail)")
+                    }
+                }
+            }
+            Button("音源优选") { Self.openSourcePicker(player: player) }
+            Button("取消", role: .cancel) {}
+        }
+        .onChange(of: optionsRequest?.wrappedValue) { requested in
+            guard requested == true else { return }
+            optionsRequest?.wrappedValue = false
+            guard player.currentTrack != nil, !player.isSwitchingAudioQuality,
+                  !player.autoMixStatus.isActive else { return }
+            showsOptions = true
+        }
     }
 }
 
@@ -203,6 +228,8 @@ private struct AutoMixProgressBar: View {
 /// which has no symbol effects, a gentle opacity breath stands in.
 private struct AutoMixWaveformPulse: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var settings = SettingsManager.shared
+    @State private var showsOptions = false
     @State private var dimmed = false
 
     @ViewBuilder

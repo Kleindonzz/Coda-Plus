@@ -1994,6 +1994,7 @@ struct NowPlayingScrubber: View {
     @State private var tick: UInt = 0
     /// The quality badge's drawn capsule in the row; `.null` when hidden.
     @State private var qualityBadgeFrame: CGRect = .null
+    @State private var qualityOptionsRequest = false
 
     private var updatesContinuously: Bool {
         player.isPlaying && !player.isBuffering && !isDragging
@@ -2026,7 +2027,7 @@ struct NowPlayingScrubber: View {
                 .contentShape(Rectangle())
                 .simultaneousGesture(SpatialTapGesture(coordinateSpace: .named(NowPlayingQualityControl.rowSpace)).onEnded { value in
                     guard showsQualityControl, qualityBadgeFrame.contains(value.location) else { return }
-                    NowPlayingQualityControl.open(player: player)
+                    qualityOptionsRequest = true
                 })
                 #endif
                 .task(id: ScrubberTick(interval: interval, running: updatesContinuously)) {
@@ -2042,7 +2043,7 @@ struct NowPlayingScrubber: View {
         // Keep quality controls outside the seek gesture's subtree.
         .overlay(alignment: .bottom) {
             if showsQualityControl {
-                NowPlayingQualityControl(visibleFrame: $qualityBadgeFrame)
+                NowPlayingQualityControl(visibleFrame: $qualityBadgeFrame, optionsRequest: $qualityOptionsRequest)
                     .frame(width: NowPlayingQualityControl.slotSize.width,
                            height: NowPlayingQualityControl.slotSize.height)
             }
