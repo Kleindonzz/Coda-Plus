@@ -339,6 +339,7 @@ struct SearchView: View {
     @Binding private var focusRequested: Bool
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
+    @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
     #endif
 
     init(query: String, focusRequested: Binding<Bool> = .constant(false)) {
@@ -466,7 +467,10 @@ struct SearchView: View {
             // scrolls under it instead of scrolling away.
             ScenePreservingScrollView {
                 exploreScrollContent(includeHeader: false)
-                    .padding(.top, 64)
+                    // Header lifted into the bar row (below): content starts
+                    // 12pt under it, the same gap other tab roots keep
+                    // under their titles. Landscape keeps the full inset.
+                    .padding(.top, phoneLandscapeChrome ? 64 : 8)
             }
             .overlay(alignment: .top) { exploreStickyHeader }
         } else {
@@ -501,8 +505,18 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
         }
-        .padding(.horizontal, phoneLayout.contentInset)
+        // Title text starts at the same leading inset as 推荐/音乐库
+        // titles: the capsule's own 16pt inner padding is backed out.
+        .padding(.leading, max(0, phoneLayout.contentInset - 16))
+        .padding(.trailing, phoneLayout.contentInset)
         .padding(.top, Theme.Spacing.small)
+        // Same top position as 推荐/音乐库 titles, which lift
+        // `barOverlap` into the navigation bar row instead of sitting
+        // below it. Offset (not negative padding) so the row's hit area
+        // travels with it. Landscape has no bar row, so no lift there.
+        .offset(y: phoneLandscapeChrome
+                ? 0
+                : -(Theme.Spacing.small + AppTabRootTitleHeader.barOverlap))
         .aboveHorizontalScroller()
         .zIndex(1)
     }
