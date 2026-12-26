@@ -204,7 +204,11 @@ final class LoopingVideoView: LoopingVideoBaseView {
         #endif
         faceLayer.videoGravity = .resizeAspectFill
         faceLayer.player = player
+        #if os(macOS)
         layer?.addSublayer(faceLayer)
+        #else
+        layer.addSublayer(faceLayer)
+        #endif
         if reflected {
             let clip = CALayer()
             clip.masksToBounds = true
@@ -214,7 +218,11 @@ final class LoopingVideoView: LoopingVideoBaseView {
             // Flipped in place: its top edge shows the face's bottom.
             reflection.transform = CATransform3DMakeScale(1, -1, 1)
             clip.addSublayer(reflection)
+            #if os(macOS)
             layer?.addSublayer(clip)
+            #else
+            layer.addSublayer(clip)
+            #endif
             reflectionClip = clip
             reflectionLayer = reflection
         }
