@@ -8,7 +8,6 @@ struct NowPlayingQualityControl: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var autoMix = PlayerService.shared.autoMixStatus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject private var settings = SettingsManager.shared
     @State private var showsOptions = false
 
     private var currentQuality: AudioQuality? {
@@ -106,7 +105,11 @@ struct NowPlayingQualityControl: View {
     private var qualityOptionsPanel: some View {
         VStack(spacing: 2) {
             ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
-                let isCurrent = settings.activePlaybackQuality == level
+                // Highlight the tier actually playing; picking one does
+                // not change the expected-quality preference.
+                let isCurrent = currentQuality.map {
+                    PlaybackQualityLevel(quality: $0, alwaysHighest: false) == level
+                } ?? false
                 Button {
                     // Capture the service itself before dismissing: on iOS
                     // the sheet teardown must not drop the switch task.
@@ -333,7 +336,6 @@ private struct AutoMixProgressBar: View {
 /// which has no symbol effects, a gentle opacity breath stands in.
 private struct AutoMixWaveformPulse: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject private var settings = SettingsManager.shared
     @State private var showsOptions = false
     @State private var dimmed = false
 

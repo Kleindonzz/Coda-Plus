@@ -836,8 +836,13 @@ final class PlayerService: ObservableObject {
 
     /// Resolve first while the old stream keeps playing. Only swap after a
     /// usable URL arrives; the queue, lyrics and current play/pause state stay put.
-    func switchAudioQuality(to quality: AudioQuality?, alwaysHighest: Bool) async {
-        await switchStream(to: quality, alwaysHighest: alwaysHighest, choice: nil)
+    /// Picking a tier in the player only moves the current song; it does
+    /// not change the expected-quality preference. The settings slider
+    /// passes `updatesPreference` so its choice is stored as well.
+    func switchAudioQuality(to quality: AudioQuality?, alwaysHighest: Bool,
+                            updatesPreference: Bool = false) async {
+        await switchStream(to: quality, alwaysHighest: alwaysHighest, choice: nil,
+                           updatesPreference: updatesPreference)
     }
 
     /// Plays the current song from one source the user picked, without
@@ -917,27 +922,32 @@ final class PlayerService: ObservableObject {
 
     /// The source and tier a switch asks, when it is not the platform's own
     /// stream: a chosen platform, or the source serving a gray track.
-    private func replacementTarget(_ choice: PlaybackSourceChoice?) -> (AudioSourceID, AudioQuality)? {
+    private func replacementTarget(_ choice: PlaybackSourceChoice?,
+                                   wanted: AudioQuality) -> (AudioSourceID, AudioQuality)? {
         let settings = SettingsManager.shared
         switch choice {
         case .platform(let id, let quality)?: return (id, quality)
         case nil:
             guard let id = currentExternalSourceID ?? (settings.playbackSourceMode == .custom ? .custom : nil) else { return nil }
-            return (id, settings.preferredPlaybackQuality)
+            return (id, wanted)
         default: return nil
         }
     }
 
-    private func switchStream(to quality: AudioQuality?, alwaysHighest: Bool, choice: PlaybackSourceChoice?) async {
+    private func switchStream(to quality: AudioQuality?, alwaysHighest: Bool, choice: PlaybackSourceChoice?,
+                              updatesPreference: Bool = false) async {
         guard !isSwitchingAudioQuality else { return }
         let settings = SettingsManager.shared
-        if choice == nil {
+        if choice == nil, updatesPreference {
             settings.alwaysHighestAudioQuality = alwaysHighest
             if let quality { settings.audioQuality = quality }
         }
         guard let track = currentTrack else { return }
         guard networkState.connected else {
-            ToastCenter.shared.show(choice == nil ? String(localized: "音质已保存，联网播放时生效") : String(localized: "联网后才能切换音源"))
+            ToastCenter.shared.show(choice == nil
+                ? (updatesPreference ? String(localized: "音质已保存，联网播放时生效")
+                                     : String(localized: "联网后才能切换音质"))
+                : String(localized: "联网后才能切换音源"))
             return
         }
         // A chosen source may replace a song that is still loading or stuck
@@ -945,75 +955,118 @@ final class PlayerService: ObservableObject {
         // waits for the next load.
         let replacesLoading = !engine.hasCurrentItem || isBuffering
         guard choice != nil || !replacesLoading else {
-            ToastCenter.shared.show(String(localized: "音质已保存，下次载入时生效"))
+            ToastCenter.shared.show(updatesPreference
+                ? String(localized: "音质已保存，下次载入时生效")
+                : String(localized: "歌曲载入后才能切换音质"))
             return
         }
+        // The tiers a quality pick may land on, nearest first: the picked
+        // tier, then each lower one, then each higher one. A tier the
+        // platform or account cannot serve (the request throws, or answers
+        // with no full stream) falls through to the next instead of
+        // failing the switch outright.
+        let tiers: [AudioQuality] = [.standard, .higher, .exhigh, .lossless, .hires, .jymaster]
+        let wantedTier = quality ?? .jymaster
+        func rank(_ tier: AudioQuality) -> Int { tiers.firstIndex(of: tier) ?? tiers.count }
+        func belowWanted(_ actual: AudioQuality) -> Bool { rank(actual) < rank(wantedTier) }
+        let candidates: [AudioQuality?] = choice == nil
+            ? ([wantedTier] + tiers.reversed().filter { rank($0) < rank(wantedTier) }
+               + tiers.filter { rank($0) > rank(wantedTier) }).map { $0 }
+            : [nil]
         var generation = resolveGeneration
         let scope = offlineAccountScope
         isSwitchingAudioQuality = true
         defer { isSwitchingAudioQuality = false }
         do {
-            var url: URL
-            let served: String?
+            var url: URL?
+            var served: String?
             var qishuiOption: AudioQualityOption?
             var bitrate: Int?
             var durationMS: Int?
             var trial = false
             var external: ResolvedAudioSource?
-            if case .custom(let pin)? = choice {
-                let resolved: ResolvedAudioSource
-                do {
-                    resolved = try await CustomAudioSource.resolve(track: track, pin: pin)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
-                    ToastCenter.shared.show(String(localized: "该音源暂时无法播放：\(PlaybackFailure.describe(error))"))
-                    return
-                }
-                guard !Task.isCancelled, generation == resolveGeneration,
-                      currentTrack?.id == track.id, scope == offlineAccountScope else { return }
-                url = resolved.url
-                served = resolved.quality?.rawValue
-                external = resolved
-            } else if let (sourceID, wanted) = replacementTarget(choice) {
-                // A gray track switches tiers on the source that is serving
-                // it; a chosen platform is asked for the chosen tier.
-                let resolution = await AudioSourceResolver.resolve(track, source: sourceID, quality: wanted)
-                guard !Task.isCancelled, generation == resolveGeneration,
-                      currentTrack?.id == track.id, scope == offlineAccountScope else { return }
-                guard let resolved = resolution.source else {
-                    if choice != nil {
-                        let reason = resolution.failures.first?.reason ?? String(localized: "没有找到这首歌")
-                        ToastCenter.shared.show(String(localized: "该音源暂时无法播放：\(reason)"))
-                    } else {
-                        ToastCenter.shared.show("当前音源暂不支持此音质，继续原音质播放")
+
+            enum Attempt { case resolved, retry, abort }
+
+            /// One tier (or, for a chosen source, the one request). A tier
+            /// that cannot be served retries with the next candidate; a
+            /// chosen source keeps its own failure toast and aborts.
+            func attempt(_ candidate: AudioQuality?) async -> Attempt {
+                if case .custom(let pin)? = choice {
+                    let resolved: ResolvedAudioSource
+                    do {
+                        resolved = try await CustomAudioSource.resolve(track: track, pin: pin)
+                    } catch is CancellationError {
+                        return .abort
+                    } catch {
+                        guard generation == resolveGeneration, currentTrack?.id == track.id else { return .abort }
+                        ToastCenter.shared.show(String(localized: "该音源暂时无法播放：\(PlaybackFailure.describe(error))"))
+                        return .abort
                     }
-                    return
+                    guard !Task.isCancelled, generation == resolveGeneration,
+                          currentTrack?.id == track.id, scope == offlineAccountScope else { return .abort }
+                    url = resolved.url
+                    served = resolved.quality?.rawValue
+                    external = resolved
+                    return .resolved
                 }
-                url = resolved.url
-                served = resolved.quality?.rawValue
-                external = resolved
-            } else {
+                if let (sourceID, wanted) = replacementTarget(choice, wanted: candidate ?? settings.preferredPlaybackQuality) {
+                    // A gray track switches tiers on the source that is serving
+                    // it; a chosen platform is asked for the chosen tier.
+                    let resolution = await AudioSourceResolver.resolve(track, source: sourceID, quality: wanted)
+                    guard !Task.isCancelled, generation == resolveGeneration,
+                          currentTrack?.id == track.id, scope == offlineAccountScope else { return .abort }
+                    guard let resolved = resolution.source else {
+                        if choice != nil {
+                            let reason = resolution.failures.first?.reason ?? String(localized: "没有找到这首歌")
+                            ToastCenter.shared.show(String(localized: "该音源暂时无法播放：\(reason)"))
+                            return .abort
+                        }
+                        RunLog.info(.playback, "音质切换：音源 \(sourceID.rawValue) 无 \(wanted.rawValue) 档，尝试下一档")
+                        return .retry
+                    }
+                    url = resolved.url
+                    served = resolved.quality?.rawValue
+                    external = resolved
+                    return .resolved
+                }
                 let result: SongURLData?
-                if case .official(let level)? = choice {
-                    result = try await MusicLibrary.songURL(ids: [track.id], level: level.rawValue).first
-                } else if alwaysHighest {
-                    result = try await MusicLibrary.preferredSongURL(id: track.id,
-                        quality: settings.preferredPlaybackQuality, alwaysHighest: true)
-                } else {
-                    result = try await MusicLibrary.songURL(ids: [track.id], level: settings.audioQuality.rawValue).first
+                do {
+                    if case .official(let level)? = choice {
+                        result = try await MusicLibrary.songURL(ids: [track.id], level: level.rawValue).first
+                    } else if alwaysHighest, candidate == wantedTier {
+                        result = try await MusicLibrary.preferredSongURL(id: track.id,
+                            quality: wantedTier, alwaysHighest: true)
+                    } else {
+                        result = try await MusicLibrary.songURL(ids: [track.id],
+                            level: (candidate ?? settings.audioQuality).rawValue).first
+                    }
+                } catch is CancellationError {
+                    return .abort
+                } catch {
+                    // A platform plugin throws for a tier this song or
+                    // account cannot serve; that is a miss for this tier,
+                    // not a failed switch.
+                    guard generation == resolveGeneration, currentTrack?.id == track.id else { return .abort }
+                    RunLog.info(.playback, "音质切换：\(candidate?.rawValue ?? "?") 档解析失败 \(PlaybackFailure.describe(error))，尝试下一档")
+                    return choice == nil ? .retry : .abort
                 }
                 guard !Task.isCancelled, generation == resolveGeneration,
-                      currentTrack?.id == track.id, scope == offlineAccountScope else { return }
+                      currentTrack?.id == track.id, scope == offlineAccountScope else { return .abort }
                 guard let data = result, let address = data.url,
                       let platformURL = track.playbackURL(address) else {
-                    ToastCenter.shared.show("当前歌曲或账号暂不支持此音质，继续原音质播放")
-                    return
+                    if choice != nil {
+                        ToastCenter.shared.show("当前歌曲或账号暂不支持此音质，继续原音质播放")
+                        return .abort
+                    }
+                    return .retry
                 }
                 guard data.freeTrialInfo == nil || isTrial else {
-                    ToastCenter.shared.show("此音质仅可试听，继续原音质完整播放")
-                    return
+                    if choice != nil {
+                        ToastCenter.shared.show("此音质仅可试听，继续原音质完整播放")
+                        return .abort
+                    }
+                    return .retry
                 }
                 url = platformURL
                 served = data.resolvedAudioQuality?.rawValue ?? data.level
@@ -1021,12 +1074,27 @@ final class PlayerService: ObservableObject {
                 bitrate = data.br > 0 ? data.br / 1000 : nil
                 durationMS = data.time
                 trial = data.freeTrialInfo != nil
+                return .resolved
+            }
+
+            var resolved = false
+            for candidate in candidates {
+                switch await attempt(candidate) {
+                case .resolved: resolved = true
+                case .retry: continue
+                case .abort: return
+                }
+                break
+            }
+            guard resolved, var url else {
+                ToastCenter.shared.show("音质切换失败，继续原音质播放")
+                return
             }
             let actual = served.flatMap(AudioQuality.init(rawValue:))
             if choice == nil || external == nil, let served, served == servedQuality,
                external?.id == currentExternalSourceID, trial == isTrial {
                 if choice != nil { pinnedSource = nil; return }
-                if let actual, !alwaysHighest, actual != quality {
+                if let actual, belowWanted(actual) {
                     ToastCenter.shared.show("当前可播放音质为\(actual.displayName)")
                 }
                 return
@@ -1105,7 +1173,7 @@ final class PlayerService: ObservableObject {
                     pinnedSource = external?.pin.map { PinnedPlaybackSource(trackID: track.id, pin: $0) }
                 }
                 if choice != nil { ToastCenter.shared.show(PlaybackSourceChoice.switchedMessage(external: external, served: actual)) }
-                if let actual, !alwaysHighest, actual != quality {
+                if let actual, belowWanted(actual) {
                     ToastCenter.shared.show("当前可播放音质为\(actual.displayName)")
                 }
             } else if let previousURL {

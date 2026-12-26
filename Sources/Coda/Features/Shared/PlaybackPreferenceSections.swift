@@ -141,7 +141,7 @@ private struct QualitySliderRow: View {
         if isActive, player.currentTrack != nil {
             // Writes the active slider through the preference and moves the
             // song that is playing to it.
-            Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
+            Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest, updatesPreference: true) }
         } else if metered {
             settings.cellularPlaybackQuality = level
         } else {

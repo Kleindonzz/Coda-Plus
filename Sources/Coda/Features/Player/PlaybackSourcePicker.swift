@@ -627,7 +627,7 @@ struct PlaybackSourcePicker: View {
     private func chooseOfficial(_ quality: AudioQuality) {
         guard isCurrentTrack else { return }
         if player.currentExternalSourceID == nil, !player.playsDownloadedCopy {
-            Task { await player.switchAudioQuality(to: quality, alwaysHighest: false) }
+            Task { await player.switchAudioQuality(to: quality, alwaysHighest: false, updatesPreference: true) }
         } else {
             settings.alwaysHighestAudioQuality = false
             settings.audioQuality = quality
