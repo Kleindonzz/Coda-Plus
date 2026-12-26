@@ -184,10 +184,26 @@ iPhone 横屏时，音乐库、歌单与专辑变成带倒影的封面流，滑�
 
 欢迎加入 [Coda Telegram 交流群](https://t.me/+pn4N_e-CBCZiMTc9)，交流使用心得、反馈问题与建议。
 
-## 贡献者
+## Contributors
 
-- **Kleindonzz** — 项目维护者
-- **Muse**（Meta AI 个人助理）— 功能开发与构建流程：前往来源歌单、定位正在播放歌曲、播放队列右键菜单，以及 GitHub Actions 自动编译（macOS App + iOS IPA）
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://github.com/Kleindonzz">
+        <img src="https://github.com/Kleindonzz.png" width="80" alt="Kleindonzz"><br>
+        <sub><b>Kleindonzz</b></sub>
+      </a><br>
+      <sub>项目维护者</sub>
+    </td>
+    <td align="center">
+      <img src="https://github.com/github.png" width="80" alt="Muse"><br>
+      <sub><b>Muse</b></sub><br>
+      <sub>Meta AI 个人助理 · 功能开发与构建流程</sub>
+    </td>
+  </tr>
+</table>
+
+Muse 负责：前往来源歌单、定位正在播放歌曲、播放队列右键菜单，以及 GitHub Actions 自动编译（macOS App + iOS IPA）。
 
 ## 站在开源的肩膀上
 
