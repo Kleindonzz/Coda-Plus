@@ -1102,6 +1102,7 @@ public struct IOSMainWindow: View {
                 ChromeCollapseGate { state in
                     if state.isCollapsed {
                         CollapsedChromeBar(transitionNamespace: nowPlayingTransition)
+                            .zIndex(5)
                     }
                 }
             }
@@ -1772,8 +1773,12 @@ private final class TabAccessoryGlassSync {
     }
 
     private func refresh() {
+        // Re-locate every pass: the locate closure also re-asserts the
+        // tab bar's hidden state, which UIKit can undo on its own while
+        // scrolling (collapse would otherwise leave the native bar up
+        // over the collapsed chrome row).
+        tabs = locate?() ?? tabs
         // Off screen (turned, or under a full-screen player) the last color stands.
-        if tabs == nil { tabs = locate?() }
         guard let tabs, !tabs.isTabBarHidden, tabs.tabBar.window != nil else { return }
         if label.map({ !Self.isPlainTitle($0) }) ?? true {
             guard let found = Self.plainTitle(in: tabs.tabBar) else { return }

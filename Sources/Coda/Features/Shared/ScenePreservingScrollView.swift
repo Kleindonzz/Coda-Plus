@@ -107,6 +107,8 @@ struct ScenePreservingScrollView<Content: View>: View {
         // Measured outside the negative padding: only attach when chrome overflow is active.
         .modifier(ChromeOverflowMinXReader(enabled: axes == .horizontal && allowsChromeOverflow, layoutMinX: $layoutMinX))
         #if os(iOS)
+        .modifier(ChromeCollapseScrollReporter(
+            enabled: isPrimaryContent && axes == .vertical, state: chromeCollapse))
         .modifier(IPadScrollOverflow(enabled: allowsChromeOverflow))
         #elseif os(macOS)
         .modifier(DesktopScrollOverflow(enabled: allowsChromeOverflow))
@@ -148,6 +150,42 @@ private struct DesktopScrollOverflow: ViewModifier {
 #endif
 
 #if os(iOS)
+/// Primary finger-up scroll reporting for bottom-chrome collapse, straight
+/// from SwiftUI's scroll geometry. The UIKit probe's KVO below is only the
+/// iOS 16–17 fallback: on iOS 26 it never fired on device (the probe's
+/// ancestor walk / `isTracking` gate missed the drag), so the bar never
+/// collapsed. Phase gating keeps programmatic scrolls (locate song,
+/// position restore) from collapsing the bar.
+private struct ChromeCollapseScrollReporter: ViewModifier {
+    let enabled: Bool
+    let state: IOSChromeCollapseState
+    @State private var isUserScrolling = false
+
+    func body(content: Content) -> some View {
+        if enabled, #available(iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { _, phase in
+                    switch phase {
+                    case .interacting, .decelerating:
+                        isUserScrolling = true
+                    case .idle, .animating, .tracking:
+                        isUserScrolling = false
+                    @unknown default:
+                        break
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top
+                } action: { oldOffset, newOffset in
+                    guard isUserScrolling else { return }
+                    state.reportScroll(offsetY: newOffset, deltaY: newOffset - oldOffset)
+                }
+        } else {
+            content
+        }
+    }
+}
+
 private struct IPadScrollOverflow: ViewModifier {
     let enabled: Bool
 
@@ -400,7 +438,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
                 guard let self, let chromeCollapse = self.chromeCollapse else { return }
                 let offsetY = scroll.contentOffset.y + scroll.adjustedContentInset.top
                 defer { self.lastCollapseOffsetY = offsetY }
-                guard scroll.isTracking || scroll.isDecelerating,
+                guard scroll.isTracking || scroll.isDragging || scroll.isDecelerating,
                       let last = self.lastCollapseOffsetY else { return }
                 MainActor.assumeIsolated {
                     chromeCollapse.reportScroll(offsetY: offsetY, deltaY: offsetY - last)

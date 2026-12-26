@@ -63,7 +63,7 @@ final class IOSChromeCollapseState: ObservableObject {
         }
         if deltaY > 0 {
             upwardAccumulation += deltaY
-            if upwardAccumulation > 48, offsetY > 120 {
+            if upwardAccumulation > 32, offsetY > 90 {
                 setCollapsed(true)
             }
         } else if deltaY < -2 {
