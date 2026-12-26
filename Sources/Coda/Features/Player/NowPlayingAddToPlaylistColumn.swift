@@ -88,12 +88,33 @@ struct AddToPlaylistContent: View {
         platform == provider ? track.id : matches[platform]?.id
     }
 
+    /// Search sits in the header row beside the close button, aligned
+    /// with it, never stacked below the title.
+    private var searchField: some View {
+        HStack(spacing: Theme.Spacing.control) {
+                Image(systemName: "magnifyingglass")
+                TextField("搜索歌单", text: $query)
+                    .textFieldStyle(.plain)
+                    #if os(iOS)
+                    .submitLabel(.search)
+                    #endif
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .accessibilityLabel("清除搜索")
+                }
+            }
+            .foregroundStyle(secondaryForeground)
+            .padding(Theme.Spacing.control)
+            .modifier(PlaylistControlSurface(isPlayerPanel: isPlayerPanel,
+                playerFill: .black.opacity(0.18), shape: Capsule()))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.component) {
             HStack {
                 Text("收藏到歌单")
                     .font(Theme.Typography.sectionTitle.weight(.bold))
-                Spacer()
+                searchField
                 createMenu
                 Button {
                     isNameFocused = false
@@ -110,23 +131,6 @@ struct AddToPlaylistContent: View {
                 .accessibilityLabel("关闭收藏到歌单")
                 .disabled(isSaving)
             }
-
-            HStack(spacing: Theme.Spacing.control) {
-                Image(systemName: "magnifyingglass")
-                TextField("搜索歌单", text: $query)
-                    .textFieldStyle(.plain)
-                    #if os(iOS)
-                    .submitLabel(.search)
-                    #endif
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .accessibilityLabel("清除搜索")
-                }
-            }
-            .foregroundStyle(secondaryForeground)
-            .padding(Theme.Spacing.control)
-            .modifier(PlaylistControlSurface(isPlayerPanel: isPlayerPanel,
-                playerFill: .black.opacity(0.18), shape: Capsule()))
 
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
