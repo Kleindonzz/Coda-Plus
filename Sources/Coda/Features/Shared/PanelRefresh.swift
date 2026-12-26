@@ -110,7 +110,11 @@ private struct PanelRefreshModifier: ViewModifier {
     private func run() async {
         if let previous = inflight.task { await previous.value }
         guard !Task.isCancelled else { return }
-        let work = Task { await action(false) }
+        // Actions capture their page View; keep execution and completion
+        // on the main actor instead of copying that View into a
+        // non-isolated task.
+        let action = action
+        let work = Task { @MainActor in await action(false) }
         inflight.task = work
         await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }

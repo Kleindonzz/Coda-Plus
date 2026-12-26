@@ -366,6 +366,10 @@ struct PlaybackSourcePicker: View {
 
     private func loadPlatforms() async {
         let ids = platformIDs
+        // Capture the track value, not this View: referencing the stored
+        // `track` property inside the child would copy the whole View
+        // struct across isolation.
+        let track = track
         platforms = Dictionary(uniqueKeysWithValues: ids.map { ($0, PlatformState.loading) })
         await withTaskGroup(of: (AudioSourceID, PlatformState).self) { group in
             for id in ids {

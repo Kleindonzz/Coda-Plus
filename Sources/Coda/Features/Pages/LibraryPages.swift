@@ -391,16 +391,26 @@ private struct CloudList: View {
     }
 
     private func load(force: Bool = true) async {
+        // Children capture only the drive's provider value and its
+        // @MainActor resource reference, never this View: a non-isolated
+        // child copying the View struct (state wrappers, bindings) across
+        // isolation is exactly the crash shape being avoided.
+        let targets = drives.map { (provider: $0.provider, resource: $0.resource) }
         await withTaskGroup(of: Void.self) { group in
-            for drive in drives {
-                group.addTask { await load(drive, force: force) }
+            for target in targets {
+                group.addTask { await Self.load(provider: target.provider, resource: target.resource, force: force) }
             }
         }
     }
 
     private func load(_ drive: CloudDrive, force: Bool = true) async {
-        await drive.resource.load(lifetime: 300, force: force) {
-            try await MusicProviderContext.scope(drive.provider) { try await MusicLibrary.cloudSongs() }
+        await Self.load(provider: drive.provider, resource: drive.resource, force: force)
+    }
+
+    @MainActor
+    private static func load(provider: MusicProvider, resource: PanelResource<CloudPage?>, force: Bool) async {
+        await resource.load(lifetime: 300, force: force) {
+            try await MusicProviderContext.scope(provider) { try await MusicLibrary.cloudSongs() }
         }
     }
 }

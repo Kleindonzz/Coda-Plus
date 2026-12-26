@@ -97,7 +97,8 @@ struct HorizontalPagingScrollView<Content: View, Placeholder: View>: View {
                         .accessibilityLabel("正在加载更多")
                 } else if loading.error != nil {
                     Button("加载更多失败，点击重试") {
-                        Task { await loading.loadMore?() }
+                        let loadMore = loading.loadMore
+                        Task { @MainActor in await loadMore?() }
                     }
                     .padding(.leading, spacing)
                 }
@@ -113,7 +114,11 @@ struct HorizontalPagingScrollView<Content: View, Placeholder: View>: View {
             nearEnd = false
         }
         .task(id: needsPaging ? RequestKey(reset: resetKey, count: itemCount, limit: window.limit,
-                                           nearEnd: nearEnd, hasMore: loading.hasMore, error: loading.error, revision: loading.revision) : nil) {
+                                           nearEnd: nearEnd, hasMore: loading.hasMore, error: loading.error, revision: loading.revision) : nil) { @MainActor in
+            // Explicitly main-actor isolated and reading only value
+            // snapshots plus the window binding: this View (with its
+            // content/placeholder closures) must not be copied into a
+            // non-isolated task that completes off the main thread.
             guard needsPaging, nearEnd else { return }
             if paginatesLocally, window.visibleCount(total: itemCount) < itemCount {
                 window.advance(total: itemCount)

@@ -98,7 +98,11 @@ final class HomeViewModel: ObservableObject {
             let ordered = Self.leadingFirst(charts)
             await withTaskGroup(of: Void.self) { group in
                 for chart in ordered.prefix(3) {
-                    group.addTask { await self.loadToplistTracks(id: chart.id, force: force) }
+                    // Child captures the chart ID value and this
+                    // @MainActor model reference only; the load hops
+                    // back to the main actor to mutate state.
+                    let chartID = chart.id
+                    group.addTask { [self] in await loadToplistTracks(id: chartID, force: force) }
                 }
             }
             guard acceptContent() else { return false }
@@ -169,8 +173,11 @@ final class HomeViewModel: ObservableObject {
             failedToplistProviders = []
             mixToplists(of: providers)
             if toplists.isEmpty { loadingModules.insert(.toplists) } else { loadingModules.remove(.toplists) }
+            let fetch = fetch
             await withTaskGroup(of: (MusicProvider, [ToplistItem]?).self) { group in
                 for provider in providers {
+                    // Provider value plus the @MainActor fetch closure;
+                    // no model or View state crosses into the child.
                     group.addTask {
                         (provider, try? await MusicProviderContext.scope(provider) { try await fetch() })
                     }
