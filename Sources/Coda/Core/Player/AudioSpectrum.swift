@@ -55,7 +55,7 @@ final class AudioSpectrum {
     private(set) var tapState: TapState = .idle
 
     /// Latest level for one band, already smoothed and normalized to `0...1`.
-    /// A single pointer read — cheap enough to call per bar, per frame.
+    /// One locked `Float` copy — cheap enough to call per bar, per frame.
     func level(at index: Int) -> Float {
         guard index >= 0, index < Self.bandCount else { return 0 }
         return store.level(at: index)
@@ -188,8 +188,14 @@ final class SpectrumOnsetMailbox: @unchecked Sendable {
 
 // MARK: - Spectrum store shared with the audio thread
 
-/// Backing storage held by `AudioSpectrum` and the deck’s PCM callback; every field it exposes is a plain
-/// `Float` slot, so a torn read costs at most one slightly stale bar.
+/// Backing storage held by `AudioSpectrum` and the deck’s PCM callback.
+///
+/// The analysis scratch below is touched only on the audio thread. The one
+/// thing the UI reads — the published band levels and the live flag — lives
+/// behind an unfair lock: the audio thread publishes a snapshot with a
+/// try-lock (a contended frame is simply skipped, the next one republishes),
+/// and UI reads copy a single `Float` out under the lock, so neither side
+/// ever waits on the other for more than a few stores.
 private final class SpectrumStore: @unchecked Sendable {
     /// 1024-sample Hann window with a 512-sample hop: better bass resolution
     /// while preserving approximately 12ms onset updates at 44.1kHz.
@@ -197,10 +203,21 @@ private final class SpectrumStore: @unchecked Sendable {
     private static let log2n = vDSP_Length(10)  // 2^10 == 1024
     private static let binCount = fftSize / 2
 
-    /// Published band levels, written by the audio thread, read by the UI.
-    private let levels: UnsafeMutablePointer<Float>
-    /// Whether the tap has produced audio recently.
-    private let liveFlag: UnsafeMutablePointer<Int32>
+    /// What the UI reads: band levels plus whether the tap has produced
+    /// audio. Guarded by the lock; see the class comment.
+    private struct Published {
+        var levels: [Float]
+        var isLive = false
+        /// Set by `reset()` off the audio thread, consumed on it.
+        var resetRequested = false
+    }
+    private let published: OSAllocatedUnfairLock<Published>
+
+    /// Smoothed band levels between frames. Audio thread only; copied into
+    /// `published` at the end of each analysis.
+    private let smoothedLevels: UnsafeMutablePointer<Float>
+    /// Signal seen since the last successful publish. Audio thread only.
+    private var livePending = false
 
     /// Scratch buffers — preallocated because the audio thread must not malloc.
     private let window: UnsafeMutablePointer<Float>
@@ -238,10 +255,10 @@ private final class SpectrumStore: @unchecked Sendable {
 
     init() {
         let n = Self.fftSize
-        levels = .allocate(capacity: Self.totalBands)
-        levels.initialize(repeating: 0, count: Self.totalBands)
-        liveFlag = .allocate(capacity: 1)
-        liveFlag.initialize(to: 0)
+        published = OSAllocatedUnfairLock(
+            initialState: Published(levels: [Float](repeating: 0, count: Self.totalBands)))
+        smoothedLevels = .allocate(capacity: Self.totalBands)
+        smoothedLevels.initialize(repeating: 0, count: Self.totalBands)
         window = .allocate(capacity: n)
         mono = .allocate(capacity: n)
         ring = .allocate(capacity: n)
@@ -281,8 +298,7 @@ private final class SpectrumStore: @unchecked Sendable {
         rise.deallocate()
         detectors.deinitialize(count: AudioSpectrum.bandCount)
         detectors.deallocate()
-        levels.deallocate()
-        liveFlag.deallocate()
+        smoothedLevels.deallocate()
         window.deallocate()
         mono.deallocate()
         ring.deallocate()
@@ -296,16 +312,28 @@ private final class SpectrumStore: @unchecked Sendable {
         if let fftSetup { vDSP_destroy_fftsetup(fftSetup) }
     }
 
-    var isLive: Bool { liveFlag.pointee != 0 }
+    var isLive: Bool { published.withLock { $0.isLive } }
 
     func level(at index: Int) -> Float {
         guard index >= 0, index < Self.totalBands else { return 0 }
-        return levels[index]
+        return published.withLock { $0.levels[index] }
     }
 
+    /// Silence the published levels now; the analysis scratch is reset on
+    /// the audio thread before the next buffer, so this is safe to call
+    /// from the UI while the tap is still delivering.
     func reset() {
+        published.withLock { state in
+            for i in state.levels.indices { state.levels[i] = 0 }
+            state.isLive = false
+            state.resetRequested = true
+        }
+    }
+
+    /// Reset the audio-thread scratch. Audio thread only.
+    private func resetAudioState() {
         for i in 0..<Self.totalBands {
-            levels[i] = 0
+            smoothedLevels[i] = 0
             // Start each track from the calibrated window rather than inheriting
             // the last one's loudness.
             let band = Self.bandEdges[i]
@@ -318,8 +346,16 @@ private final class SpectrumStore: @unchecked Sendable {
         for i in 0..<AudioSpectrum.bandCount { detectors[i] = SpectrumOnsetDetector() }
         pendingBass = 0
         pendingMelody = 0
+        livePending = false
         _ = onsets.take(now: AudioSpectrum.uptimeSeconds())
-        liveFlag.pointee = 0
+        // Try-lock: on contention the next analysis republishes the zeroed
+        // smoothed levels anyway, and a still-set resetRequested simply
+        // re-runs this reset on the next buffer.
+        _ = published.withLockIfAvailable { state in
+            for i in state.levels.indices { state.levels[i] = 0 }
+            state.isLive = false
+            state.resetRequested = false
+        }
     }
 
     // MARK: PCM input
@@ -331,6 +367,15 @@ private final class SpectrumStore: @unchecked Sendable {
     /// the interleaved frames if the format ever changes under us.
     func ingest(_ buffer: AVAudioPCMBuffer) {
         guard AudioSpectrum.isSamplingEnabled else { return }
+        // Consume a UI-requested reset before touching the scratch. A
+        // contended try-lock just defers it to the next buffer.
+        if published.withLockIfAvailable({ state -> Bool in
+            let requested = state.resetRequested
+            state.resetRequested = false
+            return requested
+        }) == true {
+            resetAudioState()
+        }
         adoptIfNeeded(buffer.format.streamDescription.pointee)
         process(buffer.mutableAudioBufferList, frames: Int(buffer.frameLength))
     }
@@ -347,7 +392,7 @@ private final class SpectrumStore: @unchecked Sendable {
         adopt(format: format)
     }
     private func adopt(format: AudioStreamBasicDescription) {
-        reset()
+        resetAudioState()
         sampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44_100
         channelCount = max(1, Int(format.mChannelsPerFrame))
         isInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
@@ -599,9 +644,9 @@ private final class SpectrumStore: @unchecked Sendable {
                 target = min(max(target, 0), 1)
             }
 
-            let previous = levels[i]
+            let previous = smoothedLevels[i]
             let coefficient = target > previous ? attackCoefficient : releaseCoefficient
-            levels[i] = previous + (target - previous) * coefficient
+            smoothedLevels[i] = previous + (target - previous) * coefficient
         }
 
         previousMagnitudes.update(from: compressed, count: Self.binCount)
@@ -610,6 +655,15 @@ private final class SpectrumStore: @unchecked Sendable {
             pendingBass = 0
             pendingMelody = 0
         }
-        if sawSignal { liveFlag.pointee = 1 }
+        // Publish the snapshot. Try-lock only: the audio thread never waits
+        // on the UI, and a skipped frame is republished by the next analysis
+        // because the smoothed state and livePending survive here.
+        livePending = livePending || sawSignal
+        let publishedNow = published.withLockIfAvailable { state -> Bool in
+            for i in 0..<Self.totalBands { state.levels[i] = smoothedLevels[i] }
+            if livePending { state.isLive = true }
+            return true
+        } == true
+        if publishedNow { livePending = false }
     }
 }
