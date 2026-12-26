@@ -27,6 +27,9 @@ struct ScenePreservingScrollView<Content: View>: View {
     @Environment(\.sceneScrollPage) private var scrollPage
     @Environment(\.iPadChrome) private var iPadChrome
     @Environment(\.iosChromeCollapse) private var chromeCollapse
+    private var phoneLayout = PhonePageLayout()
+    /// This page's own top-frost fade, from its scroll offset.
+    @State private var topFrostProgress: CGFloat = 0
 
     private var allowsChromeOverflow: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && !compactWindowLayout
@@ -97,7 +100,8 @@ struct ScenePreservingScrollView<Content: View>: View {
                     store: axes.contains(.vertical) ? scrollStore : nil, page: scrollPage,
                     isPrimaryContent: isPrimaryContent && axes == .vertical,
                     allowsChromeOverflow: allowsChromeOverflow,
-                    chromeCollapse: isPrimaryContent && axes == .vertical ? chromeCollapse : nil))
+                    chromeCollapse: isPrimaryContent && axes == .vertical ? chromeCollapse : nil,
+                    topFrostProgress: isPrimaryContent && axes == .vertical ? $topFrostProgress : nil))
                 #endif
                 .padding(.vertical, verticalClearance)
                 .padding(.leading, leadingChromeOverflow)
@@ -108,6 +112,18 @@ struct ScenePreservingScrollView<Content: View>: View {
         // below they never fired and the chrome never collapsed.
         .modifier(ChromeCollapseScrollReporter(
             enabled: isPrimaryContent && axes == .vertical, state: chromeCollapse))
+        #endif
+        #if os(iOS)
+        // Gradient frost over the top/navigation area once scrolled:
+        // blur and opacity fade downward to clear, transparent at the
+        // top. Sits above scrolling content but below the system bar's
+        // own buttons/title (and below overlays a page adds outside,
+        // e.g. the 探索 sticky header row).
+        .overlay(alignment: .top) {
+            if axes == .vertical, isPrimaryContent, phoneLayout.isEnabled {
+                TopGradientFrost(progress: topFrostProgress)
+            }
+        }
         #endif
         .padding(.vertical, -verticalClearance)
         .padding(.leading, -leadingChromeOverflow)
@@ -223,7 +239,7 @@ extension View {
     @ViewBuilder
     func nativeTabBarScrolling() -> some View {
         #if os(iOS)
-        background(NativeTabBarScrollProbe())
+        modifier(NativeTabBarScrollingModifier())
         #else
         self
         #endif
@@ -231,6 +247,23 @@ extension View {
 }
 
 #if os(iOS)
+private struct NativeTabBarScrollingModifier: ViewModifier {
+    private var phoneLayout = PhonePageLayout()
+    func body(content: Content) -> some View {
+        content
+            .background(NativeTabBarScrollProbe())
+            .overlay(alignment: .top) {
+                // List/Form pages get the same gradient top frost,
+                // driven by the shared scroll progress their probe feeds.
+                if phoneLayout.isEnabled {
+                    ChromeCollapseGate { state in
+                        TopGradientFrost(progress: state.topFrostProgress)
+                    }
+                }
+            }
+    }
+}
+
 private struct NativeTabBarScrollProbe: View {
     @Environment(\.iosChromeCollapse) private var chromeCollapse
     var body: some View {
@@ -284,6 +317,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     var searchesDescendants = false
     var allowsChromeOverflow = false
     var chromeCollapse: IOSChromeCollapseState? = nil
+    var topFrostProgress: Binding<CGFloat>? = nil
 
     func makeUIView(context: Context) -> Probe {
         position?.configure(store: store, page: page)
@@ -294,6 +328,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         probe.searchesDescendants = searchesDescendants
         probe.allowsChromeOverflow = allowsChromeOverflow
         probe.chromeCollapse = chromeCollapse
+        probe.topFrostProgress = topFrostProgress
         return probe
     }
 
@@ -303,6 +338,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         view.searchesDescendants = searchesDescendants
         view.allowsChromeOverflow = allowsChromeOverflow
         view.chromeCollapse = chromeCollapse
+        view.topFrostProgress = topFrostProgress
         view.connect()
         view.scheduleRegistration()
     }
@@ -319,6 +355,8 @@ private struct SceneScrollProbe: UIViewRepresentable {
         var searchesDescendants = false
         var allowsChromeOverflow = false
         var chromeCollapse: IOSChromeCollapseState?
+        var topFrostProgress: Binding<CGFloat>?
+        private var lastFrostProgress: CGFloat?
         private var collapseObservation: NSKeyValueObservation?
         private weak var collapseScrollView: UIScrollView?
         private var lastCollapseOffsetY: CGFloat?
@@ -435,20 +473,42 @@ private struct SceneScrollProbe: UIViewRepresentable {
         /// Only tracking/momentum counts, so programmatic scrolls (locate
         /// song, restore position) never collapse the bar.
         private func reportCollapse(from scroll: UIScrollView) {
-            guard isPrimaryContent, chromeCollapse != nil else { return }
+            guard isPrimaryContent else { return }
+            // Frost follows the offset however it moved (finger,
+            // programmatic, restore, tab switch back to this page).
+            reportFrost(from: scroll)
+            guard chromeCollapse != nil else { return }
             guard collapseScrollView !== scroll else { return }
             stopCollapseReporting()
             collapseScrollView = scroll
             lastCollapseOffsetY = nil
             collapseObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
-                guard let self, let chromeCollapse = self.chromeCollapse else { return }
+                guard let self else { return }
                 let offsetY = scroll.contentOffset.y + scroll.adjustedContentInset.top
+                self.reportFrost(offsetY: offsetY)
                 defer { self.lastCollapseOffsetY = offsetY }
-                guard scroll.isTracking || scroll.isDragging || scroll.isDecelerating,
+                guard let chromeCollapse = self.chromeCollapse,
+                      scroll.isTracking || scroll.isDragging || scroll.isDecelerating,
                       let last = self.lastCollapseOffsetY else { return }
                 MainActor.assumeIsolated {
                     chromeCollapse.reportScroll(offsetY: offsetY, deltaY: offsetY - last)
                 }
+            }
+        }
+
+        private func reportFrost(from scroll: UIScrollView) {
+            reportFrost(offsetY: scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        }
+
+        private func reportFrost(offsetY: CGFloat) {
+            let progress = MainActor.assumeIsolated {
+                IOSChromeCollapseState.frostProgress(offsetY: offsetY)
+            }
+            guard lastFrostProgress != progress else { return }
+            lastFrostProgress = progress
+            topFrostProgress?.wrappedValue = progress
+            if let chromeCollapse {
+                MainActor.assumeIsolated { chromeCollapse.reportTopFrost(progress: progress) }
             }
         }
 
@@ -457,6 +517,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
             collapseObservation = nil
             collapseScrollView = nil
             lastCollapseOffsetY = nil
+            lastFrostProgress = nil
         }
 
         private func registerPrimaryScrollView(_ scroll: UIScrollView) {

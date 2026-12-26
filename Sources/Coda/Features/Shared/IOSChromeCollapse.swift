@@ -12,7 +12,20 @@ import SwiftUI
 @MainActor
 final class IOSChromeCollapseState: ObservableObject {
     @Published private(set) var isCollapsed = false
+    /// 0 at the top (top frost fully transparent), 1 once scrolled.
+    /// Quantized so scroll reporting does not re-render per frame.
+    @Published private(set) var topFrostProgress: CGFloat = 0
     private var upwardAccumulation: CGFloat = 0
+
+    static func frostProgress(offsetY: CGFloat) -> CGFloat {
+        let raw = min(max(offsetY / 48, 0), 1)
+        return (raw / 0.05).rounded() * 0.05
+    }
+
+    func reportTopFrost(progress: CGFloat) {
+        guard topFrostProgress != progress else { return }
+        topFrostProgress = progress
+    }
 
     /// Fed by the primary scroll view probe while the finger (or momentum)
     /// is scrolling. `offsetY` is measured from the top resting position.
@@ -43,6 +56,7 @@ final class IOSChromeCollapseState: ObservableObject {
     /// container the page uses.
     func collapseFromGlobalDrag() {
         upwardAccumulation = 0
+        reportTopFrost(progress: 1)
         setCollapsed(true)
     }
 
@@ -82,6 +96,50 @@ struct ChromeCollapseGate<Content: View>: View {
         @ObservedObject var state: IOSChromeCollapseState
         @ViewBuilder var content: (IOSChromeCollapseState) -> Content
         var body: some View { content(state) }
+    }
+}
+
+/// Top frost whose blur and opacity both fade from top to bottom:
+/// most opaque/most blurred at the very top, dissolving to fully
+/// transparent and clear at its bottom edge. An alpha-gradient mask
+/// over the material makes the blur itself thin out downward, and a
+/// background-tint gradient on top fades the opacity the same way.
+/// `progress` (0 at the page top, 1 once scrolled) fades the whole
+/// band in; at the top it is invisible. Never takes touches.
+struct TopGradientFrost: View {
+    var progress: CGFloat
+    var height: CGFloat = 190
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var fadeMask: LinearGradient {
+        LinearGradient(stops: [
+            .init(color: .black, location: 0),
+            .init(color: .black.opacity(0.92), location: 0.38),
+            .init(color: .black.opacity(0.45), location: 0.68),
+            .init(color: .clear, location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+
+    var body: some View {
+        ZStack {
+            if reduceTransparency {
+                Rectangle().fill(Color(.systemBackground))
+            } else {
+                Rectangle().fill(.regularMaterial)
+                Rectangle().fill(LinearGradient(
+                    colors: [Color(.systemBackground).opacity(colorScheme == .dark ? 0.45 : 0.55),
+                             Color(.systemBackground).opacity(0)],
+                    startPoint: .top, endPoint: .bottom))
+            }
+        }
+        .mask(fadeMask)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .opacity(progress)
+        .ignoresSafeArea(.container, edges: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

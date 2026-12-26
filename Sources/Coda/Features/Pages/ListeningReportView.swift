@@ -65,6 +65,7 @@ struct ListeningReportView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .nativeTabBarScrolling()
         .task { await log.load() }
         .task(id: report.songs.first?.track.album.picUrl) { await loadPalette(report.songs.first?.track.album.picUrl) }
         .onChange(of: period) { _ in offset = 0 }

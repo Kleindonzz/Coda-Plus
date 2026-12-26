@@ -174,9 +174,10 @@ private struct AppRootNavigationTitle: ViewModifier {
                     }
                 }
             }
-            // While the title shows under the bar, the bar draws nothing over
-            // it, like UIKit's large-title scroll edge; one API for every release.
-            .toolbarBackground(drawsTitle && !mainTitleHidden ? .hidden : .automatic,
+            // The bar itself stays transparent: once scrolled, the page's
+            // gradient top frost (blur + opacity fading downward) shows
+            // through instead of the system's flat material.
+            .toolbarBackground(drawsTitle ? .hidden : .automatic,
                                for: .navigationBar)
             #else
             .navigationTitle(compactWindowLayout ? "" : title)
@@ -208,6 +209,8 @@ private struct AppNavigationBarBackground: ViewModifier {
             #if os(iOS)
             .toolbarRole(.navigationStack)
             .toolbar(phoneLayout.isEnabled && !phoneLandscapeChrome ? .visible : .hidden, for: .navigationBar)
+            .toolbarBackground(phoneLayout.isEnabled && !phoneLandscapeChrome ? .hidden : .automatic,
+                               for: .navigationBar)
             .modifier(PhoneNavigationGlass(backgroundColor: pageBackground))
             #else
             // MainWindowConfigurator controls NSToolbar visibility. Hiding the
@@ -309,44 +312,16 @@ private final class NavigationGlassController: UIViewController {
         // appearance will apply its own environment without recoloring another tab.
         guard isViewLoaded, view.window != nil,
               let bar = navigationController?.navigationBar else { return }
+        // Transparent in every state: the gradient top frost drawn by
+        // the page (blur + opacity fading downward, invisible at the
+        // top) replaces the flat ultra-thin material this used to set.
         let appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()
-        if reduceTransparency {
-            appearance.backgroundColor = pageBackground ?? .systemBackground
-        } else {
-            appearance.backgroundEffect = UIBlurEffect(style: dark
-                ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
-            appearance.backgroundColor = (dark ? UIColor.black : .white)
-                .withAlphaComponent(GlassSurfaceStyle.faceOpacity(dark: dark))
-            appearance.backgroundImage = faceHighlight()
-            appearance.shadowColor = UIColor.white.withAlphaComponent(
-                GlassSurfaceStyle.highlightOpacity(dark: dark) * 0.35)
-        }
+        appearance.shadowColor = .clear
         bar.standardAppearance = appearance
-        // At the scroll edge, match the page without a material tint or seam.
-        let scrollEdge = UINavigationBarAppearance()
-        scrollEdge.configureWithOpaqueBackground()
-        scrollEdge.backgroundColor = pageBackground ?? .systemBackground
-        scrollEdge.shadowColor = .clear
-        bar.scrollEdgeAppearance = scrollEdge
+        bar.scrollEdgeAppearance = appearance
         bar.compactAppearance = appearance
-        bar.compactScrollEdgeAppearance = scrollEdge
-    }
-
-    private func faceHighlight() -> UIImage {
-        let size = CGSize(width: 2, height: 128)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
-            let colors = [UIColor.white.withAlphaComponent(dark ? 0.07 : 0.18).cgColor,
-                          UIColor.white.withAlphaComponent(0.01).cgColor,
-                          UIColor.black.withAlphaComponent(dark ? 0.06 : 0.02).cgColor]
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                         colors: colors as CFArray, locations: [0, 0.5, 1]) {
-                renderer.cgContext.drawLinearGradient(gradient, start: .zero,
-                    end: CGPoint(x: 0, y: size.height), options: [])
-            }
-        }.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
+        bar.compactScrollEdgeAppearance = appearance
     }
 }
 
