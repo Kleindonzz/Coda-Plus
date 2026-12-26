@@ -159,29 +159,30 @@ final class ExploreCategoryModel: ObservableObject {
         let request = generation
         isLoading = true
         for key in targets { states[key]?.error = nil }
-        await Task {
-            await withTaskGroup(of: (Key, Result<ExplorePage, Error>).self) { group in
-                for key in targets {
-                    let cursor = states[key]?.next ?? .init()
-                    let fetch = fetch
-                    group.addTask {
-                        do { return (key, .success(try await fetch(key.source, cursor))) }
-                        catch { return (key, .failure(error)) }
-                    }
-                }
-                for await (key, result) in group {
-                    guard generation == request else { continue }
-                    switch result {
-                    case .success(let page):
-                        rounds[round][key] = page.playlists
-                        states[key]?.next = page.next
-                        mix()
-                    case .failure(let error):
-                        states[key]?.error = error.localizedDescription
-                    }
-                }
+        // Plain tasks awaited in turn instead of a task group: child tasks
+        // completing into a group crashed in TaskGroup::offer (0x20) on
+        // macOS 27.3 when several logged-in platforms answered at once.
+        let fetch = fetch
+        let jobs = targets.map { key in
+            let cursor = states[key]?.next ?? .init()
+            return (key, Task { () -> Result<ExplorePage, Error> in
+                do { return .success(try await fetch(key.source, cursor)) }
+                catch { return .failure(error) }
+            })
+        }
+        for (key, job) in jobs {
+            let result = await job.value
+            guard generation == request else { continue }
+            switch result {
+            case .success(let page):
+                guard rounds.indices.contains(round) else { continue }
+                rounds[round][key] = page.playlists
+                states[key]?.next = page.next
+                mix()
+            case .failure(let error):
+                states[key]?.error = error.localizedDescription
             }
-        }.value
+        }
         guard generation == request else { return }
         revision += 1
         isSettled = true
