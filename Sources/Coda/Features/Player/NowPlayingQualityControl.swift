@@ -93,17 +93,30 @@ struct NowPlayingQualityControl: View {
     /// switches the current song to it right away. The current tier is
     /// highlighted (background, semibold, checkmark); text stays the
     /// default colour, never the app's red accent tint.
+    #if os(iOS)
+    private var optionRowHeight: CGFloat { 44 }
+    private var optionFontSize: CGFloat { 15 }
+    private var panelWidth: CGFloat? { nil }
+    #else
+    private var optionRowHeight: CGFloat { 30 }
+    private var optionFontSize: CGFloat { 13 }
+    private var panelWidth: CGFloat? { 176 }
+    #endif
+
     private var qualityOptionsPanel: some View {
         VStack(spacing: 2) {
             ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
                 let isCurrent = settings.activePlaybackQuality == level
                 Button {
+                    // Capture the service itself before dismissing: on iOS
+                    // the sheet teardown must not drop the switch task.
+                    let service = player
                     showsOptions = false
-                    Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
+                    Task { await service.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
                 } label: {
                     HStack(spacing: 6) {
                         Text(optionTitle(level))
-                            .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+                            .font(.system(size: optionFontSize, weight: isCurrent ? .semibold : .regular))
                         Spacer(minLength: 8)
                         if isCurrent {
                             Image(systemName: "checkmark")
@@ -112,7 +125,7 @@ struct NowPlayingQualityControl: View {
                     }
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 8)
-                    .frame(height: 30)
+                    .frame(height: optionRowHeight)
                     .background(
                         RoundedRectangle(cornerRadius: 7)
                             .fill(isCurrent ? Color.primary.opacity(0.12) : .clear)
@@ -124,12 +137,17 @@ struct NowPlayingQualityControl: View {
             }
             Divider().padding(.vertical, 2)
             Button {
+                let service = player
                 showsOptions = false
-                Self.openSourcePicker(player: player)
+                // Let the sheet finish dismissing before presenting the
+                // source picker, or iOS drops the second presentation.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    Self.openSourcePicker(player: service)
+                }
             } label: {
                 HStack(spacing: 6) {
                     Text("音源优选")
-                        .font(.system(size: 13))
+                        .font(.system(size: optionFontSize))
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -137,13 +155,14 @@ struct NowPlayingQualityControl: View {
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 8)
-                .frame(height: 30)
+                .frame(height: optionRowHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
         .padding(6)
-        .frame(width: 176)
+        .frame(width: panelWidth)
+        .frame(maxWidth: panelWidth == nil ? .infinity : nil)
         .tint(.primary)
     }
 
@@ -188,10 +207,9 @@ struct NowPlayingQualityControl: View {
         .accessibilityValue(title)
         .accessibilityHint("选择音质，或打开音源优选")
         .accessibilityIdentifier("nowPlayingAudioQuality")
-        .popover(isPresented: $showsOptions, arrowEdge: .top) {
+        .modifier(QualityOptionsPresentation(isPresented: $showsOptions) {
             qualityOptionsPanel
-                .modifier(CompactPopoverAdaptation())
-        }
+        })
         .onChange(of: optionsRequest?.wrappedValue) { requested in
             guard requested == true else { return }
             optionsRequest?.wrappedValue = false
@@ -202,14 +220,29 @@ struct NowPlayingQualityControl: View {
     }
 }
 
-/// Keeps the quality options a small popover in compact widths instead
-/// of a full-width sheet (iOS 16.4+; earlier systems use the sheet).
-private struct CompactPopoverAdaptation: ViewModifier {
+/// macOS shows the options in a popover by the badge. On iOS the badge
+/// sits near the bottom of the screen, so a compact popover there is
+/// clipped (tiers cut off, taps landing outside dismiss instead of
+/// switching); a sheet with a detent tall enough for every tier plus
+/// 音源优选 shows them all with full-size rows.
+private struct QualityOptionsPresentation<Panel: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    @ViewBuilder var panel: () -> Panel
+
     func body(content: Content) -> some View {
         #if os(iOS)
-        if #available(iOS 16.4, *) { content.presentationCompactAdaptation(.popover) } else { content }
+        content.sheet(isPresented: $isPresented) {
+            panel()
+                .padding(.horizontal, 10)
+                .padding(.top, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .presentationDetents([.height(430)])
+                .presentationDragIndicator(.visible)
+        }
         #else
-        content
+        content.popover(isPresented: $isPresented, arrowEdge: .top) {
+            panel()
+        }
         #endif
     }
 }
