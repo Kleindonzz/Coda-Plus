@@ -404,6 +404,7 @@ struct PluginApprovalView: View {
                 .pageFormRows()
             }
             .pageFormStyle()
+            .nativeTabBarScrolling()
             .navigationTitle(isUpdate ? "更新插件" : "安装插件")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -624,6 +625,7 @@ struct PluginDetailView: View {
             .pageFormRows()
         }
         .pageFormStyle()
+        .nativeTabBarScrolling()
         .sheet(isPresented: $approving) {
             PluginApprovalView(manifest: plugin.manifest, digest: plugin.digest, signature: plugin.signedBy,
                                pinnedKey: plugin.pinnedKey, replacing: nil, mode: .enable) { decision in
@@ -724,6 +726,7 @@ struct PluginIndexesView: View {
             .pageFormRows()
         }
         .pageFormStyle()
+        .nativeTabBarScrolling()
         .navigationTitle("插件源")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

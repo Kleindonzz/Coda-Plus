@@ -112,6 +112,7 @@ struct OnboardingView: View {
             .frame(maxWidth: 440)
             .frame(maxWidth: .infinity)
         }
+        .nativeTabBarScrolling()
     }
 
     private var appIcon: Image {

@@ -175,7 +175,7 @@ private struct AppRootNavigationTitle: ViewModifier {
                 }
             }
             // The bar itself stays transparent: once scrolled, the page's
-            // gradient top frost (blur + opacity fading downward) shows
+            // gradient top frost (pure blur, zero tint, fading downward) shows
             // through instead of the system's flat material.
             .toolbarBackground(drawsTitle ? .hidden : .automatic,
                                for: .navigationBar)
@@ -313,7 +313,7 @@ private final class NavigationGlassController: UIViewController {
         guard isViewLoaded, view.window != nil,
               let bar = navigationController?.navigationBar else { return }
         // Transparent in every state: the gradient top frost drawn by
-        // the page (blur + opacity fading downward, invisible at the
+        // the page (pure blur, zero tint, fading downward, invisible at the
         // top) replaces the flat ultra-thin material this used to set.
         let appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()

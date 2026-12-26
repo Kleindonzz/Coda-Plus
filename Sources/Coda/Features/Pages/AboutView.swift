@@ -295,6 +295,7 @@ private struct LegalDocumentSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
+            .nativeTabBarScrolling()
             .navigationTitle(Text(verbatim: document.rawValue))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

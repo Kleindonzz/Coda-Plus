@@ -249,27 +249,31 @@ extension View {
 #if os(iOS)
 private struct NativeTabBarScrollingModifier: ViewModifier {
     private var phoneLayout = PhonePageLayout()
+    /// This page's own top-frost fade, from its scroll offset. Local, not
+    /// the shared collapse state: a sheet's scroll must not frost the page
+    /// underneath, nor a retained tab another tab.
+    @State private var topFrostProgress: CGFloat = 0
     func body(content: Content) -> some View {
         content
-            .background(NativeTabBarScrollProbe())
+            .background(NativeTabBarScrollProbe(topFrostProgress: $topFrostProgress))
             .overlay(alignment: .top) {
-                // List/Form pages get the same gradient top frost,
-                // driven by the shared scroll progress their probe feeds.
+                // List/Form pages get the same gradient top frost:
+                // pure blur, zero tint, fading downward to zero blur.
                 if phoneLayout.isEnabled {
-                    ChromeCollapseGate { state in
-                        TopGradientFrost(progress: state.topFrostProgress)
-                    }
+                    TopGradientFrost(progress: topFrostProgress)
                 }
             }
     }
 }
 
 private struct NativeTabBarScrollProbe: View {
+    @Binding var topFrostProgress: CGFloat
     @Environment(\.iosChromeCollapse) private var chromeCollapse
     var body: some View {
         Color.clear.background(SceneScrollProbe(position: nil, store: nil, page: nil,
                                                 isPrimaryContent: true, searchesDescendants: true,
-                                                chromeCollapse: chromeCollapse))
+                                                chromeCollapse: chromeCollapse,
+                                                topFrostProgress: $topFrostProgress))
     }
 }
 
