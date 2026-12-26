@@ -205,11 +205,18 @@ struct PlaylistDetailView: View {
         guard let index = model.filteredTracks.firstIndex(where: { $0.id == trackID }) else { return }
         locatedTrackIndex = index
         highlightTask?.cancel()
-        // The anchor id appears with the highlight; scroll on the next turn,
-        // once that row has been laid out under its new identity.
-        DispatchQueue.main.async {
-            withAnimation(AppAnimation.smooth) {
-                proxy.scrollTo("locatedTrack", anchor: .center)
+        // Scroll to the row's own ForEach identity (the track id string).
+        // Giving the located row a different `id` instead changed its
+        // identity inside the lazy stack, so the scroll view never found
+        // the anchor and the button appeared to do nothing. Retry briefly:
+        // clearing a search rebuilds the list, and a far row in a lazy
+        // stack materializes only as the scroll approaches it.
+        let target = String(trackID)
+        for delay in [0.0, 0.08, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                withAnimation(AppAnimation.smooth) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
             }
         }
         highlightTask = Task { @MainActor in

@@ -209,9 +209,11 @@ private final class PageSectionView: NSHostingView<AnyView> {
 
     override func convert(_ point: NSPoint, to view: NSView?) -> NSPoint {
         guard view == nil else { return super.convert(point, to: view) }
-        if keepsPosition, let origin = windowOrigins[point] {
+        if keepsPosition {
+            // Even a cache miss hands the graph a position that the next
+            // scrolled frame invalidates; rest must refresh it either way.
             isStale = true
-            return origin
+            if let origin = windowOrigins[point] { return origin }
         }
         let origin = super.convert(point, to: nil)
         if windowOrigins.count > 16 { windowOrigins.removeAll() }
@@ -230,12 +232,33 @@ private final class PageSectionView: NSHostingView<AnyView> {
     func setOffscreen(_ offscreen: Bool) {
         guard offscreen != isHidden, !offscreen || !isBuilt || laidOutSize == bounds.size else { return }
         isHidden = offscreen
-        if !offscreen, isStale { needsLayout = true }
+        if !offscreen, isStale, loader?.isMoving != true { pageDidRest() }
+    }
+
+    /// The page moved under this section: its graph may hold window
+    /// geometry from before the scroll (see `convert`), whether or not
+    /// anything queried it on the way.
+    func markMoved() {
+        if isBuilt { isStale = true }
     }
 
     func pageDidRest() {
-        guard isStale else { return }
+        guard isStale, let content else { return }
+        // Off-screen sections keep the stale mark and refresh when they
+        // come back (see `setOffscreen`); refreshing every section on
+        // every rest would rebuild the whole page's graphs.
+        if let loader, !loader.isVisible(self) { return }
         isStale = false
+        windowOrigins.removeAll()
+        // `needsLayout` alone does not make the graph re-read its window
+        // position when nothing else changed: the frozen geometry stayed,
+        // so a shelf scrolled into the middle of the page could neither
+        // slide sideways nor be clicked — its hit area sat a scroll
+        // distance away from where it was drawn. Reassigning the same
+        // content (as `update` does on every parent pass) forces the
+        // graph to re-evaluate with the real position; state and the
+        // shelf's own scroll offset are preserved.
+        rootView = content
         needsLayout = true
     }
 
@@ -323,6 +346,7 @@ private final class PageSectionLoader: NSObject {
         lastMove = ProcessInfo.processInfo.systemUptime
         isMoving = true
         for section in sections.allObjects {
+            section.markMoved()
             guard let distance = distance(to: section) else { continue }
             if distance <= 0, !section.isBuilt { section.build() }
             section.setOffscreen(distance > Self.showDistance)

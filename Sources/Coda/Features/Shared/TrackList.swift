@@ -888,21 +888,6 @@ final class SpectrumBarsView: PlatformView {
 
 // MARK: - Track list
 
-/// Gives only the located row a scroll identity, so ordinary rows keep the
-/// track-based identity their download state and cell reuse depend on.
-private struct LocatedTrackAnchor: ViewModifier {
-    let isLocated: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isLocated {
-            content.id("locatedTrack")
-        } else {
-            content
-        }
-    }
-}
-
 struct TrackListView: View {
     struct HorizontalLayout {
         let rows: Int
@@ -944,7 +929,7 @@ struct TrackListView: View {
     var trailingText: ((Track) -> String?)?
     var onLastTrackAppear: (() -> Void)?
     var selection: Binding<Set<Int>>?
-    /// Row to emphasize and expose as the `locatedTrack` scroll anchor.
+    /// Row to emphasize after locating the playing song.
     var highlightedIndex: Int?
     var layout: Layout = .stack
     var horizontalLayout: HorizontalLayout?
@@ -1061,7 +1046,6 @@ struct TrackListView: View {
         .onAppear {
             if index == tracks.count - 1 { onLastTrackAppear?() }
         }
-        .modifier(LocatedTrackAnchor(isLocated: highlightedIndex == index))
         .overlay(alignment: .bottom) {
             if (showsRowSeparators ?? (libraryLayout.usesPanel && style == .likedMusic)),
                hasFollowingRow(at: index) {
