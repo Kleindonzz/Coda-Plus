@@ -1,6 +1,20 @@
 import Foundation
 import Security
 
+/// Serializes every Keychain call in the process. Ad-hoc signed builds get a
+/// fresh signature each rebuild, so the first read prompts for the login
+/// password; several plugins reading at once would stack prompts and race
+/// securityd while their queues pile up behind the prompt. One gate means
+/// one prompt, then cached/serialized reads.
+enum KeychainGate {
+    private static let lock = NSRecursiveLock()
+    static func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+}
+
 /// Where plugins live on disk: `Plugins/<id>/` holds the installed package,
 /// `PluginData/<id>/` what the plugin keeps (storage, cookies). Uninstalling
 /// removes both; "clear data" only the second.
@@ -78,6 +92,8 @@ final class PluginSecrets: @unchecked Sendable {
     private let slots: Set<String>
     /// Old keychain items this plugin may read, granted at enabling.
     private let legacyKeys: Set<String>
+    private let cacheLock = NSLock()
+    private var cache: [String: String?] = [:]
     private var service: String { CodaIdentity.keychainService("plugin." + pluginID) }
 
     init(pluginID: String, slots: [String], legacyKeys: Set<String>) {
@@ -106,18 +122,28 @@ final class PluginSecrets: @unchecked Sendable {
 
     func get(_ slot: String) throws -> String? {
         guard slots.contains(slot) else { throw Failure.undeclared(slot) }
-        var q = query(slot)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw Failure.keychain(status) }
-        return (result as? Data).flatMap { String(data: $0, encoding: .utf8) }
+        if let cached = cacheLock.withLock({ cache[slot] }) { return cached }
+        let value: String? = try KeychainGate.withLock {
+            var q = query(slot)
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(q as CFDictionary, &result)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess else { throw Failure.keychain(status) }
+            return (result as? Data).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        cacheLock.withLock { cache[slot] = value }
+        return value
     }
 
     func set(_ slot: String, _ value: String?) throws {
         guard slots.contains(slot) else { throw Failure.undeclared(slot) }
+        try KeychainGate.withLock { try setLocked(slot, value) }
+        cacheLock.withLock { cache[slot] = value }
+    }
+
+    private func setLocked(_ slot: String, _ value: String?) throws {
         guard let value else {
             let status = SecItemDelete(query(slot) as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.keychain(status) }
@@ -143,7 +169,10 @@ final class PluginSecrets: @unchecked Sendable {
 
     /// Removes every slot (clear data / uninstall). Old platform items stay.
     func clear() {
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+        KeychainGate.withLock {
+            SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+        }
+        cacheLock.withLock { cache.removeAll() }
     }
 }
 

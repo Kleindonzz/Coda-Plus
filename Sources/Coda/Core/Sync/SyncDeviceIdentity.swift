@@ -35,7 +35,7 @@ enum SyncDeviceIdentity {
             var item = query
             item[kSecValueData as String] = Data(identity.uuidString.utf8)
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            let status = SecItemAdd(item as CFDictionary, nil)
+            let status = KeychainGate.withLock { SecItemAdd(item as CFDictionary, nil) }
             // Concurrent connections can both observe an absent item. Keep the winner.
             if status == errSecDuplicateItem {
                 guard let existing = try read(query) else { throw SyncError.unavailable }
@@ -53,7 +53,7 @@ enum SyncDeviceIdentity {
         lookup[kSecReturnData as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        let status = KeychainGate.withLock { SecItemCopyMatching(lookup as CFDictionary, &result) }
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))

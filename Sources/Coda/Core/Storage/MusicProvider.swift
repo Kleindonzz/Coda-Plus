@@ -141,7 +141,7 @@ final class ProviderCredentialDefaults {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        let status = KeychainGate.withLock { SecItemCopyMatching(q as CFDictionary, &result) }
         lastError = status == errSecSuccess ? nil : status
         let data = status == errSecSuccess ? result as? Data : nil
         attemptedReads.insert(key)
@@ -170,11 +170,11 @@ final class ProviderCredentialDefaults {
         var q = query
         q[kSecAttrAccount as String] = key
         let attributes = [kSecValueData as String: data]
-        var status = SecItemUpdate(q as CFDictionary, attributes as CFDictionary)
+        var status = KeychainGate.withLock { SecItemUpdate(q as CFDictionary, attributes as CFDictionary) }
         if status == errSecItemNotFound {
             q[kSecValueData as String] = data
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            status = SecItemAdd(q as CFDictionary, nil)
+            status = KeychainGate.withLock { SecItemAdd(q as CFDictionary, nil) }
         }
         lastError = status == errSecSuccess ? nil : status
         if status == errSecSuccess {
@@ -187,7 +187,7 @@ final class ProviderCredentialDefaults {
         credentialLock.lock()
         defer { credentialLock.unlock() }
         var q = query; q[kSecAttrAccount as String] = key
-        let status = SecItemDelete(q as CFDictionary)
+        let status = KeychainGate.withLock { SecItemDelete(q as CFDictionary) }
         lastError = status == errSecSuccess || status == errSecItemNotFound ? nil : status
         if status == errSecSuccess || status == errSecItemNotFound {
             attemptedReads.insert(key)
