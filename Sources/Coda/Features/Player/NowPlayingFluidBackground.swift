@@ -268,7 +268,7 @@ final class ArtworkFlowRenderer: @unchecked Sendable {
         }
         var uniforms = uniforms
         encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.size, index: 0)
         encoder.setFragmentTexture(current, index: 0)
         encoder.setFragmentTexture(previous ?? current, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
