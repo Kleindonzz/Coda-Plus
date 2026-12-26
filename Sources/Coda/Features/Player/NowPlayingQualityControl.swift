@@ -80,21 +80,71 @@ struct NowPlayingQualityControl: View {
         MeteredDownloadCenter.shared.playbackSourceRequest = DownloadSourceRequest(track: track)
     }
 
-    /// The tier entries, highest first down to 标准, current tier checked.
-    /// Shared by the macOS menu and the iOS confirmation dialog.
-    @ViewBuilder
-    private var qualityOptionButtons: some View {
-        ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
-            Button {
-                Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
-            } label: {
-                if settings.activePlaybackQuality == level {
-                    Label("\(level.title) · \(level.detail)", systemImage: "checkmark")
-                } else {
-                    Text("\(level.title) · \(level.detail)")
-                }
-            }
+    /// Short tier label: 最高 and 母带 stand alone, the rest keep only
+    /// their spec beside the name.
+    private func optionTitle(_ level: PlaybackQualityLevel) -> String {
+        switch level {
+        case .highest, .master: return level.title
+        default: return "\(level.title) · \(level.detail)"
         }
+    }
+
+    /// Compact quality pop-up shared by iOS and macOS. Picking a tier
+    /// switches the current song to it right away. The current tier is
+    /// highlighted (background, semibold, checkmark); text stays the
+    /// default colour, never the app's red accent tint.
+    private var qualityOptionsPanel: some View {
+        VStack(spacing: 2) {
+            ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
+                let isCurrent = settings.activePlaybackQuality == level
+                Button {
+                    showsOptions = false
+                    Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(optionTitle(level))
+                            .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
+                        Spacer(minLength: 8)
+                        if isCurrent {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(isCurrent ? Color.primary.opacity(0.12) : .clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
+            }
+            Divider().padding(.vertical, 2)
+            Button {
+                showsOptions = false
+                Self.openSourcePicker(player: player)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("音源优选")
+                        .font(.system(size: 13))
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(6)
+        .frame(width: 176)
+        .tint(.primary)
     }
 
     private var badgeLabel: some View {
@@ -126,26 +176,7 @@ struct NowPlayingQualityControl: View {
         .frame(maxWidth: .infinity, minHeight: 24)
     }
 
-    @ViewBuilder
     private var qualityButton: some View {
-        #if os(macOS)
-        // confirmationDialog on macOS truncates to three buttons plus 好,
-        // hiding most tiers; a menu lists them all.
-        Menu {
-            qualityOptionButtons
-            Divider()
-            Button("音源优选") { Self.openSourcePicker(player: player) }
-        } label: {
-            badgeLabel
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .disabled(player.currentTrack == nil || player.isSwitchingAudioQuality)
-        .accessibilityLabel("当前音质")
-        .accessibilityValue(title)
-        .accessibilityHint("选择音质，或打开音源优选")
-        .accessibilityIdentifier("nowPlayingAudioQuality")
-        #else
         Button {
             showsOptions = true
         } label: {
@@ -157,10 +188,9 @@ struct NowPlayingQualityControl: View {
         .accessibilityValue(title)
         .accessibilityHint("选择音质，或打开音源优选")
         .accessibilityIdentifier("nowPlayingAudioQuality")
-        .confirmationDialog("音质", isPresented: $showsOptions, titleVisibility: .visible) {
-            qualityOptionButtons
-            Button("音源优选") { Self.openSourcePicker(player: player) }
-            Button("取消", role: .cancel) {}
+        .popover(isPresented: $showsOptions, arrowEdge: .top) {
+            qualityOptionsPanel
+                .modifier(CompactPopoverAdaptation())
         }
         .onChange(of: optionsRequest?.wrappedValue) { requested in
             guard requested == true else { return }
@@ -169,6 +199,17 @@ struct NowPlayingQualityControl: View {
                   !player.autoMixStatus.isActive else { return }
             showsOptions = true
         }
+    }
+}
+
+/// Keeps the quality options a small popover in compact widths instead
+/// of a full-width sheet (iOS 16.4+; earlier systems use the sheet).
+private struct CompactPopoverAdaptation: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 16.4, *) { content.presentationCompactAdaptation(.popover) } else { content }
+        #else
+        content
         #endif
     }
 }

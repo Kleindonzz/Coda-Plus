@@ -937,7 +937,7 @@ final class PlayerService: ObservableObject {
         }
         guard let track = currentTrack else { return }
         guard networkState.connected else {
-            ToastCenter.shared.show(choice == nil ? String(localized: "音质偏好已保存，联网播放时生效") : String(localized: "联网后才能切换音源"))
+            ToastCenter.shared.show(choice == nil ? String(localized: "音质已保存，联网播放时生效") : String(localized: "联网后才能切换音源"))
             return
         }
         // A chosen source may replace a song that is still loading or stuck
@@ -945,7 +945,7 @@ final class PlayerService: ObservableObject {
         // waits for the next load.
         let replacesLoading = !engine.hasCurrentItem || isBuffering
         guard choice != nil || !replacesLoading else {
-            ToastCenter.shared.show(String(localized: "音质偏好已保存，下次载入时生效"))
+            ToastCenter.shared.show(String(localized: "音质已保存，下次载入时生效"))
             return
         }
         var generation = resolveGeneration
