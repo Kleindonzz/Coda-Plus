@@ -26,6 +26,7 @@ struct ScenePreservingScrollView<Content: View>: View {
     @Environment(\.sceneScrollStore) private var scrollStore
     @Environment(\.sceneScrollPage) private var scrollPage
     @Environment(\.iPadChrome) private var iPadChrome
+    @Environment(\.iosChromeCollapse) private var chromeCollapse
 
     private var allowsChromeOverflow: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && !compactWindowLayout
@@ -95,7 +96,8 @@ struct ScenePreservingScrollView<Content: View>: View {
                 .background(SceneScrollProbe(position: position,
                     store: axes.contains(.vertical) ? scrollStore : nil, page: scrollPage,
                     isPrimaryContent: isPrimaryContent && axes == .vertical,
-                    allowsChromeOverflow: allowsChromeOverflow))
+                    allowsChromeOverflow: allowsChromeOverflow,
+                    chromeCollapse: isPrimaryContent && axes == .vertical ? chromeCollapse : nil))
                 #endif
                 .padding(.vertical, verticalClearance)
                 .padding(.leading, leadingChromeOverflow)
@@ -177,8 +179,7 @@ extension View {
     @ViewBuilder
     func nativeTabBarScrolling() -> some View {
         #if os(iOS)
-        background(SceneScrollProbe(position: nil, store: nil, page: nil,
-                                    isPrimaryContent: true, searchesDescendants: true))
+        background(NativeTabBarScrollProbe())
         #else
         self
         #endif
@@ -186,6 +187,15 @@ extension View {
 }
 
 #if os(iOS)
+private struct NativeTabBarScrollProbe: View {
+    @Environment(\.iosChromeCollapse) private var chromeCollapse
+    var body: some View {
+        Color.clear.background(SceneScrollProbe(position: nil, store: nil, page: nil,
+                                                isPrimaryContent: true, searchesDescendants: true,
+                                                chromeCollapse: chromeCollapse))
+    }
+}
+
 /// Owned above NavigationSplitView. iPadOS 16 can replace the entire detail
 /// subtree during app-switcher adaptation, including its SwiftUI StateObjects.
 final class SceneScrollPositionStore: ObservableObject {
@@ -229,6 +239,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     let isPrimaryContent: Bool
     var searchesDescendants = false
     var allowsChromeOverflow = false
+    var chromeCollapse: IOSChromeCollapseState? = nil
 
     func makeUIView(context: Context) -> Probe {
         position?.configure(store: store, page: page)
@@ -238,6 +249,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         probe.isPrimaryContent = isPrimaryContent
         probe.searchesDescendants = searchesDescendants
         probe.allowsChromeOverflow = allowsChromeOverflow
+        probe.chromeCollapse = chromeCollapse
         return probe
     }
 
@@ -246,6 +258,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         view.isPrimaryContent = isPrimaryContent
         view.searchesDescendants = searchesDescendants
         view.allowsChromeOverflow = allowsChromeOverflow
+        view.chromeCollapse = chromeCollapse
         view.connect()
         view.scheduleRegistration()
     }
@@ -253,6 +266,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     static func dismantleUIView(_ view: Probe, coordinator: Void) {
         view.unregisterPrimaryScrollView()
         view.restoreClipping()
+        view.stopCollapseReporting()
     }
 
     final class Probe: UIView {
@@ -260,6 +274,10 @@ private struct SceneScrollProbe: UIViewRepresentable {
         var isPrimaryContent = false
         var searchesDescendants = false
         var allowsChromeOverflow = false
+        var chromeCollapse: IOSChromeCollapseState?
+        private var collapseObservation: NSKeyValueObservation?
+        private weak var collapseScrollView: UIScrollView?
+        private var lastCollapseOffsetY: CGFloat?
         private weak var overflowScrollView: UIScrollView?
         private var originalClipping = true
 
@@ -323,11 +341,13 @@ private struct SceneScrollProbe: UIViewRepresentable {
                 if let scroll = view as? UIScrollView {
                     position?.attach(scroll)
                     registerPrimaryScrollView(scroll)
+                    reportCollapse(from: scroll)
                     return
                 }
                 if searchesDescendants {
                     if let scroll = verticalScrollView(in: view) {
                         registerPrimaryScrollView(scroll)
+                        reportCollapse(from: scroll)
                         return
                     }
                     // Stay inside this page's hosting controller; never attach
@@ -365,6 +385,34 @@ private struct SceneScrollProbe: UIViewRepresentable {
         @objc private func scrollGestureChanged(_ gesture: UIPanGestureRecognizer) {
             // Reconnect before UIKit processes a new scrolling interaction.
             if gesture.state == .began { connect() }
+        }
+
+        /// Feed finger-up scrolling to the window's chrome collapse state.
+        /// Only tracking/momentum counts, so programmatic scrolls (locate
+        /// song, restore position) never collapse the bar.
+        private func reportCollapse(from scroll: UIScrollView) {
+            guard isPrimaryContent, chromeCollapse != nil else { return }
+            guard collapseScrollView !== scroll else { return }
+            stopCollapseReporting()
+            collapseScrollView = scroll
+            lastCollapseOffsetY = nil
+            collapseObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+                guard let self, let chromeCollapse = self.chromeCollapse else { return }
+                let offsetY = scroll.contentOffset.y + scroll.adjustedContentInset.top
+                defer { self.lastCollapseOffsetY = offsetY }
+                guard scroll.isTracking || scroll.isDecelerating,
+                      let last = self.lastCollapseOffsetY else { return }
+                MainActor.assumeIsolated {
+                    chromeCollapse.reportScroll(offsetY: offsetY, deltaY: offsetY - last)
+                }
+            }
+        }
+
+        func stopCollapseReporting() {
+            collapseObservation?.invalidate()
+            collapseObservation = nil
+            collapseScrollView = nil
+            lastCollapseOffsetY = nil
         }
 
         private func registerPrimaryScrollView(_ scroll: UIScrollView) {

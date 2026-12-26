@@ -508,6 +508,44 @@ struct LandscapeChromeBar: View {
     private var resolvedSideInset: CGFloat { horizontalInset ?? Self.sideInset }
 
     var body: some View {
+        #if os(iOS)
+        ChromeCollapseGate { state in
+            if state.isCollapsed {
+                // Collapsed: only 推荐, the player sunk into the bar row,
+                // and the search magnifier at the bottom-right.
+                HStack(spacing: Self.spacing) {
+                    FloatingGlassCircleButton(systemImage: "house", label: "推荐",
+                                              diameter: Self.height, iconSize: 21) {
+                        state.expand()
+                    }
+                    .accessibilityHint("恢复完整导航栏")
+                    if usesAdaptivePlayer {
+                        AdaptiveCapsulePlayerBar(transitionNamespace: transitionNamespace)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        IOSMiniPlayerBar(presentation: .legacyOverlay, transitionNamespace: transitionNamespace)
+                            .frame(maxWidth: .infinity)
+                    }
+                    FloatingGlassCircleButton(systemImage: "magnifyingglass", label: "搜索",
+                                              diameter: Self.height, iconSize: 21) {
+                        state.requestSearch()
+                    }
+                    .accessibilityHint("打开搜索")
+                }
+                .frame(height: Self.height)
+                .padding(.horizontal, resolvedSideInset)
+                .padding(.bottom, verticalBottomInset)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                expandedBody
+            }
+        }
+        #else
+        expandedBody
+        #endif
+    }
+
+    private var expandedBody: some View {
         GeometryReader { proxy in
             let effectiveWidth = maxWidth.map { min(proxy.size.width, $0) } ?? proxy.size.width
             let cell = Self.cellWidth(forBarWidth: effectiveWidth, adaptivePlayer: usesAdaptivePlayer)

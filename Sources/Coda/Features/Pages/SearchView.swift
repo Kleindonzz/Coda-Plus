@@ -339,6 +339,8 @@ struct SearchView: View {
     @Binding private var focusRequested: Bool
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
+    @Environment(\.iosChromeCollapse) private var chromeCollapse
+    @State private var searchRegistrationID = UUID()
     #endif
 
     init(query: String, focusRequested: Binding<Bool> = .constant(false)) {
@@ -362,6 +364,16 @@ struct SearchView: View {
                                 ? String(localized: "探索")
                                 : String(localized: "搜索：\(committedQuery)"))
         .onChange(of: mode.searchProviders) { session.platformsChanged(to: $0) }
+        #if os(iOS)
+        .onAppear {
+            chromeCollapse.registerSearch(.init(
+                id: searchRegistrationID,
+                placeholder: String(localized: "搜索歌曲、歌手、专辑、歌单"),
+                text: $searchText, isGlobal: true,
+                onSubmit: { commitSearch(searchText) }))
+        }
+        .onDisappear { chromeCollapse.unregisterSearch(id: searchRegistrationID) }
+        #endif
         .task(id: "\(MusicProviderContext.shared.current.rawValue):keywords:\(searchText)") {
             searchKeywords = []
             let provider = MusicProviderContext.shared.current
@@ -457,10 +469,15 @@ struct SearchView: View {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
                 if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
-                    inlineSearchField
-                        .padding(.horizontal, phoneLayout.contentInset)
-                        .pageHeaderTopPadding(8)
-                        .aboveHorizontalScroller()
+                    ChromeCollapseGate { state in
+                        if !state.isCollapsed {
+                            inlineSearchField
+                                .padding(.horizontal, phoneLayout.contentInset)
+                                .pageHeaderTopPadding(8)
+                                .aboveHorizontalScroller()
+                                .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .trailing)))
+                        }
+                    }
                 }
                 #else
                 if phoneLayout.isEnabled {

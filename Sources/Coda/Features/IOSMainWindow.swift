@@ -841,6 +841,9 @@ public struct IOSMainWindow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showLogin = false
+    /// Bottom-chrome collapse state; stored, not observed, so toggling it
+    /// re-renders only the chrome gate views, never this root.
+    @State private var chromeCollapse = IOSChromeCollapseState()
     @State private var homePath: [Destination] = []
     @State private var searchPath: [Destination] = []
     @State private var libraryPath: [Destination] = []
@@ -861,6 +864,15 @@ public struct IOSMainWindow: View {
 
     public var body: some View {
         presentationRoot
+            .environment(\.iosChromeCollapse, chromeCollapse)
+            .overlay(alignment: .top) { FloatingTopSearchOverlay() }
+            .onAppear {
+                chromeCollapse.openGlobalSearch = { [self] in
+                    if UIDevice.current.userInterfaceIdiom != .pad {
+                        tabSelection.wrappedValue = .search
+                    }
+                }
+            }
             .environment(\.nowPlayingTransitionNamespace, nowPlayingTransition)
             .modifier(PlayerChromeGate { showsNowPlaying in
                 OfflinePlaybackAlert(player: player, onDownloads: { openDestination(.downloaded) }, enabled: !showsNowPlaying)
@@ -1085,9 +1097,19 @@ public struct IOSMainWindow: View {
             customTabInterface
             #endif
         }
+        .overlay(alignment: .bottom) {
+            if !isPhoneLandscape {
+                ChromeCollapseGate { state in
+                    if state.isCollapsed {
+                        CollapsedChromeBar(transitionNamespace: nowPlayingTransition)
+                    }
+                }
+            }
+        }
         .modifier(MiniPlayerAccessoryModifier(
             transitionNamespace: nowPlayingTransition,
-            isEnabled: !isPhoneLandscape
+            isEnabled: !isPhoneLandscape,
+            chromeCollapse: chromeCollapse
         ))
     }
 
@@ -1102,7 +1124,9 @@ public struct IOSMainWindow: View {
             // being found as the Now Playing zoom source, so the player grew out of, and
             // shrank back into, the middle of the screen.
             .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
-            .background(NativeTabBarVisibility(hidesBar: isPhoneLandscape))
+            .background(ChromeCollapseGate { state in
+                NativeTabBarVisibility(hidesBar: isPhoneLandscape || state.isCollapsed)
+            })
     }
 
     @available(iOS 26.0, *)
@@ -1152,10 +1176,15 @@ public struct IOSMainWindow: View {
             .onChange(of: selectedTab) { pagerTab = $0 }
 
             if !isPhoneLandscape {
-                GlassTabBar(items: IOSTab.barItems, selection: tabSelection, onReselect: popToRoot)
-                    .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
-                    .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
-                    .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
+                ChromeCollapseGate { state in
+                    if !state.isCollapsed {
+                        GlassTabBar(items: IOSTab.barItems, selection: tabSelection, onReselect: popToRoot)
+                            .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
+                            .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
+                            .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
             }
         }
     }
@@ -1815,6 +1844,9 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
     let transitionNamespace: Namespace.ID
     /// Off while the phone is turned: `LandscapeChromeBar` carries the mini player.
     let isEnabled: Bool
+    /// While collapsed, `CollapsedChromeBar` carries the mini player instead.
+    @ObservedObject var chromeCollapse: IOSChromeCollapseState
+    private var effectiveEnabled: Bool { isEnabled && !chromeCollapse.isCollapsed }
 
     /// Always attached so the TabView keeps its identity: adding the
     /// accessory later would rebuild every tab on first playback.
@@ -1831,10 +1863,10 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.1, *) {
-            content.tabViewBottomAccessory(isEnabled: isEnabled) { accessory }
+            content.tabViewBottomAccessory(isEnabled: effectiveEnabled) { accessory }
         } else if #available(iOS 26.0, *) {
             content.tabViewBottomAccessory {
-                if isEnabled { accessory }
+                if effectiveEnabled { accessory }
             }
         } else {
             docked(content)
@@ -1846,7 +1878,7 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
 
     private func docked(_ content: Content) -> some View {
         content.overlay(alignment: .bottom) {
-            if isEnabled {
+            if effectiveEnabled {
                 IOSMiniPlayerBar(presentation: .legacyOverlay, transitionNamespace: transitionNamespace)
                     .frame(height: Theme.Layout.FloatingChrome.miniPlayerHeight)
                     .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)

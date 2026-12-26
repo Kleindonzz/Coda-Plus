@@ -83,6 +83,7 @@ struct MainWindow: View {
     @Environment(\.iPadChrome) private var iPadChrome
     @Environment(\.legacyIPadSystemInsets) private var legacySystemInsets
     @Environment(\.legacyIPadKeyboardOverlap) private var legacyKeyboardOverlap
+    @Environment(\.iosChromeCollapse) private var chromeCollapse
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     // App-switcher snapshots can temporarily propose a compact size class.
@@ -267,6 +268,7 @@ struct MainWindow: View {
                             (scenePhase == .active ? horizontalSizeClass : (activeSizeClass ?? horizontalSizeClass)))
                     .frame(width: size.width, height: size.height)
                     .onAppear {
+                        chromeCollapse.openGlobalSearch = { [self] in openSearch() }
                         if scenePhase == .active {
                             compactWindowLayout = viewport.size.width < WindowLayout.compactWidth
                             activeSizeClass = horizontalSizeClass
@@ -649,7 +651,23 @@ struct MainWindow: View {
         #endif
     }
 
+    @ViewBuilder
     private var compactBottomChrome: some View {
+        #if os(iOS)
+        ChromeCollapseGate { state in
+            if state.isCollapsed {
+                CollapsedChromeBar(transitionNamespace: compactPlayerNamespace)
+                    .frame(height: compactBottomChromeHeight, alignment: .bottom)
+            } else {
+                expandedCompactBottomChrome
+            }
+        }
+        #else
+        expandedCompactBottomChrome
+        #endif
+    }
+
+    private var expandedCompactBottomChrome: some View {
         VStack(spacing: Theme.Layout.FloatingChrome.barSpacing) {
             #if os(iOS)
             IOSMiniPlayerBar(presentation: .legacyOverlay, transitionNamespace: compactPlayerNamespace)

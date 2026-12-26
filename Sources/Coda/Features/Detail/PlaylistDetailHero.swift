@@ -218,8 +218,33 @@ struct PlaylistSearchBar: View {
     @Binding var text: String
     @Binding var isFocused: Bool
     var placeholder: String = String(localized: "在歌单中搜索")
+    #if os(iOS)
+    @State private var registrationID = UUID()
+    @Environment(\.iosChromeCollapse) private var chromeCollapse
+    #endif
 
     var body: some View {
+        #if os(iOS)
+        // Scrolled down, the field shrinks into the collapsed bar's
+        // bottom-right magnifier; tapping it reopens this search on top.
+        ChromeCollapseGate { state in
+            if !state.isCollapsed {
+                searchField
+                    .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .trailing)))
+            }
+        }
+        .onAppear {
+            chromeCollapse.registerSearch(.init(
+                id: registrationID, placeholder: placeholder, text: $text,
+                onCancel: { text = "" }))
+        }
+        .onDisappear { chromeCollapse.unregisterSearch(id: registrationID) }
+        #else
+        searchField
+        #endif
+    }
+
+    private var searchField: some View {
         HStack(spacing: Theme.Spacing.small) {
             Image(systemName: "magnifyingglass")
                 .font(.title3)
