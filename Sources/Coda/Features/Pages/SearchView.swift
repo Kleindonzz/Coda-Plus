@@ -340,7 +340,6 @@ struct SearchView: View {
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
     @Environment(\.iosChromeCollapse) private var chromeCollapse
-    @Environment(\.iosCurrentTab) private var currentTab
     @State private var searchRegistrationID = UUID()
     #endif
 
@@ -372,16 +371,9 @@ struct SearchView: View {
                 placeholder: String(localized: "搜索歌曲、歌手、专辑、歌单"),
                 text: $searchText,
                 onSubmit: { commitSearch(searchText) },
-                onCancel: { searchText = ""; committedQuery = ""; session.setQuery("") },
-                tab: currentTab))
-            consumePendingGlobalQuery()
+                onCancel: { searchText = ""; committedQuery = ""; session.setQuery("") }))
         }
         .onDisappear { chromeCollapse.unregisterSearch(id: searchRegistrationID) }
-        // onReceive, not onChange: this view does not observe the
-        // collapse state, so its body would not re-run to notice.
-        .onReceive(chromeCollapse.$pendingGlobalQuery) { _ in
-            consumePendingGlobalQuery()
-        }
         #endif
         .task(id: "\(MusicProviderContext.shared.current.rawValue):keywords:\(searchText)") {
             searchKeywords = []
@@ -479,13 +471,22 @@ struct SearchView: View {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
                 if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
-                    // The search always lives in the top floating capsule
-                    // (FloatingTopSearchOverlay); only the visibility
-                    // reporter remains inline, at zero height.
-                    Color.clear
-                        .frame(height: 0)
-                        .background { searchVisibilityReporter }
-                        .accessibilityHidden(true)
+                    // While scrolled the search lives in the top floating
+                    // capsule (FloatingTopSearchOverlay) and the inline
+                    // field hides, so it never shows twice.
+                    ChromeCollapseGate { state in
+                        if state.floatingSearch?.id == searchRegistrationID {
+                            Color.clear
+                                .frame(height: 0)
+                                .accessibilityHidden(true)
+                        } else {
+                            inlineSearchField
+                                .padding(.horizontal, phoneLayout.contentInset)
+                                .pageHeaderTopPadding(8)
+                                .aboveHorizontalScroller()
+                                .background { searchVisibilityReporter }
+                        }
+                    }
                 }
                 #else
                 if phoneLayout.isEnabled {
@@ -565,17 +566,6 @@ struct SearchView: View {
         committedQuery = query
         session.setQuery(query)
     }
-
-    #if os(iOS)
-    /// A query submitted from the global floating field on another page:
-    /// run it here, once.
-    private func consumePendingGlobalQuery() {
-        guard let pending = chromeCollapse.pendingGlobalQuery else { return }
-        chromeCollapse.consumePendingGlobalQuery()
-        searchText = pending.query
-        commitSearch(pending.query)
-    }
-    #endif
 
     /// Suggestions as a plain list while typing; picking one searches it.
     private var suggestionList: some View {

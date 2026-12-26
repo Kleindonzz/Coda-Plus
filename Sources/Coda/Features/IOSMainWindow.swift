@@ -869,14 +869,13 @@ public struct IOSMainWindow: View {
             // Explicit state, not environment, so it cannot read the inert
             // default instance.
             .background(ChromeCollapseGestureInstaller(state: chromeCollapse))
-            // Always-on top search, in the safe-area inset so back
-            // buttons and titles lay out below it. The player cover sits
-            // above this root and never shows it. In phone landscape the
-            // back button ignores the safe area, so leave it room. The
-            // environment injection stays outside the inset so the
+            // Top floating search while the current page is scrolled
+            // (only pages with a search of their own). In phone landscape
+            // the back button ignores the safe area, so leave it room.
+            // The environment injection stays outside the overlay so the
             // capsule reads the real collapse state, not the inert
             // default.
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .overlay(alignment: .top) {
                 FloatingTopSearchOverlay(
                     leadingInset: isPhoneLandscape
                         && !binding(for: selectedTab).wrappedValue.isEmpty ? 56 : 0)
@@ -900,24 +899,7 @@ public struct IOSMainWindow: View {
             .preferredColorScheme(settings.appearance.colorScheme)
             // `.preferredColorScheme(nil)` does not reliably hand a fixed theme
             // back to the system; set the windows' own style too.
-            .onAppear {
-                Self.applyWindowStyle(settings.appearance)
-                chromeCollapse.currentTab = selectedTab
-                // Phone only: on iPad, MainWindow owns the tab selection
-                // and installs its own handler.
-                if UIDevice.current.userInterfaceIdiom == .phone {
-                    chromeCollapse.openGlobalSearch = { query in
-                        if selectedTab != .search {
-                            tabSelection.wrappedValue = .search
-                        }
-                        searchPath = []
-                        chromeCollapse.deliverGlobalQuery(query)
-                    }
-                }
-            }
-            .onChange(of: selectedTab) { tab in
-                chromeCollapse.currentTab = tab
-            }
+            .onAppear { Self.applyWindowStyle(settings.appearance) }
             .onChange(of: settings.appearance) { Self.applyWindowStyle($0) }
             .environment(\.openLogin, loginRouter.action { showLogin = true })
             .environment(\.openDestination, destinationRouter.action(openDestination))
@@ -1393,7 +1375,6 @@ public struct IOSMainWindow: View {
         }
         // The title bar goes too; `landscapeBackButton` stands in for its back button.
         .environment(\.phoneLandscapeChrome, isPhoneLandscape)
-        .environment(\.iosCurrentTab, tab)
     }
 
     /// Every tab stays mounted. The shown one sits in place and the others wait off to
