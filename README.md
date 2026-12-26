@@ -2,11 +2,11 @@
   <img src="docs/assets/icon.png" width="128" alt="Coda 图标">
 </p>
 
-<h1 align="center">Coda</h1>
+<h1 align="center">Coda-Plus</h1>
 
 <h3 align="center">好的音乐，没有“围墙”</h3>
 
-<p align="center">面向 Mac、iPhone 与 iPad 的原生 SwiftUI 音乐客户端。</p>
+<p align="center">面向 Mac、iPhone 与 iPad 的原生 SwiftUI 音乐客户端。基于 [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) 的增强版。</p>
 
 <p align="center">
   macOS 15+ · iOS / iPadOS 16+ · 开源免费
@@ -29,6 +29,20 @@
 </p>
 
 ---
+
+## Coda-Plus 更新功能与 Bug 修复
+
+### 2026-12-26
+
+**新增功能**
+
+- **前往歌曲来源歌单**：从歌单播放的歌曲，可在正在播放页的「更多」菜单、底部播放栏菜单、播放队列右键/长按菜单中一键跳回来源歌单（对应原项目 Issue #98）。
+- **定位正在播放歌曲**：歌单页右下角新增悬浮定位按钮，点击滚动到正在播放歌曲所在位置并高亮；若歌曲被搜索过滤隐藏，会先清除过滤再定位。
+- **播放队列右键菜单**：桌面端队列行支持右键菜单，iPad 队列支持长按菜单，包含播放、下一首播放、下载、收藏、前往来源歌单、查看专辑/歌手、复制链接、分享、从队列移除等操作。
+
+**Bug 修复**
+
+- 修复底部播放栏菜单中「查看专辑 / 查看歌手」点击无反应的问题（此前缺少导航环境）。
 
 ## 横过来，翻一翻封面。
 
@@ -177,6 +191,7 @@ iPhone 横屏时，音乐库、歌单与专辑变成带倒影的封面流，滑�
 
 | 仓库                                                                                                                                 | 在 Coda 中的作用                                 | 方式 |
 | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ------ |
+| [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda) | Coda-Plus 的直接上游项目 | 使用 |
 | [missuo/kumone](https://github.com/missuo/kumone)                                                                                    | 上游项目                                         | 使用 |
 | [youshen2/MeloX](https://github.com/youshen2/MeloX)                                                                                  | 播放引擎、AutoMix、逐字歌词与滚动动效            | 使用 |
 | [mjhydri/BeatNet](https://github.com/mjhydri/BeatNet)                                                                                | AutoMix 节拍分析模型（CC BY 4.0，经 MeloX 转换） | 使用 |
