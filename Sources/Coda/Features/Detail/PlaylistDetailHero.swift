@@ -113,7 +113,7 @@ private struct SplitDetailSidebarHeader<Actions: View>: View {
                             .frame(height: Theme.Layout.controlHeight)
                     } else {
                         PlaylistSearchBar(text: searchText, isFocused: searchFocused ?? .constant(false),
-                                          placeholder: searchPlaceholder)
+                                          placeholder: searchPlaceholder, isPinned: true)
                     }
                 }
                 #if os(macOS)
@@ -218,6 +218,9 @@ struct PlaylistSearchBar: View {
     @Binding var text: String
     @Binding var isFocused: Bool
     var placeholder: String = String(localized: "在歌单中搜索")
+    /// Already fixed outside the scroll view (wide-window sidebar): stays
+    /// put while scrolling and never duplicates as a top floating field.
+    var isPinned = false
     #if os(iOS)
     @State private var registrationID = UUID()
     @Environment(\.iosChromeCollapse) private var chromeCollapse
@@ -225,10 +228,13 @@ struct PlaylistSearchBar: View {
 
     var body: some View {
         #if os(iOS)
-        // Scrolled down, the field shrinks into the collapsed bar's
-        // bottom-right magnifier; tapping it reopens this search on top.
+        // Scrolled down, this inline field hides and the same search
+        // stays floating at the top (see FloatingTopSearchOverlay), so
+        // it is always reachable and never shown twice. A pinned field
+        // only yields while the floating one is explicitly presented.
         ChromeCollapseGate { state in
-            if !state.isCollapsed {
+            if isPinned ? !state.searchPresented
+                        : !(state.isCollapsed || state.searchPresented) {
                 searchField
                     .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .trailing)))
             }
@@ -236,7 +242,7 @@ struct PlaylistSearchBar: View {
         .onAppear {
             chromeCollapse.registerSearch(.init(
                 id: registrationID, placeholder: placeholder, text: $text,
-                onCancel: { text = "" }))
+                onCancel: { text = "" }, floatsWhenCollapsed: !isPinned))
         }
         .onDisappear { chromeCollapse.unregisterSearch(id: registrationID) }
         #else
@@ -272,6 +278,8 @@ struct PlaylistSearchBar: View {
         // scroll header. Give the capsule a concrete control height.
         .frame(height: controlHeight)
         .compatGlass(interactive: true, in: Capsule())
+        .contentShape(Capsule())
+        .aboveHorizontalScroller()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("playlistSearchBar")
     }

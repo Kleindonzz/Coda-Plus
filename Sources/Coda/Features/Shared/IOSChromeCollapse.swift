@@ -4,11 +4,14 @@ import SwiftUI
 /// Unified bottom-chrome collapse state for one iOS window.
 ///
 /// Finger-up scrolling in any primary vertical scroll view collapses the
-/// bottom navigation to [推荐 icon][mini player][magnifier]; the page's own
-/// search field shrinks into that magnifier. Tapping 推荐 (or scrolling back
-/// to the top) restores the full bar. Tapping the magnifier presents a
-/// floating liquid-glass search field at the top, focused, bound to the
-/// current page's search (playlist filter etc.) or the global 探索 search.
+/// bottom navigation to [推荐 icon][mini player][magnifier]. A page with a
+/// search field keeps that field floating at the top while scrolled: the
+/// inline field hides and the same search reappears as a liquid-glass
+/// capsule pinned above the content, so it never scrolls away and never
+/// shows twice. Tapping 推荐 (or scrolling back to the top) restores the
+/// full bar and the inline field. Tapping the magnifier focuses the
+/// floating field (or presents it, on pages without a floating one),
+/// bound to the current page's search or the global 探索 search.
 @MainActor
 final class IOSChromeCollapseState: ObservableObject {
     @Published private(set) var isCollapsed = false
@@ -25,6 +28,11 @@ final class IOSChromeCollapseState: ObservableObject {
         var onSubmit: () -> Void = {}
         /// 取消 in the floating field; page-local filters clear themselves.
         var onCancel: () -> Void = {}
+        /// The inline field scrolls with the page, so while the chrome is
+        /// collapsed this search stays floating at the top instead. False
+        /// for fields already pinned outside the scroll view (wide-window
+        /// sidebar header), which must not duplicate at the top.
+        var floatsWhenCollapsed = true
     }
 
     private var registrations: [SearchRegistration] = []
@@ -34,6 +42,15 @@ final class IOSChromeCollapseState: ObservableObject {
     private var pendingGlobalSearch = false
 
     var activeSearch: SearchRegistration? { registrations.last }
+
+    /// Search shown in the top floating capsule: explicitly presented via
+    /// the magnifier, or — while scrolled/collapsed — the current page's
+    /// own search, which stays floating instead of scrolling away.
+    var floatingSearch: SearchRegistration? {
+        guard let active = activeSearch else { return nil }
+        if searchPresented { return active }
+        return isCollapsed && active.floatsWhenCollapsed ? active : nil
+    }
 
     func registerSearch(_ registration: SearchRegistration) {
         registrations.removeAll { $0.id == registration.id }
@@ -115,7 +132,12 @@ final class IOSChromeCollapseState: ObservableObject {
 
     func dismissSearch(cancelled: Bool) {
         if cancelled { activeSearch?.onCancel() }
+        let wasPresented = searchPresented
         searchPresented = false
+        // Cancelling a field that is only floating because the page is
+        // scrolled restores the full chrome (and the inline field);
+        // otherwise the capsule would stay with no way to dismiss it.
+        if cancelled, !wasPresented, isCollapsed { expand() }
     }
 }
 
@@ -194,20 +216,24 @@ struct FloatingTopSearchOverlay: View {
 
     var body: some View {
         ChromeCollapseGate { state in
-            if state.searchPresented, let search = state.activeSearch {
-                FloatingTopSearchField(search: search)
+            if let search = state.floatingSearch {
+                FloatingTopSearchField(search: search, autoFocus: state.searchPresented)
                     .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .zIndex(3)
             }
         }
-        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: state.searchPresented)
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: state.floatingSearch?.id)
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: state.isCollapsed)
     }
 }
 
 private struct FloatingTopSearchField: View {
     let search: IOSChromeCollapseState.SearchRegistration
+    /// True when opened from the magnifier: raise the keyboard. A field
+    /// that merely floats while scrolling must not steal focus.
+    var autoFocus = false
     @Environment(\.iosChromeCollapse) private var state
     @FocusState private var focused: Bool
 
@@ -252,7 +278,17 @@ private struct FloatingTopSearchField: View {
         .contentShape(Capsule())
         .aboveHorizontalScroller()
         .onAppear {
-            DispatchQueue.main.async { focused = true }
+            if autoFocus { DispatchQueue.main.async { focused = true } }
+        }
+        // Magnifier tapped while the field already floats (scrolled page):
+        // focus it in place. Dismissing drops the keyboard but, while
+        // still scrolled, keeps the capsule floating.
+        .onChange(of: state.searchPresented) { presented in
+            if presented {
+                DispatchQueue.main.async { focused = true }
+            } else {
+                focused = false
+            }
         }
     }
 }

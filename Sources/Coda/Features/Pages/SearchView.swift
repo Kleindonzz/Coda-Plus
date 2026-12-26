@@ -431,6 +431,7 @@ struct SearchView: View {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                         .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel("清除搜索")
@@ -469,8 +470,10 @@ struct SearchView: View {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
                 if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
+                    // Scrolled: inline field hides, same search floats
+                    // at the top instead (FloatingTopSearchOverlay).
                     ChromeCollapseGate { state in
-                        if !state.isCollapsed {
+                        if !(state.isCollapsed || state.searchPresented) {
                             inlineSearchField
                                 .padding(.horizontal, phoneLayout.contentInset)
                                 .pageHeaderTopPadding(8)
