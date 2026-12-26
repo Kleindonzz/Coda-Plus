@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -55,3 +55,28 @@ jobs:
           name: Coda-custom-build
           path: dist/
           if-no-files-found: error
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$(date +%Y.%m.%d)-${{ github.run_number }}"
+          cat > /tmp/notes.md <<'EOF'
+          ## 更新内容
+
+          ### 新增功能
+          - **前往歌曲来源歌单**：正在播放页、底部播放栏、播放队列菜单一键跳回来源歌单
+          - **定位正在播放歌曲**：歌单页右下角悬浮按钮，滚动定位并高亮正在播放歌曲
+          - **播放队列右键/长按菜单**：播放、下一首、下载、收藏、专辑/歌手、分享等
+
+          ### Bug 修复
+          - 修复底部播放栏菜单中查看专辑/歌手点击无反应的问题
+
+          ### 下载
+          - **Mac**：`Coda-macOS.zip`，解压后首次打开需在「系统设置 › 隐私与安全性」中允许
+          - **iPhone / iPad**：`Coda-iOS.ipa` 未签名，用 AltStore / SideStore 安装
+          - 安装后请先在「设置 › 插件」添加插件，才能搜索和播放在线内容
+          EOF
+          gh release create "$TAG" dist/Coda-macOS.zip dist/Coda-iOS.ipa \
+            --title "Coda-Plus $TAG" \
+            --notes-file /tmp/notes.md
