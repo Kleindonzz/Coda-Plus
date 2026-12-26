@@ -452,14 +452,59 @@ struct SearchView: View {
         mixedResults
     }
 
+    @ViewBuilder
     private var mixedResults: some View {
+        #if os(iOS)
+        if phoneLayout.isEnabled {
+            // 探索 title and search share one pinned row: same height,
+            // side by side, and the row stays at the top while the page
+            // scrolls under it instead of scrolling away.
+            VStack(spacing: 0) {
+                exploreStickyHeader
+                ScenePreservingScrollView {
+                    exploreScrollContent(includeHeader: false)
+                }
+            }
+        } else {
+            ScenePreservingScrollView {
+                exploreScrollContent(includeHeader: true)
+            }
+        }
+        #else
         ScenePreservingScrollView {
+            exploreScrollContent(includeHeader: true)
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private var exploreStickyHeader: some View {
+        HStack(alignment: .center, spacing: Theme.Spacing.control) {
+            Text("探索")
+                .font(Theme.Typography.pageTitle)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityAddTraits(.isHeader)
+                .fixedSize(horizontal: true, vertical: false)
+            inlineSearchField
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+        }
+        .padding(.horizontal, phoneLayout.contentInset)
+        .padding(.vertical, Theme.Spacing.small)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) { Divider() }
+        .aboveHorizontalScroller()
+        .zIndex(1)
+    }
+    #endif
+
+    private func exploreScrollContent(includeHeader: Bool) -> some View {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
+                if includeHeader {
                 #if os(iOS)
                 AppTabRootTitleHeader(pageGapBelow: Theme.Spacing.section + 8)
                 if UIDevice.current.userInterfaceIdiom == .pad || phoneLayout.isEnabled {
-                    // Inline only: stays in place and scrolls with the
-                    // page; no top floating/sticky search capsule.
                     inlineSearchField
                         .padding(.horizontal, phoneLayout.contentInset)
                         .pageHeaderTopPadding(8)
@@ -473,6 +518,7 @@ struct SearchView: View {
                         .aboveHorizontalScroller()
                 }
                 #endif
+                }
                 if isEditingQuery {
                     // While typing, only suggestions are listed — no search
                     // runs until one is picked or Return is pressed.
@@ -500,9 +546,9 @@ struct SearchView: View {
                 }
                 PlayerClearanceSpacer()
             }
-            .appTabRootTitleLift()
+            .padding(.top, includeHeader ? 0 : Theme.Spacing.component)
+            .modifier(ExploreTitleLift(enabled: includeHeader))
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 
     private var trimmedSearchText: String {
@@ -607,6 +653,16 @@ struct SearchView: View {
         .labelsHidden()
         .padding(.horizontal, Theme.Layout.contentInset)
         .accessibilityIdentifier("searchScopePicker")
+    }
+}
+
+/// The in-scroll title header lifts into the bar row; the pinned 探索
+/// header already sits at the top, so its content must not lift.
+private struct ExploreTitleLift: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled { content.appTabRootTitleLift() } else { content }
     }
 }
 

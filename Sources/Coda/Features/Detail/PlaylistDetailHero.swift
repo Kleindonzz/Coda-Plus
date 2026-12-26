@@ -18,7 +18,23 @@ struct PlaylistHeader<Actions: View>: View {
     @Binding var searchFocused: Bool
     var searchPlaceholder: String = String(localized: "在歌单中搜索")
     var isLoading = false
+    /// Phone playlist pages only: the page puts the search field in the
+    /// navigation bar row beside the floating back button, so the header
+    /// must not also stack it below that row. Other collection pages keep
+    /// the stacked field; landscape keeps it too (no navigation bar there).
+    var searchInNavigationBar = false
+    #if os(iOS)
+    @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
+    #endif
     @ViewBuilder var actions: () -> Actions
+
+    private var omitsStackedSearch: Bool {
+        #if os(iOS)
+        searchInNavigationBar && phoneLayout.isEnabled && !phoneLandscapeChrome
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         if let sidebarLayout {
@@ -43,6 +59,11 @@ struct PlaylistHeader<Actions: View>: View {
                                          metadataText: metadataText, searchText: $filter,
                                          searchFocused: $searchFocused, searchPlaceholder: searchPlaceholder,
                                          isLoading: isLoading, actions: actions)
+                } else if omitsStackedSearch {
+                    PlaylistDetailHero(artworkURL: artworkURL, title: title,
+                                           subtitle: subtitle, avatarURL: avatarURL,
+                                           metadataText: metadataText, isLoading: isLoading,
+                                           bottomPadding: 0, actions: actions)
                 } else {
                     VStack(spacing: 0) {
                         // Search is static page chrome. Keep its actual geometry rather
