@@ -221,6 +221,9 @@ final class AggregateMode: ObservableObject {
         guard let ticket = gate.begin(key: "\(userID):\(MusicProviderContext.shared.ticket)", lifetime: 300, force: force) else { return }
         loadingProviders.insert(provider)
         var success = false
+        // Publishing identical lists every five minutes re-renders every
+        // library page for nothing; only a real change notifies.
+        var changed = false
         defer {
             if gate.isCurrent(ticket) { loadingProviders.remove(provider) }
             gate.finish(ticket, success: success)
@@ -233,10 +236,15 @@ final class AggregateMode: ObservableObject {
                     manager.syncLiveSession(of: provider)
                 }
                 let uid = Int(userID) ?? 0
-                let playlists = try await MusicLibrary.userPlaylists(uid: uid)
+                let fetched = try await MusicLibrary.userPlaylists(uid: uid)
                 guard accepts(ticket, gate, provider, userID) else { return }
-                libraries[provider]?.playlists = playlists
-                account.objectWillChange.send()
+                let playlists = provider == .netease
+                    ? fetched : fetched.map(PlatformCatalogStore.shared.applyingLikedCover)
+                if libraries[provider]?.playlists != playlists {
+                    libraries[provider]?.playlists = playlists
+                    changed = true
+                    account.objectWillChange.send()
+                }
                 let liked: [Int]
                 if provider == .netease || provider == .qq {
                     liked = try await MusicLibrary.likedTrackIDs(uid: uid)
@@ -244,20 +252,34 @@ final class AggregateMode: ObservableObject {
                     liked = try await MusicLibrary.playlistDetail(id: list.id).playlist.tracks.map(\.id)
                 } else { liked = [] }
                 guard accepts(ticket, gate, provider, userID) else { return }
-                if pendingLikes.isEmpty { libraries[provider]?.likedIDs = Set(liked) }
-                if provider != .netease, let current = libraries[provider]?.playlists {
-                    let covered = current.map(PlatformCatalogStore.shared.applyingLikedCover)
-                    if covered != current { libraries[provider]?.playlists = covered }
+                if pendingLikes.isEmpty, libraries[provider]?.likedIDs != Set(liked) {
+                    libraries[provider]?.likedIDs = Set(liked)
+                    changed = true
                 }
-                libraries[provider]?.error = nil
+                // The liked fetch above may have just taught the catalog the
+                // liked list's cover; apply it now, as before.
+                if provider != .netease {
+                    let covered = playlists.map(PlatformCatalogStore.shared.applyingLikedCover)
+                    if libraries[provider]?.playlists != covered {
+                        libraries[provider]?.playlists = covered
+                        changed = true
+                    }
+                }
+                if libraries[provider]?.error != nil {
+                    libraries[provider]?.error = nil
+                    changed = true
+                }
                 success = true
             }
         } catch is CancellationError { return }
         catch {
             guard accepts(ticket, gate, provider, userID) else { return }
-            libraries[provider]?.error = error.localizedDescription
+            if libraries[provider]?.error != error.localizedDescription {
+                libraries[provider]?.error = error.localizedDescription
+                changed = true
+            }
         }
-        account.objectWillChange.send()
+        if changed { account.objectWillChange.send() }
     }
 
     private func accepts(_ ticket: PanelRefreshGate.Ticket, _ gate: PanelRefreshGate,

@@ -701,6 +701,11 @@ private final class MainRunLoopWatch: @unchecked Sendable {
             let player = PlayerService.shared
             var text = player.isPlaying ? "播放中" : "未播放"
             if player.showNowPlaying { text += " · 播放页打开" }
+            // A stall measured while nobody can see the window may be the
+            // process being descheduled or napped rather than main-thread
+            // work — the summaries show multi-second stalls alongside a
+            // main thread under 1% CPU. Say so, so the two are not confused.
+            if !MainWindowVisibility.shared.isVisible { text += " · 窗口不可见" }
             let active = RenderActivity.current()
             if !active.isEmpty {
                 text += " · 动画 " + active.sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }

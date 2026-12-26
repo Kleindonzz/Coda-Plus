@@ -224,9 +224,13 @@ struct PlaylistDetailView: View {
     /// search first, which must not cancel its own highlight).
     private func clearStaleLocatedIndex() {
         guard let locatedTrackIndex else { return }
+        guard let currentTrack else { self.locatedTrackIndex = nil; return }
         let tracks = model.filteredTracks
+        // `isSameSong`, not id equality: a plugin song's queue id can differ
+        // from its playlist id, and locating it clears the search — which
+        // must not then cancel its own highlight.
         if !tracks.indices.contains(locatedTrackIndex)
-            || tracks[locatedTrackIndex].id != currentTrack?.id {
+            || !Self.isSameSong(tracks[locatedTrackIndex], currentTrack) {
             self.locatedTrackIndex = nil
         }
     }

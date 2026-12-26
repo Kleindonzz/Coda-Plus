@@ -82,12 +82,20 @@ private final class DownloadNetworkObserver: ObservableObject {
     }
 }
 
-/// Runs only while the page is mounted and active. Every resource decides its
-/// own expiry; foreground/network transitions merely ask it to check freshness.
+/// Runs only while the page is mounted, active and actually on screen. Every
+/// resource decides its own expiry; foreground/network transitions merely ask
+/// it to check freshness. A Mac window that is miniaturised, hidden or fully
+/// occluded keeps its scene phase and its mounted pages, so without the
+/// visibility clause every mounted page kept refreshing all night — the
+/// library gates expire after five minutes, so each platform plugin was
+/// re-asked for its playlists and liked songs around the clock, window or
+/// no window. Becoming visible again re-runs the task, and the gates then
+/// decide what is actually stale.
 private struct PanelRefreshModifier: ViewModifier {
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var networkObserver = DownloadNetworkObserver.shared
+    @ObservedObject private var windowVisibility = MainWindowVisibility.shared
     @State private var revision = 0
     @State private var inflight = Inflight()
     let key: String
@@ -109,7 +117,7 @@ private struct PanelRefreshModifier: ViewModifier {
     let action: (Bool) async -> Void
 
     private var context: String {
-        "\(key):\(account.offlineScope ?? "pending"):\(phase):\(networkObserver.network.connected):\(revision)"
+        "\(key):\(account.offlineScope ?? "pending"):\(phase):\(windowVisibility.isVisible):\(networkObserver.network.connected):\(revision)"
     }
 
     func body(content: Content) -> some View {
@@ -117,7 +125,7 @@ private struct PanelRefreshModifier: ViewModifier {
             .refreshable { await action(true) }
             .onReceive(NotificationCenter.default.publisher(for: .panelDataChanged)) { _ in revision += 1 }
             .task(id: context) {
-                guard phase == .active else { return }
+                guard phase == .active, windowVisibility.isVisible else { return }
                 repeat {
                     #if DEBUG
                     guard await SkeletonLayoutUITestGate.waitIfRequested(key: key) else { return }

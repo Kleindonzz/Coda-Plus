@@ -12,9 +12,13 @@ struct AudioSourceID: RawRepresentable, Hashable, Sendable, CustomStringConverti
     static let kugou = AudioSourceID(rawValue: "kugou")
     static let qishui = AudioSourceID(rawValue: "qishui")
 
-    /// The platform's own source, when its descriptor offers one.
+    /// The platform's own source. A plugin platform that serves other
+    /// platforms' songs (`foreignSongs`) offers no descriptor audio source —
+    /// it is reached through the foreign sources instead — but its own songs
+    /// are still asked as the official answer, so the id must exist either
+    /// way; without it the race asked such a platform twice, once as
+    /// "official" and once by name.
     init?(platform: MusicProvider) {
-        guard platform.descriptor.audioSource != nil else { return nil }
         self.init(rawValue: platform.rawValue)
     }
 

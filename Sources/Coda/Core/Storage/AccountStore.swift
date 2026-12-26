@@ -58,6 +58,9 @@ final class AccountStore: ObservableObject {
     private var bootstrapGeneration = 0
     private var playlistSyncTask: Task<Void, Never>?
     private var playlistSyncID = UUID()
+    /// A completed offline sync this launch; unchanged playlists need no
+    /// second pass over every snapshot (see `refreshActiveLibrary`).
+    private var didSyncPlaylistContents = false
     private var networkObserver: AnyCancellable?
     /// The active platform's keep-alive (QQ renews musickey), cancelled on every switch.
     private var sessionMaintenance: Task<Void, Never>?
@@ -124,6 +127,7 @@ final class AccountStore: ObservableObject {
         RunLog.info(.account, value == provider ? "重新载入 \(value.name) 账号" : "切换平台：\(provider.name) → \(value.name)")
         bootstrapGeneration += 1
         cancelPlaylistSync()
+        didSyncPlaylistContents = false
         sessionMaintenance?.cancel()
         sessionMaintenance = nil
         provider = value
@@ -200,11 +204,21 @@ final class AccountStore: ObservableObject {
         let fetchedPlaylists = try? playlists.get()
         let liked = await Self.attempt { try await MusicLibrary.likedTrackIDs(uid: uid, among: fetchedPlaylists ?? userPlaylists) }
         guard libraryRefresh.accepts(ticket), binding == currentAuthenticationFingerprint, profile?.userId == uid else { return }
-        if let fetchedPlaylists { userPlaylists = fetchedPlaylists.map(PlatformCatalogStore.shared.applyingLikedCover) }
+        // Assigning the same lists again still publishes, and bumping
+        // `libraryRevision` below re-keys every mounted detail/liked page,
+        // which then re-asks its platform — so a five-minute refresh that
+        // changed nothing cascaded into a round of plugin calls and main
+        // thread work. Only a real change does any of that.
+        var changed = false
+        if let fetchedPlaylists {
+            let playlists = fetchedPlaylists.map(PlatformCatalogStore.shared.applyingLikedCover)
+            if playlists != userPlaylists { userPlaylists = playlists; changed = true }
+        }
         let fetchedLiked = try? liked.get()
         let likesSettled = mutation == mutationRevision && pendingLikes == 0 && pendingPlatformLikes.isEmpty
-        if let fetchedLiked, likesSettled {
+        if let fetchedLiked, likesSettled, Set(fetchedLiked) != likedTrackIDs {
             likedTrackIDs = Set(fetchedLiked)
+            changed = true
             NowPlayingManager.shared.refreshLikeState()
         }
         // A platform without liked songs has nothing to refresh there.
@@ -220,9 +234,13 @@ final class AccountStore: ObservableObject {
             RunLog.warning(.library, "\(provider.name) 资料库刷新不完整：歌单\(fetchedPlaylists == nil ? "失败" : "成功")，喜欢列表\(fetchedLiked == nil ? "失败" : "成功")（\(failures.map(RunLog.describe).joined(separator: "；"))）")
             sublistsError = failures.first?.localizedDescription
         }
-        libraryRevision += 1
-        saveSnapshot()
-        if provider.descriptor.keepsPlaylistsOffline { syncPlaylistContents() }
+        if changed || !failures.isEmpty {
+            libraryRevision += 1
+            saveSnapshot()
+        }
+        if provider.descriptor.keepsPlaylistsOffline, changed || !didSyncPlaylistContents {
+            syncPlaylistContents()
+        }
     }
 
     private func observeLibraryNetwork() {
@@ -255,6 +273,9 @@ final class AccountStore: ObservableObject {
                 guard !network.isKnown || network.connected else { return }
                 let model = PlaylistContent(playlistID: playlist.id)
                 await model.load(summary: playlist, background: true)
+            }
+            if !Task.isCancelled, self?.offlineScope == scope {
+                self?.didSyncPlaylistContents = true
             }
         }
     }

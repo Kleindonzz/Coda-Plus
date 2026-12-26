@@ -92,7 +92,11 @@ struct AudioSourceTrackMatcherTests {
         TestPlatformRegistry.withDefaults {
             #expect(AudioSourceID.kugou.platform == .kugou)
             #expect(AudioSourceID.custom.platform == nil)
-            #expect(AudioSourceID(platform: .bodian) == nil)
+            // Even a platform with no descriptor audio source (波点 here, a
+            // `foreignSongs` plugin in the wild) has an id: its own songs are
+            // asked as the official answer, and the race excludes this id
+            // from the other platforms so it is not asked twice.
+            #expect(AudioSourceID(platform: .bodian)?.rawValue == MusicProvider.bodian.rawValue)
         }
     }
 

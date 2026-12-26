@@ -155,8 +155,15 @@ final class AggregateCollections: ObservableObject {
         library.error = failure.map {
             ($0 as? PluginError)?.code == "auth-required" ? $0.localizedDescription : String(localized: "收藏加载失败，请重试")
         }
-        libraries[provider] = library
         success = failure == nil
+        // Rebuilding the merged lists and republishing them when nothing
+        // changed is pure churn on every refresh cycle.
+        if let current = libraries[provider], current.userID == library.userID,
+           current.albums == library.albums, current.artists == library.artists,
+           current.error == library.error {
+            return
+        }
+        libraries[provider] = library
         await rebuild()
     }
 
