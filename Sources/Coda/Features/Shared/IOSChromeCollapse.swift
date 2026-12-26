@@ -103,19 +103,22 @@ struct ChromeCollapseGate<Content: View>: View {
 /// opacity layer. An alpha-gradient mask over the material makes the
 /// blur itself strongest at the very top and thin out downward to
 /// zero blur at the band's bottom edge, where content is fully clear.
-/// `progress` (0 at the page top, 1 once scrolled) fades the whole
-/// band in; at the top it is invisible. Never takes touches. Shared
-/// by every scrollable page (primary vertical scroll views and
-/// List/Form pages via `nativeTabBarScrolling()`).
+/// The band is short — about status-bar + navigation-bar height
+/// (120pt, matching the Apple Music reference) — so content is
+/// already clear just below the navigation bar. `progress` (0 at
+/// the page top, 1 once scrolled) fades the whole band in; at the
+/// top it is invisible. Never takes touches. Shared by every
+/// scrollable page (primary vertical scroll views and List/Form
+/// pages via `nativeTabBarScrolling()`).
 struct TopGradientFrost: View {
     var progress: CGFloat
-    var height: CGFloat = 190
+    var height: CGFloat = 120
 
     private var fadeMask: LinearGradient {
         LinearGradient(stops: [
             .init(color: .black, location: 0),
-            .init(color: .black.opacity(0.92), location: 0.38),
-            .init(color: .black.opacity(0.45), location: 0.68),
+            .init(color: .black.opacity(0.92), location: 0.45),
+            .init(color: .black.opacity(0.38), location: 0.75),
             .init(color: .clear, location: 1),
         ], startPoint: .top, endPoint: .bottom)
     }
