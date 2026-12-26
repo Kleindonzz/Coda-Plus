@@ -1328,27 +1328,11 @@ struct NowPlayingView: View {
     }
     #endif
 
-    @ViewBuilder
+    /// No tap action on the cover on either platform; the album stays
+    /// reachable from the more menu ("前往专辑").
     private func tappableArtwork(size: CGFloat, cornerRadius: CGFloat?) -> some View {
-        Group {
-            #if os(iOS)
-            // No tap action on the iOS cover.
-            artworkSurface(size: size, cornerRadius: cornerRadius)
-            #else
-            if let album = player.currentTrack?.album, album.id != 0, !album.name.isEmpty {
-                Button {
-                    openTrackDestination(.album(album.id))
-                } label: {
-                    artworkSurface(size: size, cornerRadius: cornerRadius)
-                }
-                .buttonStyle(.plain)
-                .noFocusRing()
-                .accessibilityLabel("打开专辑：\(album.name)")
-            } else {
-                artworkSurface(size: size, cornerRadius: cornerRadius)
-            }
-            #endif
-        }
+        artworkSurface(size: size, cornerRadius: cornerRadius)
+            .accessibilityLabel("专辑封面")
     }
 
     private func artworkSurface(size: CGFloat, cornerRadius: CGFloat? = nil) -> some View {
