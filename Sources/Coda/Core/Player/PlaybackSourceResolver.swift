@@ -154,6 +154,23 @@ enum PlaybackSourceResolver {
             + "\(goal.strict ? " strict" : "")\(goal.spatial ? " spatial" : "") "
             + "excluded=\(excluded.map(\.rawValue).sorted()) known=\(known.map { $0.error == nil ? "ok" : "failed" } ?? "none") "
             + "purpose=\(purpose == .playback ? "playback" : "prefetch")")
+        // A cloud-drive track plays its own uploaded file first: ask its
+        // platform alone before any race, so a matched copy elsewhere
+        // never replaces the original. Only a refusal falls through.
+        if track.isCloud, known == nil,
+           AudioSourceID(platform: track.provider).map(excluded.contains) != true {
+            let cloud = await official(track)
+            if let data = cloud.data, data.freeTrialInfo == nil,
+               let url = data.url.flatMap({ track.playbackURL($0) }) {
+                PlaybackDiagnostics.note("  cloud original preferred for \(track.id)")
+                return Resolution(url: ContentDecryption.isEncrypted(url)
+                                    ? (try? await ContentDecryption.prepareForPlayback(url)) ?? url
+                                    : url,
+                                  data: data,
+                                  failure: PlaybackFailure(platform: platformName(track)),
+                                  official: cloud)
+            }
+        }
         var resolution: Resolution
         switch mode {
         case .custom:

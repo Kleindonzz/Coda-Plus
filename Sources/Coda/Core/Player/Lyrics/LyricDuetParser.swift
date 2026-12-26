@@ -291,6 +291,8 @@ enum LyricDuetParser {
         ).count
     }
 
+    /// The first singer and the chorus keep the left side; every other
+    /// singer takes the right, as TTML agents are aligned.
     private static func makeAlignments(
         for events: [RoleEvent]
     ) -> [String: LyricAgentAlignment] {
@@ -300,9 +302,7 @@ enum LyricDuetParser {
             if event.role.kind == .group {
                 result[event.role.identifier] = .normal
             } else {
-                result[event.role.identifier] = personIndex.isMultiple(of: 2)
-                    ? .normal
-                    : .flipped
+                result[event.role.identifier] = personIndex == 0 ? .normal : .flipped
                 personIndex += 1
             }
         }

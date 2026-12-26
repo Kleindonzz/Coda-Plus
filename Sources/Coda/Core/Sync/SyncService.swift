@@ -183,6 +183,13 @@ final class SyncService: ObservableObject {
                 let refreshed = try await repository.restore(bookmark: bookmark, connectionID: activeConnectionID)
                 guard connectionID == activeConnectionID else { throw CancellationError() }
                 defaults.set(refreshed, forKey: Keys.bookmark)
+            } else if let container = await Self.ubiquityDocuments() {
+                // Builds carrying the iCloud entitlement (TrollStore or a
+                // provisioned App ID) sync through their own container
+                // without asking the user to pick a folder.
+                let bookmark = try await repository.connect(to: container, connectionID: activeConnectionID)
+                guard connectionID == activeConnectionID else { throw CancellationError() }
+                defaults.set(bookmark, forKey: Keys.bookmark)
             } else {
                 // Sideloaded builds carry no iCloud entitlement, so the user picks a folder.
                 return false
@@ -194,6 +201,19 @@ final class SyncService: ObservableObject {
             connected = false
             throw error
         }
+    }
+
+    /// The app's iCloud container Documents folder, when this build's
+    /// entitlements grant one. Resolving it can block, so it runs off the
+    /// main actor; nil (no entitlement / iCloud off) falls back to the
+    /// folder picker.
+    private static func ubiquityDocuments() async -> URL? {
+        await Task.detached(priority: .userInitiated) {
+            guard FileManager.default.ubiquityIdentityToken != nil,
+                  let container = FileManager.default.url(forUbiquityContainerIdentifier: nil)
+            else { return nil }
+            return container.appendingPathComponent("Documents", isDirectory: true)
+        }.value
     }
 
     func connect(to directory: URL) async {

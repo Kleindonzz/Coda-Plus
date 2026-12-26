@@ -822,7 +822,8 @@ private extension CoverFlowItem {
             seen[track.id] = repeats + 1
             let cover = track.album.picUrl?.isEmpty == false ? track.album.picUrl : songs.cover
             return CoverFlowItem(id: repeats == 0 ? String(track.id) : "\(track.id)#\(repeats)", cover: cover,
-                                 title: track.name, subtitle: track.artistNames, providers: [], target: .track(track.id))
+                                 title: track.name, subtitle: track.artistNames, providers: [], target: .track(track.id),
+                                 motionCover: MotionCoverLookup(track: track))
         }
     }
 }

@@ -74,6 +74,25 @@ enum DownloadQuality: String, CaseIterable, Identifiable {
     static var fixedChoices: [DownloadQuality] { allCases.filter { $0 != .followPlayback } }
 }
 
+/// Which networks may fetch a motion cover (about 10 MB per album, once).
+/// Already-downloaded covers always play; low data mode never fetches.
+enum MotionCoverNetwork: String, CaseIterable, Identifiable, Sendable {
+    case wifiOnly
+    case anyNetwork
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .wifiOnly: return String(localized: "仅 Wi-Fi")
+        case .anyNetwork: return String(localized: "Wi-Fi 与蜂窝网络")
+        }
+    }
+
+    /// Whether a metered path (cellular, hotspot, low data) may be used.
+    var allowsMetered: Bool { self == .anyNetwork }
+}
+
 enum AppAppearance: String, CaseIterable, Identifiable {
     case auto, light, dark
 
@@ -235,8 +254,9 @@ final class SettingsManager: ObservableObject {
             "settings.automixTransitions", "settings.automixOrder",
             "settings.loudnessCompensation", "settings.audioCacheLimit",
         ]
-        #if os(iOS)
         static let motionCover = "settings.motionCover"
+        static let motionCoverNetwork = "settings.motionCoverNetwork"
+        #if os(iOS)
         static let keepNowPlayingAwake = "settings.keepNowPlayingAwake"
         static let mixWithOtherApps = "settings.mixWithOtherApps"
         static let shakeToRotate = "settings.shakeToRotate"
@@ -459,13 +479,22 @@ final class SettingsManager: ObservableObject {
     @Published var mixWithOtherApps: Bool {
         didSet { RunLog.setting("与其他应用同时播放", oldValue, mixWithOtherApps); UserDefaults.standard.set(mixWithOtherApps, forKey: Keys.mixWithOtherApps) }
     }
+    #endif
 
-    /// Match albums with Apple Music's motion artwork and fill the iPhone
-    /// player's artwork page with it. Experimental, so off until chosen.
+    /// Match albums with Apple Music's motion artwork: the iPhone player's
+    /// artwork page and Cover Flow's centered cover play it. Experimental,
+    /// so off until chosen.
     @Published var motionCoverEnabled: Bool {
         didSet { RunLog.setting("动态封面", oldValue, motionCoverEnabled); UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCover) }
     }
 
+    /// Which networks may fetch a motion cover. Wi-Fi only until chosen
+    /// otherwise, so a cover never spends cellular data unasked.
+    @Published var motionCoverNetwork: MotionCoverNetwork {
+        didSet { RunLog.setting("动态封面使用网络", oldValue, motionCoverNetwork); UserDefaults.standard.set(motionCoverNetwork.rawValue, forKey: Keys.motionCoverNetwork) }
+    }
+
+    #if os(iOS)
     /// Shake the device to flip between portrait and landscape, even with
     /// the system orientation lock on.
     @Published var shakeToRotate: Bool {
@@ -547,10 +576,12 @@ final class SettingsManager: ObservableObject {
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
         Keys.legacyAutoMixKeys.forEach(defaults.removeObject(forKey:))
+        motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)
+        motionCoverNetwork = defaults.string(forKey: Keys.motionCoverNetwork)
+            .flatMap(MotionCoverNetwork.init) ?? .wifiOnly
         #if os(iOS)
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)
         mixWithOtherApps = defaults.bool(forKey: Keys.mixWithOtherApps)
-        motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)
         shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false

@@ -15,6 +15,10 @@ struct SidebarView: View {
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var accountManager = MusicAccountManager.shared
     @ObservedObject private var aggregateMode = AggregateMode.shared
+    @ObservedObject private var coda = CodaPlaylistStore.shared
+    @AppStorage(LibraryPlaylistOrder.storageKey) private var storedOrder = ""
+    @AppStorage(LibraryPlaylistVisibility.storageKey) private var storedHidden = ""
+    @State private var transferRequest: PlaylistTransferRequest?
     @ScaledMetric(relativeTo: .headline) private var identityTextSize: CGFloat = 14
     @ScaledMetric(relativeTo: .title2) private var sectionTextSize: CGFloat = 20
     @State private var newPlaylistProvider: MusicProvider?
@@ -68,7 +72,10 @@ struct SidebarView: View {
 
                 ForEach(aggregateMode.providers) { provider in
                     let playlists = sidebarPlaylists(of: provider)
-                    if !playlists.isEmpty || provider.supports(.playlistCreation) {
+                    // All hidden: no shelf, no title. Nothing loaded yet keeps
+                    // the header so a first playlist can still be created.
+                    if !playlists.isEmpty
+                        || (sidebarPlaylistTotal(of: provider) == 0 && provider.supports(.playlistCreation)) {
                         SidebarSection {
                             ForEach(playlists) { entry in
                                 playlistRow(entry).transition(playlistTransition)
@@ -80,7 +87,33 @@ struct SidebarView: View {
                     }
                 }
             }
+
+            // Coda's own playlists, login or not; all hidden shows no title.
+            if !visibleCodaPlaylists.isEmpty {
+                SidebarSection {
+                    ForEach(visibleCodaPlaylists) { playlist in
+                        codaPlaylistRow(playlist)
+                    }
+                } header: {
+                    sectionTitle("Coda 歌单")
+                }
+            }
         }
+    }
+
+    private var visibleCodaPlaylists: [CodaPlaylist] {
+        let entries = LibraryPlaylistOrder.apply(
+            LibraryPlaylistOrder.decode(storedOrder),
+            to: coda.playlists.map(LibraryPlaylistEntry.init(coda:)))
+        let visible = LibraryPlaylistVisibility.visible(
+            entries, hidden: LibraryPlaylistVisibility.decode(storedHidden), id: \.id)
+        return visible.compactMap { $0.codaID.flatMap(coda.playlist) }
+    }
+
+    private func setHidden(id: String) {
+        var ids = LibraryPlaylistVisibility.decode(storedHidden)
+        ids.insert(id)
+        storedHidden = LibraryPlaylistVisibility.encode(ids)
     }
 
     private struct PlaylistEntry: Identifiable {
@@ -89,11 +122,21 @@ struct SidebarView: View {
         var id: String { "\(provider.rawValue):\(playlist.id)" }
     }
 
-    /// One platform's playlists in the library page's order, its 「我喜欢」 first.
+    private func sidebarPlaylistTotal(of provider: MusicProvider) -> Int {
+        let likedID = provider == account.provider ? account.likedSongsPlaylist?.id : nil
+        return aggregateMode.orderedPlaylists(of: provider, likedID: likedID).count
+    }
+
+    /// One platform's playlists in the library page's order and visibility,
+    /// its 「我喜欢」 first among the unplaced.
     private func sidebarPlaylists(of provider: MusicProvider) -> [PlaylistEntry] {
         let likedID = provider == account.provider ? account.likedSongsPlaylist?.id : nil
-        return aggregateMode.orderedPlaylists(of: provider, likedID: likedID)
-            .map { PlaylistEntry(playlist: $0, provider: provider) }
+        let entries = aggregateMode.orderedPlaylists(of: provider, likedID: likedID)
+            .map { LibraryPlaylistEntry(playlist: $0, provider: provider) }
+        let ordered = LibraryPlaylistOrder.apply(LibraryPlaylistOrder.decode(storedOrder), to: entries)
+        return LibraryPlaylistVisibility.visible(
+            ordered, hidden: LibraryPlaylistVisibility.decode(storedHidden), id: \.id)
+            .map { PlaylistEntry(playlist: $0.playlist, provider: provider) }
     }
 
     private func platformHeader(_ provider: MusicProvider) -> some View {
@@ -191,6 +234,9 @@ struct SidebarView: View {
             Button("取消", role: .cancel) { newPlaylistName = "" }
         } message: { provider in
             Text(provider.name)
+        }
+        .sheet(item: $transferRequest) { request in
+            PlaylistTransferSheet(request: request)
         }
     }
 
@@ -306,6 +352,39 @@ struct SidebarView: View {
         }
     }
 
+    private func codaPlaylistRow(_ playlist: CodaPlaylist) -> some View {
+        let iconSize: CGFloat = 24
+        return SidebarRow(title: Text(playlist.name), iconSize: iconSize,
+                          isSelected: selection == .codaPlaylist(playlist.id),
+                          highlight: selectionHighlight) {
+            selection = .codaPlaylist(playlist.id)
+        } icon: {
+            PlaylistArtwork(coverURL: playlist.coverURL.flatMap(URL.init(string:)),
+                            playlistID: nil, pixelSize: 64, animated: false)
+                .frame(width: iconSize, height: iconSize)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .contextMenu {
+            Button("播放") {
+                PlayerService.shared.play(tracks: playlist.tracks, source: .none)
+            }
+            .disabled(playlist.tracks.isEmpty)
+            Button("流转歌单…") {
+                transferRequest = PlaylistTransferRequest(
+                    sourceName: playlist.name, tracks: playlist.tracks,
+                    excludedCodaID: playlist.id)
+            }
+            .disabled(playlist.tracks.isEmpty)
+            Button("隐藏歌单") { setHidden(id: "coda:\(playlist.id.uuidString)") }
+            Divider()
+            Button("删除歌单", role: .destructive) {
+                coda.delete(playlist.id)
+                if selection == .codaPlaylist(playlist.id) { selection = .home }
+                ToastCenter.shared.show(String(localized: "歌单已删除"))
+            }
+        }
+    }
+
     private func playlistRow(_ entry: PlaylistEntry) -> some View {
         let playlist = entry.playlist
         let provider = entry.provider
@@ -325,6 +404,22 @@ struct SidebarView: View {
                     }
                 }
             }
+            Button("流转歌单…") {
+                Task {
+                    let content = PlaylistContent(playlistID: playlist.id)
+                    await content.load(summary: playlist)
+                    guard content.errorMessage == nil, !content.tracks.isEmpty,
+                          content.tracks.count >= playlist.trackCount else {
+                        ToastCenter.shared.show(content.errorMessage
+                            ?? String(localized: "歌单尚未完整载入，请打开歌单后再流转"))
+                        return
+                    }
+                    transferRequest = PlaylistTransferRequest(
+                        sourceName: playlist.name, tracks: content.tracks,
+                        excludedPlaylistID: playlist.id)
+                }
+            }
+            Button("隐藏歌单") { setHidden(id: entry.id) }
             Divider()
             if aggregateMode.isCreated(playlist, on: provider), provider.supports(.playlistDeletion), !playlist.isLikedSongsList {
                 Button("删除歌单", role: .destructive) {

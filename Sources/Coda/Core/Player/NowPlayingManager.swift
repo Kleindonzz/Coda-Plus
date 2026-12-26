@@ -10,6 +10,7 @@ final class NowPlayingManager {
     private weak var player: PlayerService?
     private var artworkTask: Task<Void, Never>?
     private var playbackStateCancellables: Set<AnyCancellable> = []
+    private var commandsRegistered = false
     private var info: [String: Any] = [:]
 
     private init() {}
@@ -18,6 +19,14 @@ final class NowPlayingManager {
         self.player = player
         playbackStateCancellables.removeAll()
         let center = MPRemoteCommandCenter.shared()
+        // Remote-command targets accumulate: registering twice would toggle
+        // like/shuffle twice per press and look like nothing happened.
+        guard !commandsRegistered else {
+            bindPlaybackState(to: player, center: center)
+            refreshLikeState()
+            return
+        }
+        commandsRegistered = true
 
         center.playCommand.addTarget { [weak player] _ in
             PlaybackDiagnostics.note("remote play playing=\(player?.isPlaying == true)")
@@ -53,7 +62,7 @@ final class NowPlayingManager {
 
         // Like feedback (Control Center long-press / CarPlay; isActive = hearted)
         center.likeCommand.isEnabled = true
-        center.likeCommand.localizedTitle = String(localized: "喜欢")
+        center.likeCommand.localizedTitle = String(localized: "收藏到我喜欢")
         center.likeCommand.localizedShortTitle = String(localized: "喜欢")
         center.likeCommand.addTarget { [weak player] _ in
             guard let track = player?.currentTrack else { return .noActionableNowPlayingItem }
@@ -72,6 +81,7 @@ final class NowPlayingManager {
         // media buttons everywhere, including CarPlay.
 
         // Shuffle / Repeat — backs the shuffle and repeat buttons on the CarPlay Now Playing screen.
+        center.changeShuffleModeCommand.isEnabled = true
         center.changeShuffleModeCommand.addTarget { [weak player] event in
             guard let player,
                   let event = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
@@ -79,6 +89,7 @@ final class NowPlayingManager {
             if player.shuffleEnabled != wantOn { player.toggleShuffle() }
             return .success
         }
+        center.changeRepeatModeCommand.isEnabled = true
         center.changeRepeatModeCommand.addTarget { [weak player] event in
             guard let player,
                   let event = event as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
@@ -93,6 +104,10 @@ final class NowPlayingManager {
             return .success
         }
 
+        bindPlaybackState(to: player, center: center)
+    }
+
+    private func bindPlaybackState(to player: PlayerService, center: MPRemoteCommandCenter) {
         #if os(macOS)
         // Shuffle is one of the queue orders on macOS (`shuffleEnabled` is
         // derived), so observe the order and map it back to on/off.

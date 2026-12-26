@@ -108,6 +108,12 @@ struct AppleMusicLyricsColumn: View {
         }
     }
 
+    /// Duet sides, only when the lyrics annotate the singers: the first
+    /// singer and the chorus on the left, the other singer on the right.
+    private func side(of line: LyricLine, duet: Bool) -> NSTextAlignment {
+        duet && line.agent?.alignment == .flipped ? .right : .left
+    }
+
     private func primaryFontSize(width: CGFloat) -> CGFloat {
         // Whole points: a live resize must not retypeset every row each frame.
         min(48, max(36, 36 + (width - 600) * 0.035)).rounded()
@@ -120,7 +126,18 @@ struct AppleMusicLyricsColumn: View {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 25 * fontSize / 36) {
                         Color.clear.frame(height: viewport.size.height * anchor.y + overscan)
+                        let interludes = LyricInterludes.gaps(lines: lyrics.lines, timeline: lyrics.timeline)
+                        let duet = lyrics.hasDuetAgents
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
+                            if let interlude = interludes[index] {
+                                LyricInterludeDots(
+                                    interlude: interlude,
+                                    fontSize: fontSize,
+                                    isCurrent: cursor.activeIndex == index - 1
+                                        || (index == 0 && cursor.activeIndex == nil),
+                                    alignment: side(of: line, duet: duet)
+                                )
+                            }
                             AppleMusicLyricRow(
                                 line: line,
                                 isActive: cursor.activeIndices.contains(index),
@@ -128,7 +145,9 @@ struct AppleMusicLyricsColumn: View {
                                 isBrowsing: isUserScrolling,
                                 isSeekTarget: seekFeedback?.index == index,
                                 fontSize: fontSize,
-                                viewportHeight: viewport.size.height
+                                viewportHeight: viewport.size.height,
+                                alignment: side(of: line, duet: duet),
+                                showsSinger: duet
                             ) {
                                 seekFeedback = LyricSeekFeedback(
                                     index: index, revision: cursor.seekRevision &+ 1
@@ -810,6 +829,11 @@ private struct AppleMusicLyricRow: View, Equatable {
     let isSeekTarget: Bool
     let fontSize: CGFloat
     let viewportHeight: CGFloat
+    /// The duet side this line takes; `.left` unless the lyrics annotate
+    /// two singers and this is the other one.
+    let alignment: NSTextAlignment
+    /// Whether the singer is named for VoiceOver (annotated duets only).
+    let showsSinger: Bool
     let seek: () -> Void
 
     @EnvironmentObject private var settings: SettingsManager
@@ -821,7 +845,8 @@ private struct AppleMusicLyricRow: View, Equatable {
         lhs.line == rhs.line && lhs.isActive == rhs.isActive
             && lhs.visualDistance == rhs.visualDistance && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget && lhs.fontSize == rhs.fontSize
-            && lhs.viewportHeight == rhs.viewportHeight
+            && lhs.viewportHeight == rhs.viewportHeight && lhs.alignment == rhs.alignment
+            && lhs.showsSinger == rhs.showsSinger
     }
 
     // Both blur and opacity have reached their limits by six rows away.
@@ -854,6 +879,9 @@ private struct AppleMusicLyricRow: View, Equatable {
         return .system(size: size, weight: .bold)
     }
 
+    private var isRight: Bool { alignment == .right }
+    private var stackAlignment: HorizontalAlignment { isRight ? .trailing : .leading }
+
     private var annotationColor: Color {
         .white.opacity(isActive ? 0.76 : 0.25)
     }
@@ -873,11 +901,12 @@ private struct AppleMusicLyricRow: View, Equatable {
     @ViewBuilder
     private var backgroundVocal: some View {
         if let background = line.background {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: stackAlignment, spacing: 0) {
                 LyricMainText(
                     line: background.line(id: line.id, time: line.time), isActive: isActive,
                     size: fontSize * 0.62, weight: .semibold,
-                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1
+                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1,
+                    alignment: alignment
                 )
                 .opacity(0.78)
                 if settings.showLyricsTranslation, let translation = background.translation {
@@ -893,13 +922,14 @@ private struct AppleMusicLyricRow: View, Equatable {
 
     var body: some View {
         Button(action: seek) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: stackAlignment, spacing: 0) {
                 romanization
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
                 LyricMainText(
                     line: line, isActive: isActive, size: fontSize, weight: .bold,
-                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1
+                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1,
+                    alignment: alignment
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
@@ -911,15 +941,17 @@ private struct AppleMusicLyricRow: View, Equatable {
                 backgroundVocal
             }
             .foregroundStyle(.white)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(isRight ? .trailing : .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: isRight ? .trailing : .leading)
             .opacity(opacity)
-            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: .leading)
+            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98,
+                         anchor: isRight ? .trailing : .leading)
             // A transparent shadow still costs an offscreen pass per visible row.
             // Karaoke glyphs carry their own glow; blurring the whole row again
             // on every wipe frame drops frames.
-            .shadow(color: .white.opacity(glows ? 0.14 : 0), radius: glows ? 12 : 0)
+            .shadow(color: .white.opacity(glows ? 0.20 : 0),
+                    radius: glows ? fontSize / 3 : 0)
             .animation(reduceMotion ? nil : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),
                        value: opacity)
             .blur(radius: blur)
@@ -928,9 +960,54 @@ private struct AppleMusicLyricRow: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(LyricPressButtonStyle(isSeekTarget: isSeekTarget))
+        .accessibilityLabel(showsSinger && line.agent != nil
+            ? "\(line.agent!.displayName)：\(line.text)" : line.text)
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
         .accessibilityHint("跳转到这句歌词")
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: isBrowsing)
+    }
+}
+
+/// The three guide dots of an intro or interlude, lighting one after
+/// another as the next line approaches, on the side that line will take.
+/// Only the gap being sung through ticks; the rest rest dim or lit.
+private struct LyricInterludeDots: View {
+    let interlude: LyricInterlude
+    let fontSize: CGFloat
+    let isCurrent: Bool
+    let alignment: NSTextAlignment
+
+    @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
+    @ObservedObject private var player = PlayerService.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if isCurrent && player.isPlaying {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                    dots(at: cursor.playbackTime)
+                }
+            } else {
+                dots(at: cursor.playbackTime)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: alignment == .right ? .trailing : .leading)
+        .accessibilityHidden(true)
+    }
+
+    private func dots(at time: TimeInterval) -> some View {
+        let diameter = fontSize * 0.30
+        return HStack(spacing: diameter * 0.85) {
+            ForEach(0..<3, id: \.self) { dot in
+                let fill = interlude.dotFill(dot, at: time)
+                Circle()
+                    .fill(.white.opacity(0.16 + 0.84 * fill))
+                    .frame(width: diameter, height: diameter)
+                    .scaleEffect(reduceMotion ? 1 : 0.82 + 0.30 * fill)
+                    .shadow(color: .white.opacity(0.45 * fill), radius: diameter * 0.55 * fill)
+            }
+        }
+        .padding(.vertical, fontSize * 0.12)
     }
 }
 

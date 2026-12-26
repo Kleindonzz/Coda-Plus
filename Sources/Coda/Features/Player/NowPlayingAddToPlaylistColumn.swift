@@ -33,6 +33,8 @@ struct AddToPlaylistContent: View {
     /// Platforms whose search found no acceptable match.
     @State private var unmatched: Set<MusicProvider> = []
     @ObservedObject private var mode = AggregateMode.shared
+    @ObservedObject private var coda = CodaPlaylistStore.shared
+    @State private var creatingCoda = false
 
     private var foreground: Color { isPlayerPanel ? .white : .primary }
     private var secondaryForeground: Color { isPlayerPanel ? .white.opacity(0.6) : .secondary }
@@ -132,10 +134,15 @@ struct AddToPlaylistContent: View {
                         creationEditor(on: createPlatform)
                         Divider().overlay(separator)
                     }
+                    if creatingCoda {
+                        codaCreationEditor
+                        Divider().overlay(separator)
+                    }
+                    codaSection
                     if platforms.isEmpty {
-                        Text("登录音乐平台后即可收藏歌曲")
+                        Text("登录音乐平台后，还可以收藏到各平台的歌单")
                             .foregroundStyle(secondaryForeground)
-                            .frame(maxWidth: .infinity, minHeight: 100)
+                            .frame(maxWidth: .infinity, minHeight: 60)
                     }
                     ForEach(platforms, id: \.self) { platform in
                         platformSection(platform)
@@ -158,6 +165,101 @@ struct AddToPlaylistContent: View {
         .overlay { if isSaving { ProgressView().tint(foreground) } }
         .task(id: membershipKey) { await loadMembership() }
         .onDisappear { isNameFocused = false }
+    }
+
+    /// Coda's own playlists first: they need no login and mix platforms.
+    @ViewBuilder
+    private var codaSection: some View {
+        let lists = coda.playlists.filter {
+            query.isEmpty || $0.name.localizedStandardContains(query)
+        }
+        if query.isEmpty || !lists.isEmpty {
+            HStack(spacing: Theme.Spacing.tight) {
+                Text("Coda 歌单")
+                    .font(Theme.Typography.secondary.weight(.semibold))
+                    .foregroundStyle(foreground)
+                Text("保存在本机")
+                    .font(Theme.Typography.secondary)
+                    .foregroundStyle(secondaryForeground)
+            }
+            .padding(.top, Theme.Spacing.component)
+            .padding(.bottom, Theme.Spacing.tight)
+            .accessibilityAddTraits(.isHeader)
+        }
+        ForEach(lists) { playlist in
+            let contains = playlist.contains(track.id)
+            Button {
+                if contains {
+                    coda.remove(trackIDs: [track.id], from: playlist.id)
+                    ToastCenter.shared.show(String(localized: "已从「\(playlist.name)」中移除"))
+                } else {
+                    coda.add([track], to: playlist.id)
+                    ToastCenter.shared.show(String(localized: "已收藏到「\(playlist.name)」"))
+                }
+                onClose()
+            } label: {
+                row(name: playlist.name, detail: "\(playlist.tracks.count) 首", contains: contains) {
+                    PlaylistArtwork(coverURL: playlist.coverURL?.resizedImageURL(120),
+                                    playlistID: nil, pixelSize: 120, animated: false)
+                }
+            }
+            .accessibilityIdentifier("collectCodaPlaylist-\(playlist.id.uuidString)")
+            .accessibilityValue(contains ? "已包含这首歌" : "未收藏")
+            Divider().overlay(separator)
+        }
+    }
+
+    private var codaCreationEditor: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+            Text("新建 Coda 歌单")
+                .font(Theme.Typography.secondary.weight(.semibold))
+                .foregroundStyle(secondaryForeground)
+            HStack(spacing: Theme.Spacing.component) {
+                TextField("歌单名称", text: $newName)
+                    .foregroundStyle(foreground)
+                    .tint(foreground)
+                    .font(Theme.Typography.body.weight(.semibold))
+                    .textFieldStyle(.plain)
+                    .focused($isNameFocused)
+                    #if os(iOS)
+                    .submitLabel(.done)
+                    #endif
+                    .onSubmit { saveToNewCodaPlaylist() }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityIdentifier("newCodaPlaylistName")
+                    .onAppear { isNameFocused = true }
+                Button {
+                    isNameFocused = false
+                    creatingCoda = false
+                    newName = ""
+                } label: {
+                    actionIcon("PlaylistClose", size: 24)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("取消新建歌单")
+                Button { saveToNewCodaPlaylist() } label: {
+                    actionIcon("PlaylistConfirm", size: 24)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("创建并收藏")
+                .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .buttonStyle(PlaylistCreationButtonStyle())
+        }
+        .padding(.vertical, Theme.Spacing.control)
+    }
+
+    private func saveToNewCodaPlaylist() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        isNameFocused = false
+        creatingCoda = false
+        newName = ""
+        coda.create(name: name, tracks: [track])
+        ToastCenter.shared.show(String(localized: "已收藏到「\(name)」"))
+        onClose()
     }
 
     @ViewBuilder
@@ -210,6 +312,10 @@ struct AddToPlaylistContent: View {
             .buttonStyle(PlaylistCreationButtonStyle())
             .popover(isPresented: $showsCreateMenu, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 2) {
+                    Button("Coda 歌单（本机）") {
+                        showsCreateMenu = false
+                        beginCreatingCoda()
+                    }
                     ForEach(creationPlatforms, id: \.self) { platform in
                         Button(platform.name) {
                             showsCreateMenu = false
@@ -221,16 +327,17 @@ struct AddToPlaylistContent: View {
                 .frame(minWidth: 160)
                 .buttonStyle(LyricsMoreMenuRowStyle())
             }
-            .disabled(isSaving || creationPlatforms.isEmpty)
+            .disabled(isSaving)
             .accessibilityLabel("新建歌单并收藏")
             .accessibilityIdentifier("createPlaylistMenu")
         #else
         Menu {
+            Button("Coda 歌单（本机）") { beginCreatingCoda() }
             ForEach(creationPlatforms, id: \.self) { platform in
                 Button(platform.name) { beginCreating(on: platform) }
             }
         } label: { createMenuLabel }
-            .disabled(isSaving || creationPlatforms.isEmpty)
+            .disabled(isSaving)
             .accessibilityLabel("新建歌单并收藏")
             .accessibilityIdentifier("createPlaylistMenu")
         #endif
@@ -250,7 +357,15 @@ struct AddToPlaylistContent: View {
 
     private func beginCreating(on platform: MusicProvider) {
         newName = ""
+        creatingCoda = false
         createPlatform = platform
+        isNameFocused = true
+    }
+
+    private func beginCreatingCoda() {
+        newName = ""
+        createPlatform = nil
+        creatingCoda = true
         isNameFocused = true
     }
 

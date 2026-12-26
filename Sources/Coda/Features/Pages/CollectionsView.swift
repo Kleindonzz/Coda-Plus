@@ -35,7 +35,8 @@ final class CollectionsPage: ObservableObject {
             return CoverFlowItem(id: album.id, cover: cover, title: item.name,
                                  subtitle: [item.artistName, count].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
                                  providers: album.providers,
-                                 target: .album([item.id] + album.hits.map(\.item.id).filter { $0 != item.id }, name: item.name))
+                                 target: .album([item.id] + album.hits.map(\.item.id).filter { $0 != item.id }, name: item.name),
+                                 motionCover: MotionCoverLookup(album: item.name, artist: item.artistName))
         }
     }
 }

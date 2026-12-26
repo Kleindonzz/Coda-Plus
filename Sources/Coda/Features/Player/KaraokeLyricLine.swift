@@ -176,6 +176,8 @@ final class KaraokeLineView: NSView {
         }
     }
     private var revision: UInt = 0
+    /// Glow room around the typeset line, scaled with the font size.
+    private var glowInset: CGFloat = 8
     private let linkTarget = MacKaraokeLineLinkTarget()
 
     override init(frame frameRect: NSRect) {
@@ -240,6 +242,7 @@ final class KaraokeLineView: NSView {
         let playingChanged = playing != self.playing
         let revisionChanged = revision != self.revision
         self.revision = revision
+        glowInset = KaraokeGlyphRenderer.glowInset(for: size)
         if playingChanged {
             self.playing = playing
             if playing {
@@ -255,10 +258,11 @@ final class KaraokeLineView: NSView {
     static func fittedSize(line: LyricLine, size: CGFloat, weight: Font.Weight,
                            alignment: NSTextAlignment, rounded: Bool,
                            width: CGFloat?) -> CGSize? {
+        let inset = KaraokeGlyphRenderer.glowInset(for: size)
         let fitted = KaraokeLineContent.fittedSize(line: line, size: size, weight: weight,
                                                    alignment: alignment, rounded: rounded,
-                                                   width: width.map { max(1, $0 - 16) })
-        return CGSize(width: fitted.width + 16, height: fitted.height + 16)
+                                                   width: width.map { max(1, $0 - inset * 2) })
+        return CGSize(width: fitted.width + inset * 2, height: fitted.height + inset * 2)
     }
 
     override func viewDidMoveToWindow() {
@@ -273,7 +277,7 @@ final class KaraokeLineView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        content.draw(in: bounds.insetBy(dx: 8, dy: 8), context: context, at: PlayerService.shared.lyricsCursor.playbackTime,
+        content.draw(in: bounds.insetBy(dx: glowInset, dy: glowInset), context: context, at: PlayerService.shared.lyricsCursor.playbackTime,
                      scale: window?.backingScaleFactor ?? 2)
     }
 
@@ -331,6 +335,8 @@ final class KaraokeLineView: UIView {
         }
     }
     private var revision: UInt = 0
+    /// Glow room around the typeset line, scaled with the font size.
+    private var glowInset: CGFloat = 8
     private var drawnSize = CGSize.zero
     private let linkTarget = KaraokeLineLinkTarget()
 
@@ -375,6 +381,7 @@ final class KaraokeLineView: UIView {
         let playingChanged = playing != self.playing
         let revisionChanged = revision != self.revision
         self.revision = revision
+        glowInset = KaraokeGlyphRenderer.glowInset(for: size)
         if playingChanged {
             self.playing = playing
             if playing {
@@ -390,10 +397,11 @@ final class KaraokeLineView: UIView {
     static func fittedSize(line: LyricLine, size: CGFloat, weight: Font.Weight,
                            alignment: NSTextAlignment, rounded: Bool,
                            width: CGFloat?) -> CGSize? {
+        let inset = KaraokeGlyphRenderer.glowInset(for: size)
         let fitted = KaraokeLineContent.fittedSize(line: line, size: size, weight: weight,
                                                    alignment: alignment, rounded: rounded,
-                                                   width: width.map { max(1, $0 - 16) })
-        return CGSize(width: fitted.width + 16, height: fitted.height + 16)
+                                                   width: width.map { max(1, $0 - inset * 2) })
+        return CGSize(width: fitted.width + inset * 2, height: fitted.height + inset * 2)
     }
 
     override func didMoveToWindow() {
@@ -412,7 +420,7 @@ final class KaraokeLineView: UIView {
         // Core Text draws bottom-up; UIKit hands over a top-down context.
         context.translateBy(x: 0, y: bounds.height)
         context.scaleBy(x: 1, y: -1)
-        content.draw(in: bounds.insetBy(dx: 8, dy: 8), context: context, at: PlayerService.shared.lyricsCursor.playbackTime,
+        content.draw(in: bounds.insetBy(dx: glowInset, dy: glowInset), context: context, at: PlayerService.shared.lyricsCursor.playbackTime,
                      scale: max(2, traitCollection.displayScale))
         context.restoreGState()
     }

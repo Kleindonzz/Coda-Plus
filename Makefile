@@ -9,7 +9,7 @@
 # XcodeGen; it is only needed after editing project.yml, never for CarPlay.
 
 .DEFAULT_GOAL := help
-.PHONY: help configure configure-carplay project build test check-platform app ios-test ios-uitest clean
+.PHONY: help configure configure-carplay configure-trollstore-icloud project build test check-platform app ios-test ios-uitest clean
 
 help: ## Show this help
 	@echo "Coda make targets:"
@@ -21,6 +21,9 @@ configure: ## Configure the iOS build (default: CarPlay disabled)
 
 configure-carplay: ## Configure the iOS build with the CarPlay capability enabled
 	@Scripts/configure-ios.sh --carplay
+
+configure-trollstore-icloud: ## Configure the iOS build with the iCloud container entitlement (TrollStore installs only)
+	@Scripts/configure-ios.sh --trollstore-icloud
 
 project: ## Regenerate ios/CodaIOS.xcodeproj from ios/project.yml (needs xcodegen)
 	@cd ios && xcodegen generate

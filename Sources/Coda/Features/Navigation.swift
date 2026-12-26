@@ -143,6 +143,7 @@ enum SidebarItem: Hashable {
     case collections
     case cloud
     case playlist(Int)
+    case codaPlaylist(UUID)
 }
 
 enum Destination: Hashable {
@@ -171,6 +172,7 @@ enum Destination: Hashable {
     case exploreCategory(String)
     case aggregate(AggregatePage)
     case platformPlaylists(MusicProvider)
+    case codaPlaylist(UUID)
 }
 
 extension Destination {
@@ -302,6 +304,8 @@ struct DestinationsModifier: ViewModifier {
             AggregatePageView(page: page)
         case .platformPlaylists(let provider):
             PlatformPlaylistsView(provider: provider)
+        case .codaPlaylist(let id):
+            CodaPlaylistView(playlistID: id)
         }
     }
 }

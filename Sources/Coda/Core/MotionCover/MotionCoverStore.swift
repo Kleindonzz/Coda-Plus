@@ -41,38 +41,47 @@ final class MotionCoverStore {
     private static func index(in directory: URL) -> URL { directory.appendingPathComponent("index.json") }
 
     /// One key for every song of an album; nil when the album is unknown.
-    static func albumKey(_ track: Track) -> String? {
-        let album = RecordingMatcher.normalized(track.album.name)
-        guard !album.isEmpty, let artist = track.artists.first.map({ RecordingArtistName.key($0.name) }), !artist.isEmpty else { return nil }
+    static func albumKey(_ lookup: MotionCoverLookup) -> String? {
+        let album = RecordingMatcher.normalized(lookup.album)
+        let artist = RecordingArtistName.key(lookup.artist)
+        guard !album.isEmpty, !artist.isEmpty else { return nil }
         return "\(artist)|\(album)"
     }
 
     /// A song that was not found says nothing about the rest of its album.
-    private static func songKey(_ track: Track, album: String) -> String {
-        "\(album)|\(RecordingMatcher.normalized(track.name))"
+    private static func songKey(_ lookup: MotionCoverLookup, album: String) -> String {
+        "\(album)|\(RecordingMatcher.normalized(lookup.title ?? lookup.album))"
     }
 
     /// The saved video, without waiting.
-    func cached(for track: Track) -> URL? {
-        guard let key = Self.albumKey(track), let file = entries[key]?.file else { return nil }
+    func cached(for track: Track) -> URL? { cached(for: MotionCoverLookup(track: track)) }
+
+    func cached(for lookup: MotionCoverLookup) -> URL? {
+        guard let key = Self.albumKey(lookup), let file = entries[key]?.file else { return nil }
         let url = directory.appendingPathComponent(file)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     /// The video for the song's album, matched and downloaded when needed.
-    func video(for track: Track) async -> URL? {
-        guard let album = Self.albumKey(track) else { return nil }
-        if let url = cached(for: track) {
+    func video(for track: Track) async -> URL? { await video(for: MotionCoverLookup(track: track)) }
+
+    func video(for lookup: MotionCoverLookup) async -> URL? {
+        guard let album = Self.albumKey(lookup) else { return nil }
+        if let url = cached(for: lookup) {
             try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
             return url
         }
-        let song = Self.songKey(track, album: album)
+        // The listener's network choice: on a metered path a Wi-Fi-only
+        // cover simply waits, without recording a failure or a miss.
+        let network = SettingsManager.shared.motionCoverNetwork
+        if !network.allowsMetered, SettingsManager.shared.usesCellularQuality { return nil }
+        let song = Self.songKey(lookup, album: album)
         if isCurrent(entries[album]) || isCurrent(entries[song]) { return nil }
         if let failed = failures[song], now().timeIntervalSince(failed) < Self.failureLifetime { return nil }
 
         // Not tied to the caller: skipping on quickly must not throw away a
         // lookup that the next song of the album would start again.
-        let task = inflight[song] ?? Task { try await self.load(track, album: album, song: song) }
+        let task = inflight[song] ?? Task { try await self.load(lookup, album: album, song: song, network: network) }
         inflight[song] = task
         defer { if inflight[song] == task { inflight[song] = nil } }
         do {
@@ -84,14 +93,15 @@ final class MotionCoverStore {
         }
     }
 
-    private func load(_ track: Track, album: String, song: String) async throws -> URL? {
+    private func load(_ lookup: MotionCoverLookup, album: String, song: String,
+                      network: MotionCoverNetwork) async throws -> URL? {
         let started = generation
-        switch try await fetcher.find(track) {
+        switch try await fetcher.find(lookup, network: network) {
         case .video(let albumID, let playlist):
             let name = "\(albumID).mp4"
             let url = directory.appendingPathComponent(name)
             if !FileManager.default.fileExists(atPath: url.path) {
-                try await fetcher.download(playlist, to: url)
+                try await fetcher.download(playlist, to: url, network: network)
             }
             // Cleared meanwhile: leave nothing behind.
             guard generation == started else {
@@ -177,21 +187,31 @@ struct MotionCoverFetcher: Sendable {
         return URLSession(configuration: configuration)
     }()
 
-    func find(_ track: Track) async throws -> MotionCoverMatcher.Outcome {
+    func find(_ lookup: MotionCoverLookup, network: MotionCoverNetwork) async throws -> MotionCoverMatcher.Outcome {
         try await MotionCoverMatcher(
             searchPage: { term in
-                try await page("search", query: [URLQueryItem(name: "term", value: term)])
+                try await page("search", query: [URLQueryItem(name: "term", value: term)], network: network)
             },
-            albumPage: { id in try await page("album/\(id)") }
-        ).find(track)
+            albumPage: { id in try await page("album/\(id)", network: network) }
+        ).find(lookup)
     }
 
-    private func page(_ path: String, query: [URLQueryItem] = []) async throws -> String {
+    /// A request under the listener's network choice: expensive paths only
+    /// when allowed, low data mode never.
+    private func request(_ url: URL, network: MotionCoverNetwork) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.allowsExpensiveNetworkAccess = network.allowsMetered
+        request.allowsConstrainedNetworkAccess = false
+        return request
+    }
+
+    private func page(_ path: String, query: [URLQueryItem] = [],
+                      network: MotionCoverNetwork) async throws -> String {
         for _ in 0..<2 {
             let code = await Self.storefront.code
             var address = URLComponents(string: "https://music.apple.com/\(code)/\(path)")!
             if !query.isEmpty { address.queryItems = query }
-            let (data, response) = try await session.data(from: address.url!)
+            let (data, response) = try await session.data(for: request(address.url!, network: network))
             guard let http = response as? HTTPURLResponse else { throw MotionCoverStore.Failure.badResponse }
             if http.statusCode == 404 { return "" }
             guard (200..<300).contains(http.statusCode) else { throw MotionCoverStore.Failure.badResponse }
@@ -210,13 +230,13 @@ struct MotionCoverFetcher: Sendable {
         return code
     }
 
-    func download(_ master: URL, to destination: URL) async throws {
-        guard let variant = MotionCoverPlaylist.variant(in: try await text(master), at: master),
-              let media = MotionCoverPlaylist.mediaFile(in: try await text(variant), at: variant) else {
+    func download(_ master: URL, to destination: URL, network: MotionCoverNetwork) async throws {
+        guard let variant = MotionCoverPlaylist.variant(in: try await text(master, network: network), at: master),
+              let media = MotionCoverPlaylist.mediaFile(in: try await text(variant, network: network), at: variant) else {
             throw MotionCoverStore.Failure.unusablePlaylist
         }
         guard media.length <= MotionCoverStore.maximumFileBytes else { throw MotionCoverStore.Failure.tooLarge }
-        let (file, response) = try await session.download(from: media.url)
+        let (file, response) = try await session.download(for: request(media.url, network: network))
         defer { try? FileManager.default.removeItem(at: file) }
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
         guard (response as? HTTPURLResponse)?.statusCode == 200, size == media.length else { throw MotionCoverStore.Failure.badResponse }
@@ -225,8 +245,8 @@ struct MotionCoverFetcher: Sendable {
         try FileManager.default.moveItem(at: file, to: destination)
     }
 
-    private func text(_ url: URL) async throws -> String {
-        let (data, response) = try await session.data(from: url)
+    private func text(_ url: URL, network: MotionCoverNetwork) async throws -> String {
+        let (data, response) = try await session.data(for: request(url, network: network))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw MotionCoverStore.Failure.badResponse }
         return String(decoding: data, as: UTF8.self)
     }

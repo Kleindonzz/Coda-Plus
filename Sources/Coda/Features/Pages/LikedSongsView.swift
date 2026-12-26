@@ -34,6 +34,11 @@ struct LikedSongsView: View {
     @State private var selection: MusicProvider?
     @State private var filter = ""
     @State private var sort: MusicLibrarySort = .original
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<Int> = []
+    @State private var transferRequest: PlaylistTransferRequest?
+    @State private var confirmUnlike = false
+    @State private var isUnliking = false
     private var trackLayout = MusicLibraryTrackLayout()
     private let player = PlayerService.shared
 
@@ -53,7 +58,10 @@ struct LikedSongsView: View {
         let provider = selection.flatMap { selected in lists.contains { $0.provider == selected } ? selected : nil }
         let shown = lists.filter { provider == nil || $0.provider == provider }
             .map { Source(provider: $0.provider, summary: $0.summary, content: sources.content(for: $0.summary.id)) }
-        let tracks = Self.merge(shown.map(\.content.orderedTracks))
+        // The same recording liked on several platforms shows once, marked
+        // with every platform that has it.
+        let merged = MergedLikedSongs.merge(shown.map(\.content.orderedTracks))
+        let tracks = merged.tracks
         // Search narrows the rows; playback still queues the whole sorted list.
         let queue = sort.tracks(tracks, matching: "")
         let displayed = sort.tracks(tracks, matching: filter)
@@ -70,6 +78,10 @@ struct LikedSongsView: View {
                 MusicLibraryHeader(title: String(localized: "我喜欢的音乐"), icon: "heart.fill",
                                    tracks: tracks, subtitle: provider?.name ?? String(localized: "全部平台"),
                                    filter: $filter, sort: $sort,
+                                   selectDownloads: {
+                                       selectedIDs = []
+                                       isSelecting = true
+                                   },
                                    historySource: $selection, historyProviders: lists.map(\.provider),
                                    historyAll: (String(localized: "全部平台"), "heart.fill",
                                                 String(localized: "红心来源"), "likedSourceMenu")) {
@@ -82,6 +94,26 @@ struct LikedSongsView: View {
                 }
             }
         } content: {
+            if isSelecting {
+                TrackSelectionBar(
+                    selectedCount: selectedIDs.count, totalCount: displayed.count,
+                    isBusy: isUnliking,
+                    removeTitle: String(localized: "取消喜欢"),
+                    onSelectAll: {
+                        selectedIDs = selectedIDs.count == displayed.count
+                            ? [] : Set(displayed.map(\.id))
+                    },
+                    onTransfer: {
+                        transferRequest = PlaylistTransferRequest(
+                            sourceName: String(localized: "我喜欢的音乐"),
+                            tracks: displayed.filter { selectedIDs.contains($0.id) })
+                    },
+                    onRemove: { confirmUnlike = true },
+                    onDone: {
+                        selectedIDs = []
+                        isSelecting = false
+                    })
+            }
             if lists.isEmpty {
                 EmptyStateView(icon: "heart", title: "暂无喜欢的音乐", subtitle: "登录音乐平台后，可在这里查看各平台的红心歌曲")
                     .frame(minHeight: 300)
@@ -102,11 +134,29 @@ struct LikedSongsView: View {
                     source: single.map { .playlist($0.summary.id) } ?? .none,
                     context: single.map { .playlist(id: $0.summary.id, name: $0.summary.name) },
                     playbackQueue: queue,
-                    showsLikeButton: false
+                    showsLikeButton: false,
+                    selection: isSelecting ? $selectedIDs : nil
                 )
             }
         }
-        .environment(\.trackVersions, provider == nil && shown.count > 1 ? Self.platforms(tracks) : [:])
+        .environment(\.trackVersions, provider == nil && shown.count > 1
+                     ? merged.versions.mapValues { $0.map { AggregateSearch.Hit(provider: $0.provider, item: $0) } }
+                     : [:])
+        .sheet(item: $transferRequest) { request in
+            PlaylistTransferSheet(request: request) { _ in
+                selectedIDs = []
+                isSelecting = false
+            }
+        }
+        .confirmationDialog("取消喜欢所选的 \(selectedIDs.count) 首？",
+                            isPresented: $confirmUnlike, titleVisibility: .visible) {
+            Button("取消喜欢", role: .destructive) {
+                Task { await unlikeSelection(merged: merged, shown: shown) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(provider == nil ? "同一首歌在多个平台的红心都会取消。" : "歌曲将从该平台的「我喜欢」中移除。")
+        }
         .loadingCrossfade(isLoading)
         .phoneCoverFlow(title: String(localized: "我喜欢的音乐"), tracks: queue, isLoading: isLoading, cover: nil,
                         source: single.map { .playlist($0.summary.id) } ?? .none,
@@ -132,20 +182,32 @@ struct LikedSongsView: View {
         }
     }
 
-    /// Each platform lists its latest likes first, so the lists are taken side by side.
-    private static func merge(_ lists: [[Track]]) -> [Track] {
-        var seen = Set<Int>()
-        var merged: [Track] = []
-        for rank in 0..<(lists.map(\.count).max() ?? 0) {
-            for list in lists where rank < list.count {
-                if seen.insert(list[rank].id).inserted { merged.append(list[rank]) }
+    /// Unlikes every selected song on each platform that has it liked, so a
+    /// merged row does not come back from another platform's copy.
+    private func unlikeSelection(merged: MergedLikedSongs.Merged, shown: [Source]) async {
+        guard !selectedIDs.isEmpty, !isUnliking else { return }
+        isUnliking = true
+        defer { isUnliking = false }
+        var removed = 0
+        var failed = 0
+        for id in selectedIDs {
+            for version in merged.versions[id] ?? [] {
+                do {
+                    try await MusicProviderContext.scope(version.provider) {
+                        try await MusicLibrary.likeTrack(id: version.id, like: false)
+                    }
+                    removed += 1
+                } catch {
+                    failed += 1
+                }
             }
         }
-        return merged
-    }
-
-    /// Marks each song with its platform where several are listed together.
-    private static func platforms(_ tracks: [Track]) -> [Int: [AggregateSearch.Hit<Track>]] {
-        Dictionary(tracks.map { ($0.id, [.init(provider: $0.provider, item: $0)]) }, uniquingKeysWith: { first, _ in first })
+        selectedIDs = []
+        isSelecting = false
+        ToastCenter.shared.show(failed == 0
+            ? String(localized: "已取消喜欢 \(removed) 首")
+            : String(localized: "已取消喜欢 \(removed) 首，\(failed) 首失败"))
+        await account.refreshLibrary()
+        await load(shown)
     }
 }

@@ -65,31 +65,44 @@ struct ProfileDetailCoverShelf<Content: View>: View {
             }
         } placeholder: {
             HorizontalCardLoadingColumn(width: artistCards ? (layout.isCompact ? 80 : 100) : Theme.Layout.cardSize,
-                                        cornerRadius: artistCards ? Theme.Radius.artist : Theme.Radius.cover)
+                                        cornerRadius: artistCards ? (layout.isCompact ? 40 : 50) : Theme.Radius.cover)
         }
     }
 }
 
-/// The square artist card used by profile shelves.
+/// The circular-avatar artist card used by profile shelves.
 struct ProfileDetailArtistCardBody: View {
     let artist: ArtistSummary
     private var layout = ProfileDetailLayout()
+    @Environment(\.flexibleCardWidth) private var flexibleCardWidth
 
     init(artist: ArtistSummary) {
         self.artist = artist
     }
 
+    private var size: CGFloat { layout.isCompact ? 80 : 100 }
+
     var body: some View {
         VStack(spacing: Theme.Spacing.small) {
-            CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256), animated: false)
-                .frame(width: layout.isCompact ? 80 : 100, height: layout.isCompact ? 80 : 100)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.artist, style: .continuous))
+            if flexibleCardWidth {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256), animated: false)
+                    }
+                    .clipShape(Circle())
+            } else {
+                CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256), animated: false)
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            }
             Text(artist.name)
                 .font(Theme.Typography.cardTitle)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
         }
-        .frame(width: layout.isCompact ? 80 : 100)
+        .frame(width: flexibleCardWidth ? nil : size)
+        .frame(maxWidth: flexibleCardWidth ? .infinity : nil)
         .contentShape(Rectangle())
     }
 }

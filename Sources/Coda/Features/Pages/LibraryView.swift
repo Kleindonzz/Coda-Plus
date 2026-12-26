@@ -76,7 +76,8 @@ struct LibraryView: View {
                 accountHeader
                     .padding(.horizontal, phoneLayout.contentInset)
                     .padding(.top, Theme.Spacing.component)
-                if !aggregate.providers.isEmpty { AggregateLibrarySections() }
+                // Always: Coda's own playlists live here even with no platform signed in.
+                AggregateLibrarySections()
                 PlayerClearanceSpacer()
             }
             .appTabRootTitleLift()

@@ -65,6 +65,11 @@ struct PlaylistDetailView: View {
     @State private var playlistName = ""
     @Environment(\.dismiss) private var dismiss
     @State private var searchFocused = false
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<Int> = []
+    @State private var transferRequest: PlaylistTransferRequest?
+    @State private var confirmBatchRemoval = false
+    @State private var isBatchRemoving = false
     /// Mirrored from the player so this page need not observe its progress ticks.
     @State private var currentTrack: Track?
     @State private var locatedTrackIndex: Int?
@@ -165,6 +170,49 @@ struct PlaylistDetailView: View {
             TextField("歌单名称", text: $playlistName)
             Button("保存") { renamePlaylist() }
             Button("取消", role: .cancel) {}
+        }
+        .sheet(item: $transferRequest) { request in
+            PlaylistTransferSheet(request: request) { _ in
+                selectedIDs = []
+                isSelecting = false
+            }
+        }
+        .confirmationDialog("从歌单中移除所选的 \(selectedIDs.count) 首？",
+                            isPresented: $confirmBatchRemoval, titleVisibility: .visible) {
+            Button("移除", role: .destructive) { removeSelection() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("歌曲将从「\(displayedDetail?.name ?? "")」中移除。")
+        }
+    }
+
+    /// Batch removal from an own playlist, in chunks like the transfer.
+    private func removeSelection() {
+        guard isOwnPlaylist, !selectedIDs.isEmpty, !isBatchRemoving else { return }
+        let ids = model.filteredTracks.filter { selectedIDs.contains($0.id) }.map(\.id)
+        isBatchRemoving = true
+        Task {
+            defer { isBatchRemoving = false }
+            var removed: Set<Int> = []
+            var failed = 0
+            for chunk in stride(from: 0, to: ids.count, by: 100)
+                .map({ Array(ids.dropFirst($0).prefix(100)) }) {
+                do {
+                    try await MusicLibrary.playlistTracks(op: "del", playlistID: playlistID, trackIDs: chunk)
+                    removed.formUnion(chunk)
+                } catch {
+                    failed += chunk.count
+                }
+            }
+            await model.remove(trackIDs: removed)
+            selectedIDs.subtract(removed)
+            if selectedIDs.isEmpty { isSelecting = false }
+            if failed == 0 {
+                ToastCenter.shared.show(String(localized: "已移除 \(removed.count) 首"))
+            } else {
+                ToastCenter.shared.show(String(localized: "已移除 \(removed.count) 首，\(failed) 首失败"))
+            }
+            await account.refreshLibrary()
         }
     }
 
@@ -329,6 +377,28 @@ struct PlaylistDetailView: View {
                             .frame(minHeight: 180)
                     }
 
+                    if isSelecting {
+                        TrackSelectionBar(
+                            selectedCount: selectedIDs.count, totalCount: filteredTracks.count,
+                            isBusy: isBatchRemoving,
+                            removeTitle: isOwnPlaylist ? String(localized: "移除") : nil,
+                            onSelectAll: {
+                                selectedIDs = selectedIDs.count == filteredTracks.count
+                                    ? [] : Set(filteredTracks.map(\.id))
+                            },
+                            onTransfer: {
+                                transferRequest = PlaylistTransferRequest(
+                                    sourceName: detail.name,
+                                    tracks: filteredTracks.filter { selectedIDs.contains($0.id) },
+                                    excludedPlaylistID: playlistID)
+                            },
+                            onRemove: isOwnPlaylist ? { confirmBatchRemoval = true } : nil,
+                            onDone: {
+                                selectedIDs = []
+                                isSelecting = false
+                            })
+                    }
+
                     if !filteredTracks.isEmpty {
                         MusicTrackPanel(
                             tracks: filteredTracks,
@@ -340,6 +410,7 @@ struct PlaylistDetailView: View {
                             onRemoved: { track in Task { await model.remove(track) } },
                             recommendationContext: recommendationContext,
                             onRecommendationReduced: { model.replaceRecommendation($0, with: $1) },
+                            selection: isSelecting ? $selectedIDs : nil,
                             highlightedIndex: locatedTrackIndex
                         )
                     }
@@ -460,6 +531,18 @@ struct PlaylistDetailView: View {
                 Button("删除歌单", role: .destructive) { confirmDelete = true }
                     .disabled(isDeleting)
             }
+            Button {
+                selectedIDs = []
+                isSelecting = true
+            } label: { Label("选择歌曲…", systemImage: "checkmark.circle") }
+                .disabled(model.tracks.isEmpty)
+            Button {
+                transferRequest = PlaylistTransferRequest(
+                    sourceName: detail.name, tracks: model.tracks,
+                    excludedPlaylistID: playlistID)
+            } label: { Label("流转整个歌单…", systemImage: "arrow.left.arrow.right") }
+                .disabled(model.tracks.isEmpty || model.isLoadingMore
+                          || model.tracks.count < detail.trackCount)
             Menu {
                 Picker("排序方式", selection: $model.sortOrder) {
                     ForEach(PlaylistTrackSort.allCases, id: \.self) { order in

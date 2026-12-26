@@ -18,6 +18,13 @@
 # Usage:
 #   Scripts/configure-ios.sh            # default build, CarPlay off
 #   Scripts/configure-ios.sh --carplay  # CarPlay overlay on
+#   Scripts/configure-ios.sh --trollstore-icloud
+#       # iCloud container entitlement for TrollStore installs, which can
+#       # grant it without a provisioning profile. Never ship this in a
+#       # normally-signed build: the App ID has no iCloud capability, so
+#       # signing would fail. Sync then uses the app's own container
+#       # instead of asking the user to pick an iCloud Drive folder.
+#   Flags combine: --carplay --trollstore-icloud
 #
 # Prefer the Makefile wrappers: `make configure` / `make configure-carplay`.
 
@@ -35,11 +42,14 @@ CARPLAY_ENTITLEMENTS="$GENERATED_DIR/CodaIOS-CarPlay.entitlements"
 
 PLISTBUDDY=/usr/libexec/PlistBuddy
 CARPLAY=0
+TROLLSTORE_ICLOUD=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --carplay) CARPLAY=1 ;;
     --no-carplay) CARPLAY=0 ;;
+    --trollstore-icloud) TROLLSTORE_ICLOUD=1 ;;
+    --no-trollstore-icloud) TROLLSTORE_ICLOUD=0 ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "error: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -49,48 +59,72 @@ done
 # The generated overlay is derived from the checked-in base files on every run, so the
 # two never drift apart: edit Config/Info.plist and the CarPlay copy picks the change up
 # at the next `make configure-carplay`.
-generate_carplay_overlay() {
+generate_overlay() {
   mkdir -p "$GENERATED_DIR"
 
-  # --- Info.plist: base + UISupportsCarPlay + the CarPlay template scene ---
-  cp "$BASE_INFOPLIST" "$CARPLAY_INFOPLIST"
+  if [ "$CARPLAY" -eq 1 ]; then
+    # --- Info.plist: base + UISupportsCarPlay + the CarPlay template scene ---
+    cp "$BASE_INFOPLIST" "$CARPLAY_INFOPLIST"
 
-  # CarPlaySceneDelegate lives in the app target, so the delegate class name must be
-  # module-qualified; $(PRODUCT_MODULE_NAME) is expanded by the Info.plist preprocessor
-  # at build time.
-  "$PLISTBUDDY" \
-    -c "Add :UISupportsCarPlay bool true" \
-    -c "Add :UIApplicationSceneManifest dict" \
-    -c "Add :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes bool true" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations dict" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication array" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0 dict" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneConfigurationName string CarPlay" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneClassName string CPTemplateApplicationScene" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string \$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate" \
-    "$CARPLAY_INFOPLIST" >/dev/null
+    # CarPlaySceneDelegate lives in the app target, so the delegate class name must be
+    # module-qualified; $(PRODUCT_MODULE_NAME) is expanded by the Info.plist preprocessor
+    # at build time.
+    "$PLISTBUDDY" \
+      -c "Add :UISupportsCarPlay bool true" \
+      -c "Add :UIApplicationSceneManifest dict" \
+      -c "Add :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes bool true" \
+      -c "Add :UIApplicationSceneManifest:UISceneConfigurations dict" \
+      -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication array" \
+      -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0 dict" \
+      -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneConfigurationName string CarPlay" \
+      -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneClassName string CPTemplateApplicationScene" \
+      -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string \$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate" \
+      "$CARPLAY_INFOPLIST" >/dev/null
+  fi
 
-  # --- Entitlements: base + the CarPlay audio entitlement ---
+  # --- Entitlements: base + whichever capabilities were requested ---
   cp "$BASE_ENTITLEMENTS" "$CARPLAY_ENTITLEMENTS"
-  "$PLISTBUDDY" \
-    -c "Add :com.apple.developer.carplay-audio bool true" \
-    "$CARPLAY_ENTITLEMENTS" >/dev/null
+  if [ "$CARPLAY" -eq 1 ]; then
+    "$PLISTBUDDY" \
+      -c "Add :com.apple.developer.carplay-audio bool true" \
+      "$CARPLAY_ENTITLEMENTS" >/dev/null
+  fi
+  if [ "$TROLLSTORE_ICLOUD" -eq 1 ]; then
+    "$PLISTBUDDY" \
+      -c "Add :com.apple.developer.icloud-services array" \
+      -c "Add :com.apple.developer.icloud-services:0 string CloudDocuments" \
+      -c "Add :com.apple.developer.ubiquity-container-identifiers array" \
+      -c "Add :com.apple.developer.ubiquity-container-identifiers:0 string iCloud.wow.caicai.coda" \
+      "$CARPLAY_ENTITLEMENTS" >/dev/null
+  fi
 
-  # --- The xcconfig overlay that repoints the build at both generated files ---
-  cat > "$OVERLAY_XCCONFIG" <<'EOF'
-// CarPlay.local.xcconfig — GENERATED by Scripts/configure-ios.sh --carplay.
-// Not tracked by git. Delete it (or run `make configure`) to return to a
-// default, CarPlay-free build.
-CODA_INFOPLIST_FILE = $(CODA_IOS_CONFIG_DIR)/Generated/Info-CarPlay.plist
-CODA_ENTITLEMENTS_FILE = $(CODA_IOS_CONFIG_DIR)/Generated/CodaIOS-CarPlay.entitlements
-EOF
+  # --- The xcconfig overlay that repoints the build at the generated files ---
+  {
+    echo '// CarPlay.local.xcconfig — GENERATED by Scripts/configure-ios.sh.'
+    echo '// Not tracked by git. Delete it (or run `make configure`) to return to a'
+    echo '// default build.'
+    if [ "$CARPLAY" -eq 1 ]; then
+      echo 'CODA_INFOPLIST_FILE = $(CODA_IOS_CONFIG_DIR)/Generated/Info-CarPlay.plist'
+    fi
+    echo 'CODA_ENTITLEMENTS_FILE = $(CODA_IOS_CONFIG_DIR)/Generated/CodaIOS-CarPlay.entitlements'
+  } > "$OVERLAY_XCCONFIG"
 }
 
-if [ "$CARPLAY" -eq 1 ]; then
-  generate_carplay_overlay
+if [ "$CARPLAY" -eq 1 ] || [ "$TROLLSTORE_ICLOUD" -eq 1 ]; then
+  generate_overlay
 else
   rm -f "$OVERLAY_XCCONFIG"
   rm -rf "$GENERATED_DIR"
+fi
+
+if [ "$TROLLSTORE_ICLOUD" -eq 1 ]; then
+  cat <<'EOF'
+✅ Configured CodaIOS with the iCloud container entitlement (TrollStore).
+
+Install this build with TrollStore only; a normally-signed build cannot
+carry the entitlement. iCloud sync then uses the app's own container
+without a folder picker. Run `make configure` to switch back.
+EOF
 fi
 
 if [ "$CARPLAY" -eq 1 ]; then
@@ -107,6 +141,6 @@ Signing this build needs the CarPlay (Audio) capability on your App ID:
 
 Run `make configure` to switch back to a CarPlay-free build.
 EOF
-else
+elif [ "$TROLLSTORE_ICLOUD" -eq 0 ]; then
   echo "✅ Configured CodaIOS (default: CarPlay disabled)."
 fi

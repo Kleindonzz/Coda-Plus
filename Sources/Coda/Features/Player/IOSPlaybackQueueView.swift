@@ -27,7 +27,14 @@ struct IOSInlinePlaybackQueueView: View {
                     inlineRow(item.track, upcomingIndex: index)
                         .listRowInsets(EdgeInsets(top: 7, leading: flushPanelEdges ? 0 : 8, bottom: 7, trailing: flushPanelEdges ? 0 : 8))
                         .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
+                        // A clear row background snapshots as a black block
+                        // while dragging; a translucent fill keeps the drag
+                        // preview readable over the player's backdrop.
+                        .listRowBackground(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.white.opacity(0.08))
+                                .padding(.vertical, 2)
+                        )
                 }
                 .onMove { offsets, destination in
                     if player.moveUpcoming(from: offsets, to: destination, matching: rows.map { $0.track.id }) {

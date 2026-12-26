@@ -9,13 +9,17 @@ enum OfflineAudioValidator {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
         guard size.map(Int64.init) == descriptor.byteCount else { throw OfflineAudioError.incomplete }
         if !descriptor.identity.contentMD5.isEmpty {
-            let file = try FileHandle(forReadingFrom: url)
-            defer { try? file.close() }
-            var digest = Insecure.MD5()
-            while let data = try file.read(upToCount: 256 * 1024), !data.isEmpty { digest.update(data: data) }
-            let checksum = digest.finalize().map { String(format: "%02x", $0) }.joined()
-            guard checksum == descriptor.identity.contentMD5.lowercased() else { throw OfflineAudioError.checksumMismatch }
+            guard try contentMD5(url: url) == descriptor.identity.contentMD5.lowercased() else {
+                throw OfflineAudioError.checksumMismatch
+            }
         }
+        try validateDecoded(url: url, duration: descriptor.duration)
+    }
+
+    /// The check an edited file must pass to be adopted as the song: it
+    /// still decodes whole and still lasts as long as the song does. Size
+    /// and checksum say nothing once tags have been rewritten.
+    static func validateDecoded(url: URL, duration: TimeInterval) throws {
         do {
             let audio = try AVAudioFile(forReading: url)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 16_384),
@@ -27,10 +31,22 @@ enum OfflineAudioValidator {
                 guard buffer.frameLength > 0 else { throw OfflineAudioError.invalidAudio }
                 frames += Int64(buffer.frameLength)
             }
-            let duration = Double(frames) / audio.processingFormat.sampleRate
-            guard frames > 0, abs(duration - descriptor.duration) <= max(2, descriptor.duration * 0.03) else {
+            let decoded = Double(frames) / audio.processingFormat.sampleRate
+            guard frames > 0, abs(decoded - duration) <= max(2, duration * 0.03) else {
                 throw OfflineAudioError.invalidAudio
             }
         } catch { throw OfflineAudioError.invalidAudio }
+    }
+
+    static func contentMD5(url: URL) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var digest = Insecure.MD5()
+        while let data = try file.read(upToCount: 256 * 1024), !data.isEmpty { digest.update(data: data) }
+        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func contentMD5(data: Data) -> String {
+        Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

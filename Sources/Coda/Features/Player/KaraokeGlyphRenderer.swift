@@ -50,7 +50,9 @@ struct KaraokeGlyphRenderer {
         func glow(for tile: Tile, blur: CGFloat, scale: CGFloat) -> Glow? {
             if built { return value }
             built = true
-            let pad = ceil(blur * 1.5 * scale)
+            // A wide pad keeps the soft tail from being clipped into a hard
+            // edge around the glyph.
+            let pad = ceil(blur * 2.4 * scale)
             let width = Int(ceil(tile.rect.width * scale) + pad * 2)
             let height = Int(ceil(tile.rect.height * scale) + pad * 2)
             guard width > 0, height > 0, width < 8192, height < 8192,
@@ -131,10 +133,16 @@ struct KaraokeGlyphRenderer {
         return dirty.isNull ? nil : dirty.integral
     }
 
+    /// Room the host must reserve around the typeset line so the glow is
+    /// not clipped at its edges; it scales with the font size.
+    static func glowInset(for size: CGFloat) -> CGFloat {
+        ceil(size * 0.62) + 2
+    }
+
     /// Covers the glyph with its lift, swell and glow.
     private func paintedRect(_ tile: Tile) -> CGRect {
-        tile.rect.insetBy(dx: -(size * 0.38 + tile.rect.width * 0.04 + 2),
-                          dy: -(size * 0.37 + tile.rect.height * 0.04 + 2))
+        tile.rect.insetBy(dx: -(size * 0.72 + tile.rect.width * 0.04 + 2),
+                          dy: -(size * 0.70 + tile.rect.height * 0.04 + 2))
     }
 
     mutating func draw(in bounds: CGRect, context: CGContext, at time: TimeInterval, scale tileScale: CGFloat = 2) {
@@ -162,18 +170,27 @@ struct KaraokeGlyphRenderer {
             context.setAlpha(0.28)
             context.draw(tile.image, in: rect)
             if state.reveal > 0 {
+                // Brighter and softer than a tight shadow: the blur scales
+                // with the font size, and a second, wider pass of the cached
+                // silhouette lays a faint halo under the main glow.
                 let glow = state.glow > 0.004
-                    ? tile.glow.glow(for: tile, blur: size * 0.24, scale: tileScale) : nil
+                    ? tile.glow.glow(for: tile, blur: size * 0.34, scale: tileScale) : nil
                 // Glow rect in the same translated/scaled space as `rect`.
                 let glowRect = glow.map {
                     CGRect(x: $0.rect.minX - tile.rect.midX, y: $0.rect.minY - tile.rect.midY,
                            width: $0.rect.width, height: $0.rect.height)
                 }
+                func drawGlow() {
+                    guard let glow, let glowRect else { return }
+                    let halo = glowRect.insetBy(dx: -glowRect.width * 0.10,
+                                                dy: -glowRect.height * 0.10)
+                    context.setAlpha(CGFloat(state.glow * 0.34))
+                    context.draw(glow.image, in: halo)
+                    context.setAlpha(CGFloat(state.glow * 0.92))
+                    context.draw(glow.image, in: glowRect)
+                }
                 if state.reveal >= 1 {
-                    if let glow, let glowRect {
-                        context.setAlpha(CGFloat(state.glow * 0.65))
-                        context.draw(glow.image, in: glowRect)
-                    }
+                    drawGlow()
                     context.setAlpha(1)
                     context.draw(tile.image, in: rect)
                 } else {
@@ -181,11 +198,11 @@ struct KaraokeGlyphRenderer {
                     // reset it from the 0.28 unsung ink first.
                     context.setAlpha(1)
                     // Bounded: an open-ended layer covers the whole line per glyph.
-                    context.beginTransparencyLayer(in: glowRect ?? rect, auxiliaryInfo: nil)
-                    if let glow, let glowRect {
-                        context.setAlpha(CGFloat(state.glow * 0.65))
-                        context.draw(glow.image, in: glowRect)
-                    }
+                    let layerRect = glowRect.map {
+                        $0.insetBy(dx: -$0.width * 0.10, dy: -$0.height * 0.10)
+                    } ?? rect
+                    context.beginTransparencyLayer(in: layerRect, auxiliaryInfo: nil)
+                    drawGlow()
                     context.setAlpha(1)
                     context.draw(tile.image, in: rect)
                     context.setBlendMode(.destinationIn)
@@ -286,6 +303,6 @@ enum KaraokeGlyphVisualState {
         let tail = min(1, max(0, 1 - (time - timing.endTime) / 0.55))
         return State(reveal: reveal, lift: lift,
                      emphasis: emphasis.envelope * emphasis.expansionAmount,
-                     glow: max(emphasis.envelope * emphasis.glowAmount, attack * tail * 0.48))
+                     glow: max(emphasis.envelope * emphasis.glowAmount, attack * tail * 0.62))
     }
 }

@@ -1,8 +1,11 @@
 import Combine
+import CryptoKit
 import Foundation
 import Network
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 @MainActor
@@ -90,7 +93,14 @@ final class DownloadManager: ObservableObject {
     private(set) var pendingJobsByTrackID: [Int: DownloadJob] = [:]
     func isDownloaded(trackID: Int) -> Bool { downloadedTrackIDs.contains(trackID) }
     var pendingJobs: [DownloadJob] {
-        jobs.filter { !$0.owners.isEmpty && $0.status != .complete && $0.status != .cancelled }
+        // A local import whose file went missing is not a download task:
+        // nothing can fetch it, and putting the file back revives it.
+        jobs.filter { !$0.owners.isEmpty && $0.status != .complete && $0.status != .cancelled
+            && !Self.isLocalImport($0) }
+    }
+
+    static func isLocalImport(_ job: DownloadJob) -> Bool {
+        job.descriptor?.identity.source == OfflineAudioIdentity.localSource
     }
 
     var storageAssetIDs: Set<String> {
@@ -156,6 +166,15 @@ final class DownloadManager: ObservableObject {
     private var batchOperations = 0
     private var preparationSuspended = false
     private var foregroundObserver: NSObjectProtocol?
+    /// Tag embedding runs one file at a time, in the order jobs finish.
+    private var embedChain: Task<Void, Never>?
+    private var embeddingJobIDs: Set<UUID> = []
+    private var albumDetails: [Int: AlbumDetail] = [:]
+    private var albumDetailFailures: Set<Int> = []
+    private var scanningPublicFolder = false
+    /// Downloads-folder files already judged (duplicate, unreadable) at a
+    /// given size and modification date, so scans do not rehash them.
+    private var publicFolderSkips: [String: String] = [:]
     /// Weak so an entry dies with the last row showing it; the view that asked
     /// for it holds the only strong reference.
     private struct WeakTrackState { weak var state: TrackDownloadState? }
@@ -302,18 +321,25 @@ final class DownloadManager: ObservableObject {
         RunLog.info(.download, tracks.count == 1
                     ? "添加下载 \(PlaybackDiagnostics.name(tracks[0]))，音质 \(quality)\(allowsMetered ? "，允许蜂窝网络" : "")"
                     : "添加下载 \(tracks.count) 首（\(owner.split(separator: ":").first ?? "")），音质 \(quality)\(allowsMetered ? "，允许蜂窝网络" : "")")
-        guard await requiresCustomSource() else {
-            errorMessage = CustomSourceDownload.Failure.noSource.localizedDescription
-            return false
-        }
         await start()
         guard isReady, !tracks.isEmpty else { return false }
+        // A song already here as a local import needs no source to "download".
+        let localTrackIDs = Set(catalog.jobs.filter(Self.isLocalImport).map(\.track.id))
+        if tracks.contains(where: { !localTrackIDs.contains($0.id) }) {
+            guard await requiresCustomSource() else {
+                errorMessage = CustomSourceDownload.Failure.noSource.localizedDescription
+                return false
+            }
+        }
         if let name {
             catalog.collections.removeAll { $0.id == owner }
             catalog.collections.append(.init(id: owner, name: name, tracks: tracks, savedAt: Date()))
         }
         var existingIndexByTrack: [Int: Int] = [:]
         existingIndexByTrack.reserveCapacity(catalog.jobs.count)
+        for (idx, job) in catalog.jobs.enumerated() where Self.isLocalImport(job) {
+            if existingIndexByTrack[job.track.id] == nil { existingIndexByTrack[job.track.id] = idx }
+        }
         for (idx, job) in catalog.jobs.enumerated() where job.quality == quality {
             if existingIndexByTrack[job.track.id] == nil { existingIndexByTrack[job.track.id] = idx }
         }
@@ -424,6 +450,11 @@ final class DownloadManager: ObservableObject {
     }
 
     private func resumeJobs(_ ids: Set<UUID>, allowsMetered: Bool? = nil, restartingActive: Bool = false) async {
+        // A missing local import cannot be fetched; resuming it means
+        // looking for its file again.
+        let localIDs = Set(catalog.jobs.filter { ids.contains($0.id) && Self.isLocalImport($0) }.map(\.id))
+        let ids = ids.subtracting(localIDs)
+        if !localIDs.isEmpty { await refreshLibrary() }
         if !ids.isEmpty, !restartingActive { RunLog.info(.download, "继续下载 \(ids.count) 项") }
         var resumed: [DownloadJob] = []
         for i in catalog.jobs.indices where ids.contains(catalog.jobs[i].id) {
@@ -622,6 +653,9 @@ final class DownloadManager: ObservableObject {
         preparationSuspended = false
         if !isReady { Task { await start() }; return }
         setNetwork(network)
+        // The downloads folder may have gained or regained files while the
+        // app was away; a scan recognises and revives them.
+        Task { await refreshLibrary() }
     }
 
     private func schedule() {
@@ -789,7 +823,7 @@ final class DownloadManager: ObservableObject {
             guard current(job) else { transport.acknowledge(receipt); return }
             do {
                 try await store.importDownload(at: transport.inbox.appendingPathComponent(receipt.fileName), descriptor: descriptor,
-                                               name: Self.fileName(for: job.track))
+                                               name: Self.fileName(for: job.track), replacing: job.assetID)
                 if current(job) { await complete(job: job, descriptor: descriptor) }
                 else { try? await store.remove(id: descriptor.identity.id) }
             } catch { await fail(job: job, error: error) }
@@ -865,7 +899,11 @@ final class DownloadManager: ObservableObject {
             if let token = job.token { await store.releaseDownloadReservation(token: token) }
             await mergeLibraryEntry(trackID: job.track.id)
             guard current(job), let i = index(job.id) else { return }
+            // A re-download that landed as another asset leaves the old
+            // one's retention behind; drop it so its file cannot linger.
+            try? await store.releaseRetention(owner: job.retentionOwner, keeping: descriptor.identity.id)
             fetchMetadata(catalog.jobs[i])
+            embedMetadataIfNeeded(catalog.jobs[i])
             if workers[job.id]?.attempt == job.attempt { workers[job.id] = nil }
             schedule()
         } catch { await fail(job: job, error: error) }
@@ -1068,7 +1106,10 @@ final class DownloadManager: ObservableObject {
     }
 
     private func fetchMetadata(_ job: DownloadJob) {
-        guard !job.owners.isEmpty, network.permits(job), displayWorkers[job.id] == nil else { return }
+        // A local import's tags, cover and lyrics came with the file; no
+        // provider is asked about it and its file is never rewritten.
+        guard !job.owners.isEmpty, !Self.isLocalImport(job), network.permits(job),
+              displayWorkers[job.id] == nil else { return }
         let workerID = UUID()
         displayWorkers[job.id] = (workerID, Task {
             defer { if displayWorkers[job.id]?.id == workerID { displayWorkers[job.id] = nil } }
@@ -1080,8 +1121,371 @@ final class DownloadManager: ObservableObject {
             if let i = index(job.id) {
                 catalog.jobs[i].metadataPending = !available
                 publish(); try? await persist()
+                embedMetadataIfNeeded(catalog.jobs[i])
             }
         })
+    }
+
+    // MARK: Local music import
+
+    struct LocalImportResult {
+        var imported = 0
+        var restored = 0
+        var skipped = 0
+        var failed = 0
+    }
+
+    /// Imports picked files, or every audio file under picked folders
+    /// (the Mac folder pick), reading each file's embedded tags, cover
+    /// and lyrics. Originals are copied, never moved or rewritten; a file
+    /// already in the library is skipped, and a copy of a song whose
+    /// download went missing restores that download instead.
+    func importLocalMusic(urls: [URL]) async -> LocalImportResult {
+        await start()
+        var result = LocalImportResult()
+        guard isReady else { result.failed = urls.count; return result }
+        var files: [URL] = []
+        // A picked folder's security scope covers the files under it, so it
+        // stays open until every file has been read.
+        var scoped: [URL] = []
+        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        for url in urls {
+            if url.startAccessingSecurityScopedResource() { scoped.append(url) }
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+               isDirectory.boolValue {
+                let found = FileManager.default.enumerator(
+                    at: url, includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles])?
+                    .compactMap { $0 as? URL }
+                    .filter { LocalMusicImporter.audioExtensions.contains($0.pathExtension.lowercased()) }
+                    ?? []
+                files.append(contentsOf: found.sorted { $0.path < $1.path })
+            } else {
+                files.append(url)
+            }
+        }
+        for file in files {
+            let accessing = file.startAccessingSecurityScopedResource()
+            do {
+                switch try await importLocalFile(file) {
+                case .imported: result.imported += 1
+                case .restored: result.restored += 1
+                case .skipped: result.skipped += 1
+                }
+            } catch {
+                result.failed += 1
+                RunLog.warning(.download, "导入本地音乐失败 \(file.lastPathComponent)：\(Self.errorCode(error))")
+            }
+            if accessing { file.stopAccessingSecurityScopedResource() }
+        }
+        if result.imported + result.restored > 0 {
+            RunLog.info(.download, "导入本地音乐 \(result.imported) 首，恢复 \(result.restored) 首")
+            publish()
+            try? await persist()
+            await refreshLibrary()
+        }
+        return result
+    }
+
+    private enum LocalImportOutcome { case imported, restored, skipped }
+
+    private func importLocalFile(_ url: URL) async throws -> LocalImportOutcome {
+        let candidate = try await Task.detached(priority: .utility) {
+            try LocalMusicImporter.probe(url: url)
+        }.value
+        if let existing = try await store.record(contentMD5: candidate.contentMD5) {
+            let existingURL = try await store.fileURL(id: existing.id)
+            let filePresent = existingURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            if existing.state == .complete, filePresent {
+                if existing.descriptor.identity.source == OfflineAudioIdentity.localSource {
+                    try await recordLocalJob(candidate: candidate, descriptor: existing.descriptor,
+                                             assetID: existing.id)
+                }
+                return .skipped
+            }
+            if existing.state != .deleting {
+                try await store.restoreMissing(id: existing.id, from: url)
+                reviveJob(assetID: existing.id)
+                return .restored
+            }
+        }
+        let quality = localQuality(candidate)
+        let descriptor = candidate.descriptor(scope: scope, quality: quality)
+        if let existing = try await store.record(id: descriptor.identity.id),
+           existing.state == .complete,
+           let existingURL = try await store.fileURL(id: existing.id),
+           FileManager.default.fileExists(atPath: existingURL.path) {
+            try await recordLocalJob(candidate: candidate, descriptor: descriptor, assetID: existing.id)
+            return .skipped
+        }
+        // Copy first: the picked original stays where the user keeps it.
+        let inbox = store.directory.appendingPathComponent("importing", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let copy = inbox.appendingPathComponent("\(UUID().uuidString).\(candidate.format.rawValue)")
+        try FileManager.default.copyItem(at: url, to: copy)
+        do {
+            try await store.importDownload(at: copy, descriptor: descriptor,
+                                           name: url.deletingPathExtension().lastPathComponent)
+        } catch {
+            try? FileManager.default.removeItem(at: copy)
+            throw error
+        }
+        try await recordLocalJob(candidate: candidate, descriptor: descriptor,
+                                 assetID: descriptor.identity.id)
+        await mergeLibraryEntry(trackID: candidate.track.id)
+        return .imported
+    }
+
+    private func localQuality(_ candidate: LocalMusicCandidate) -> String {
+        let header: Data? = {
+            guard let handle = try? FileHandle(forReadingFrom: candidate.url) else { return nil }
+            defer { try? handle.close() }
+            return try? handle.read(upToCount: 64 * 1024)
+        }()
+        let served = header.flatMap {
+            CustomSourceDownload.servedQuality(header: $0, format: candidate.format,
+                                               byteCount: candidate.byteCount,
+                                               duration: candidate.duration)
+        }
+        return (served ?? ([.flac, .wav].contains(candidate.format) ? .lossless : .exhigh)).rawValue
+    }
+
+    /// The job and sidecar data a local import lives by: complete at once,
+    /// with its embedded cover and lyrics kept beside it.
+    private func recordLocalJob(candidate: LocalMusicCandidate, descriptor: OfflineAudioDescriptor,
+                                assetID: String) async throws {
+        try await metadata.saveLocalDisplayData(track: candidate.track, metadata: candidate.metadata,
+                                                scope: scope)
+        let job: DownloadJob
+        if let i = catalog.jobs.firstIndex(where: {
+            $0.track.id == candidate.track.id && Self.isLocalImport($0)
+        }) {
+            catalog.jobs[i].descriptor = descriptor
+            catalog.jobs[i].assetID = assetID
+            catalog.jobs[i].status = .complete
+            catalog.jobs[i].errorMessage = nil
+            catalog.jobs[i].metadataPending = false
+            if catalog.jobs[i].owners.isEmpty {
+                catalog.jobs[i].owners.insert("single:\(candidate.track.id)")
+            }
+            job = catalog.jobs[i]
+        } else {
+            var created = DownloadJob(track: candidate.track, quality: descriptor.identity.quality,
+                                      owner: "single:\(candidate.track.id)", allowsMetered: false)
+            created.descriptor = descriptor
+            created.assetID = assetID
+            created.status = .complete
+            created.receivedBytes = descriptor.byteCount
+            created.expectedBytes = descriptor.byteCount
+            created.metadataPending = false
+            catalog.jobs.append(created)
+            job = created
+        }
+        try await store.retain(id: assetID, owner: job.retentionOwner)
+    }
+
+    private func reviveJob(assetID: String) {
+        guard let i = catalog.jobs.firstIndex(where: {
+            $0.assetID == assetID || $0.descriptor?.identity.id == assetID
+        }) else { return }
+        catalog.jobs[i].assetID = assetID
+        catalog.jobs[i].status = .complete
+        catalog.jobs[i].attempt = nil
+        catalog.jobs[i].errorMessage = nil
+    }
+
+    /// Recognises audio files in the downloads folder that no record
+    /// names: dropped there by the user, they become local imports in
+    /// place; a known song renamed or put back is relinked by content.
+    private func scanPublicFolder() async {
+        guard !scanningPublicFolder, let folder = store.publicDirectory else { return }
+        scanningPublicFolder = true
+        defer { scanningPublicFolder = false }
+        let unknown = (try? await store.publicFolderUnknownFiles()) ?? []
+        var changed = false
+        for relative in unknown {
+            let url = folder.appendingPathComponent(relative)
+            let stamp = (try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]))
+                .map { "\($0.fileSize ?? 0)@\($0.contentModificationDate?.timeIntervalSince1970 ?? 0)" } ?? ""
+            if publicFolderSkips[relative] == stamp { continue }
+            do {
+                let candidate = try await Task.detached(priority: .utility) {
+                    try LocalMusicImporter.probe(url: url)
+                }.value
+                if let existing = try await store.record(contentMD5: candidate.contentMD5) {
+                    let existingURL = try await store.fileURL(id: existing.id)
+                    let filePresent = existingURL.map {
+                        FileManager.default.fileExists(atPath: $0.path)
+                    } ?? false
+                    if !filePresent, existing.state != .deleting,
+                       try await store.relinkPublicFile(relativePath: relative, id: existing.id) {
+                        reviveJob(assetID: existing.id)
+                        changed = true
+                        RunLog.info(.download, "下载文件夹中的文件已恢复：\(relative)")
+                        continue
+                    }
+                    publicFolderSkips[relative] = stamp
+                    continue
+                }
+                let descriptor = candidate.descriptor(scope: scope, quality: localQuality(candidate))
+                // The job must exist before adoption retains for it; its
+                // owner is the job's own retention owner.
+                var job = DownloadJob(track: candidate.track, quality: descriptor.identity.quality,
+                                      owner: "single:\(candidate.track.id)", allowsMetered: false)
+                job.descriptor = descriptor
+                job.assetID = descriptor.identity.id
+                job.status = .complete
+                job.receivedBytes = descriptor.byteCount
+                job.expectedBytes = descriptor.byteCount
+                job.metadataPending = false
+                try await store.adoptPublicFile(relativePath: relative, descriptor: descriptor,
+                                                owner: job.retentionOwner)
+                try await metadata.saveLocalDisplayData(track: candidate.track,
+                                                        metadata: candidate.metadata, scope: scope)
+                if let i = catalog.jobs.firstIndex(where: {
+                    $0.track.id == candidate.track.id && Self.isLocalImport($0)
+                }) {
+                    catalog.jobs[i] = job
+                } else {
+                    catalog.jobs.append(job)
+                }
+                changed = true
+                RunLog.info(.download, "已识别下载文件夹中的本地音乐：\(relative)")
+            } catch {
+                publicFolderSkips[relative] = stamp
+                RunLog.warning(.download, "下载文件夹中的文件无法识别 \(relative)：\(Self.errorCode(error))")
+            }
+        }
+        if changed {
+            publish()
+            try? await persist()
+        }
+    }
+
+    // MARK: Embedding tags into downloads
+
+    /// Queues tag embedding for a finished download, and backfills
+    /// downloads from before embedding existed. Runs once the lyrics are
+    /// known (found or confirmed absent), so the file is written with
+    /// everything at once; later lyric or artwork changes rewrite it.
+    private func embedMetadataIfNeeded(_ job: DownloadJob) {
+        guard job.status == .complete, !job.owners.isEmpty, !Self.isLocalImport(job),
+              job.assetID != nil, !embeddingJobIDs.contains(job.id) else { return }
+        embeddingJobIDs.insert(job.id)
+        let previous = embedChain
+        embedChain = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            await self.performEmbed(jobID: job.id)
+            self.embeddingJobIDs.remove(job.id)
+        }
+    }
+
+    private func performEmbed(jobID: UUID) async {
+        guard let i = index(jobID) else { return }
+        let job = catalog.jobs[i]
+        guard job.status == .complete, !Self.isLocalImport(job),
+              let assetID = job.assetID,
+              let storedLyrics = await metadata.lyrics(trackID: job.track.id, scope: scope),
+              storedLyrics.source != LyricsSource.local.rawValue,
+              let fileURL = try? await store.fileURL(id: assetID) else { return }
+        let artworkStamp = job.track.album.picUrl.flatMap(URL.init(string:))
+            .flatMap { metadata.artworkStamp(url: $0, scope: scope) } ?? "none"
+        let inputBase = Self.embedInputBase(job: job, lyrics: storedLyrics, artworkStamp: artworkStamp)
+        // Nothing the tags are built from changed, and the album year was
+        // already settled: the file stands as written, edits included.
+        if let stored = job.embeddedInputFingerprint,
+           stored.hasPrefix(inputBase + ":album="), !stored.hasSuffix("=unknown") { return }
+        let album = await albumDetail(for: job)
+        let albumStamp = album.map { album in
+            album.publishTime > 0
+                ? String(Calendar.current.component(
+                    .year, from: Date(timeIntervalSince1970: TimeInterval(album.publishTime) / 1000)))
+                : "none"
+        } ?? (job.track.album.id == 0 ? "none" : "unknown")
+        let inputFingerprint = "\(inputBase):album=\(albumStamp)"
+        if job.embeddedInputFingerprint == inputFingerprint { return }
+        let artwork = job.track.album.picUrl.flatMap(URL.init(string:))
+            .flatMap { metadata.cachedArtworkData(url: $0, scope: scope) }
+        let format = job.descriptor?.identity.format ?? .mp3
+        let track = job.track
+        let response = storedLyrics.response
+        do {
+            let outcome = try await Task.detached(priority: .utility) { () -> (String, Int64, String) in
+                let data = try Data(contentsOf: fileURL)
+                let existing = AudioFileMetadata.read(data: data, format: format)
+                let built = DownloadMetadataEmbedding.metadata(
+                    track: track, album: album, lyrics: response,
+                    artwork: artwork, existing: existing)
+                let fingerprint = DownloadMetadataEmbedding.fingerprint(built)
+                let embedded = try AudioFileMetadata.embed(built, in: data, format: format)
+                if embedded != data {
+                    // Replace atomically, and only while the download's
+                    // file is still there: a removal mid-embed must not
+                    // resurrect it.
+                    let temporary = fileURL.deletingLastPathComponent()
+                        .appendingPathComponent(".coda-embed-\(UUID().uuidString)")
+                    try embedded.write(to: temporary)
+                    defer { try? FileManager.default.removeItem(at: temporary) }
+                    guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                        throw OfflineAudioError.unavailable
+                    }
+                    _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: temporary)
+                }
+                return (fingerprint, Int64(embedded.count),
+                        OfflineAudioValidator.contentMD5(data: embedded))
+            }.value
+            guard let i = index(jobID), catalog.jobs[i].assetID == assetID,
+                  catalog.jobs[i].status == .complete else { return }
+            try await store.commitEmbedded(id: assetID, byteCount: outcome.1, contentMD5: outcome.2)
+            catalog.jobs[i].embeddedMetadataFingerprint = outcome.0
+            catalog.jobs[i].embeddedInputFingerprint = inputFingerprint
+            publish()
+            try? await persist()
+        } catch {
+            RunLog.warning(.download, "为 \(PlaybackDiagnostics.name(job.track)) 嵌入元数据失败：\(Self.errorCode(error))")
+            // Remember the attempt so scans do not rewrite the file in a
+            // loop; changed lyrics or artwork try again.
+            if let i = index(jobID), catalog.jobs[i].assetID == assetID {
+                catalog.jobs[i].embeddedInputFingerprint = inputFingerprint
+                publish()
+                try? await persist()
+            }
+        }
+    }
+
+    private static func embedInputBase(job: DownloadJob, lyrics: OfflineLyrics,
+                                       artworkStamp: String) -> String {
+        let response = lyrics.response
+        let fields = [
+            job.track.name, job.track.artistNames, job.track.album.name,
+            String(job.track.trackNo), job.track.disc ?? "",
+            response?.lrc?.lyric ?? "", response?.romalrc?.lyric ?? "",
+            response?.yrc?.lyric ?? "", response?.tlyric?.lyric ?? "",
+            lyrics.userEdited == true ? "edited" : "",
+            artworkStamp, String(DownloadMetadataEmbedding.version),
+        ]
+        let joined = fields.map { "\($0.utf8.count):\($0)" }.joined()
+        return SHA256.hash(data: Data(joined.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The album's release year and track count, fetched once per album;
+    /// a failure is remembered for the session and embedding proceeds
+    /// without the year until a later launch.
+    private func albumDetail(for job: DownloadJob) async -> AlbumDetail? {
+        let albumID = job.track.album.id
+        guard albumID != 0, network.permits(job) else { return nil }
+        if let cached = albumDetails[albumID] { return cached }
+        if albumDetailFailures.contains(albumID) { return nil }
+        do {
+            let detail = try await MusicLibrary.album(id: albumID).album
+            albumDetails[albumID] = detail
+            return detail
+        } catch {
+            albumDetailFailures.insert(albumID)
+            return nil
+        }
     }
 
     private func reconcileCompletedAssets() async {
@@ -1103,6 +1507,10 @@ final class DownloadManager: ObservableObject {
     }
 
     func refreshLibrary() async {
+        guard isReady else { return }
+        // Files dropped into the downloads folder, and known songs renamed
+        // or put back there, are recognised before the library is read.
+        await scanPublicFolder()
         let requestID = UUID()
         libraryScanID = requestID
         libraryMergedTrackIDs = []
@@ -1134,16 +1542,36 @@ final class DownloadManager: ObservableObject {
                scanned.assetID == id, scanned.attempt == job.attempt, !availableIDs.contains(id) {
                 catalog.jobs[i].status = .failed
                 catalog.jobs[i].attempt = nil
-                catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载")
+                catalog.jobs[i].errorMessage = Self.isLocalImport(job)
+                    ? String(localized: "本地文件缺失，放回下载文件夹后将恢复")
+                    : String(localized: "本地文件缺失，请重新下载")
                 changed = true
             }
             if catalog.jobs[i].metadataPending { fetchMetadata(catalog.jobs[i]) }
+        }
+        // A file moved away and put back — or restored by the folder scan
+        // under a new name — revives its song instead of staying failed.
+        for i in catalog.jobs.indices where catalog.jobs[i].status == .failed {
+            let job = catalog.jobs[i]
+            guard !job.owners.isEmpty, let id = job.assetID ?? job.descriptor?.identity.id,
+                  availableIDs.contains(id) else { continue }
+            catalog.jobs[i].assetID = id
+            catalog.jobs[i].status = .complete
+            catalog.jobs[i].attempt = nil
+            catalog.jobs[i].errorMessage = nil
+            changed = true
+            try? await store.retain(id: id, owner: job.retentionOwner)
         }
         if changed { publish(); try? await persist() }
         // Downloads made before lyrics were kept with them look for them once.
         for job in catalog.jobs where job.status == .complete && !job.metadataPending && !job.owners.isEmpty {
             guard libraryScanID == requestID, !Task.isCancelled else { return }
             if !(await metadata.hasLyrics(trackID: job.track.id, scope: scope)) { fetchMetadata(job) }
+        }
+        // Downloads from before tags were embedded get theirs written now;
+        // the fingerprint keeps later scans from rewriting them.
+        for job in catalog.jobs where job.status == .complete && !job.owners.isEmpty {
+            embedMetadataIfNeeded(job)
         }
         await pruneCollections()
         await refreshCachedTracks()
@@ -1207,8 +1635,13 @@ final class DownloadManager: ObservableObject {
 
     private func observeForeground() {
         #if os(iOS)
+        let name = UIApplication.didBecomeActiveNotification
+        #elseif os(macOS)
+        let name = NSApplication.didBecomeActiveNotification
+        #endif
+        #if os(iOS) || os(macOS)
         foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            forName: name, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.resumeAfterForeground() }
         }

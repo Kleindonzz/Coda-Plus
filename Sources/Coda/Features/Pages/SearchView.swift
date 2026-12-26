@@ -331,6 +331,9 @@ struct SearchView: View {
     @ObservedObject private var mode = AggregateMode.shared
     @EnvironmentObject private var account: AccountStore
     @State private var searchText: String = ""
+    /// The query results are shown for. Typing only loads suggestions;
+    /// a suggestion tap or Return commits the query and starts the search.
+    @State private var committedQuery: String = ""
     @State private var searchKeywords: [String] = []
     @FocusState private var searchFocused: Bool
     @Binding private var focusRequested: Bool
@@ -342,24 +345,22 @@ struct SearchView: View {
         _focusRequested = focusRequested
         _session = StateObject(wrappedValue: SearchSession(query: query))
         _searchText = State(initialValue: query)
+        _committedQuery = State(initialValue: query)
     }
 
     var body: some View {
         searchPage
         .onSubmit(of: .search) {
-            session.setQuery(searchText)
+            commitSearch(searchText)
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .pad, iPadChrome == .legacy {
                 searchFocused = false
             }
             #endif
         }
-        .onChange(of: searchText) { newValue in
-            session.setQuery(newValue)
-        }
-        .appTabRootNavigationTitle(searchText.isEmpty
+        .appTabRootNavigationTitle(committedQuery.isEmpty
                                 ? String(localized: "探索")
-                                : String(localized: "搜索：\(searchText)"))
+                                : String(localized: "搜索：\(committedQuery)"))
         .onChange(of: mode.searchProviders) { session.platformsChanged(to: $0) }
         .task(id: "\(MusicProviderContext.shared.current.rawValue):keywords:\(searchText)") {
             searchKeywords = []
@@ -407,11 +408,13 @@ struct SearchView: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 .autocorrectionDisabled()
-                .onSubmit { searchFocused = false }
+                .onSubmit { commitSearch(searchText); searchFocused = false }
                 .accessibilityLabel("搜索歌曲、歌手、专辑、歌单")
             if !searchText.isEmpty {
                 Button {
                     searchText = ""
+                    committedQuery = ""
+                    session.setQuery("")
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
@@ -467,24 +470,28 @@ struct SearchView: View {
                         .aboveHorizontalScroller()
                 }
                 #endif
-                if MusicProviderContext.shared.current.supports(.searchSuggestions) {
+                if isEditingQuery {
+                    // While typing, only suggestions are listed — no search
+                    // runs until one is picked or Return is pressed.
+                    suggestionList
+                } else if MusicProviderContext.shared.current.supports(.searchSuggestions) {
                     keywordChips
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("searchKeywordChips")
                         .accessibilityLabel(searchText.isEmpty ? "热搜" : "搜索建议")
                         .accessibilityHidden(searchKeywords.isEmpty)
                 }
-                if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !isEditingQuery, !committedQuery.trimmingCharacters(in: .whitespaces).isEmpty {
                     let aggregating = !mode.searchProviders.isEmpty
                     let model = session.model(aggregating: aggregating)
                     if aggregating { scopePicker } else { SearchTabPicker(model: model) }
-                    SearchResultsView(model: model, query: searchText,
+                    SearchResultsView(model: model, query: committedQuery,
                                       merged: aggregating && session.scope == .all ? session : nil,
                                       providers: mode.searchProviders,
                                       source: resultsSource(aggregating: aggregating))
                         .id(aggregating ? session.scope.title : "")
                         .contentCrossfade(on: session.scope)
-                } else {
+                } else if !isEditingQuery {
                     // 探索 has no separate 精选 page in any layout: browse here.
                     ExploreShelves()
                 }
@@ -493,6 +500,58 @@ struct SearchView: View {
             .appTabRootTitleLift()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var trimmedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The field holds text that has not been committed as a search yet.
+    private var isEditingQuery: Bool {
+        !trimmedSearchText.isEmpty
+            && trimmedSearchText != committedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func commitSearch(_ query: String) {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        committedQuery = query
+        session.setQuery(query)
+    }
+
+    /// Suggestions as a plain list while typing; picking one searches it.
+    private var suggestionList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(searchKeywords, id: \.self) { keyword in
+                Button { applyKeyword(keyword) } label: {
+                    HStack(spacing: Theme.Spacing.control) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        Text(keyword)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.left")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, Theme.Layout.contentInset)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Divider().padding(.leading, Theme.Layout.contentInset + 28)
+            }
+            if searchKeywords.isEmpty {
+                Text("输入关键词后按回车搜索")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Theme.Layout.contentInset)
+                    .padding(.vertical, Theme.Spacing.small)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("searchSuggestionList")
+        .accessibilityLabel("搜索建议")
     }
 
     /// Shared scrolling gives the row room for a finger's contact radius on
@@ -531,7 +590,7 @@ struct SearchView: View {
     private func applyKeyword(_ keyword: String) {
         searchFocused = false
         searchText = keyword
-        session.setQuery(keyword)
+        commitSearch(keyword)
     }
 
     private var scopePicker: some View {
@@ -807,16 +866,7 @@ private struct SearchResultsView: View {
             // Use the shared route so pushed pages receive iPad clearance,
             // the back row, and navigation-path lifecycle handling.
             NavigationLink(value: Destination.artist(artist.id)) {
-                VStack(spacing: Theme.Spacing.small) {
-                    CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256))
-                        .frame(width: SearchLayout.artistSize, height: SearchLayout.artistSize)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.artist, style: .continuous))
-                    Text(artist.name)
-                        .font(Theme.Typography.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                .frame(width: SearchLayout.artistSize)
+                SearchArtistCard(artist: artist)
             }
             .buttonStyle(.cardPress)
             .contextMenu { versionMenu(aggregate.versions.artists[artist.id]) { .artist($0.id) } }
@@ -854,6 +904,36 @@ private struct SearchResultsView: View {
                 Button("在\(hit.provider.name)中查看") { openDestination(destination(hit.item)) }
             }
         }
+    }
+}
+
+/// Circular artist avatar; fills its column inside `CardGrid`, fixed
+/// size in a horizontal shelf. Reads the grid's environment itself, as
+/// the results view sits outside the grid.
+private struct SearchArtistCard: View {
+    let artist: ArtistSummary
+    @Environment(\.flexibleCardWidth) private var flexibleCardWidth
+
+    var body: some View {
+        VStack(spacing: Theme.Spacing.small) {
+            if flexibleCardWidth {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay { CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256)) }
+                    .clipShape(Circle())
+            } else {
+                CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256))
+                    .frame(width: SearchLayout.artistSize, height: SearchLayout.artistSize)
+                    .clipShape(Circle())
+            }
+            Text(artist.name)
+                .font(Theme.Typography.body.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+        .frame(width: flexibleCardWidth ? nil : SearchLayout.artistSize)
+        .frame(maxWidth: flexibleCardWidth ? .infinity : nil)
+        .contentShape(Rectangle())
     }
 }
 

@@ -125,8 +125,9 @@ struct Shelf<Content: View>: View {
 
 // MARK: - Adaptive card grid
 
-/// Set by `CardGrid` on compact iOS so cards fill their (even) column instead
-/// of staying a fixed 160pt — which on narrow iPhones only fit one per row.
+/// Set by `CardGrid` so cards fill their column instead of staying a fixed
+/// 160pt — which left a blank strip at the grid's right edge whenever the
+/// width was not an exact multiple of the card size.
 private struct FlexibleCardWidthKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var flexibleCardWidth: Bool {
@@ -137,7 +138,8 @@ extension EnvironmentValues {
 
 struct CardGrid<Content: View>: View {
     var minWidth: CGFloat = Theme.Layout.cardSize
-    /// Cover grids keep every column at exactly the shared card size.
+    /// Kept for call-site compatibility; columns always stretch to fill
+    /// the row (see `columns`), so this no longer pins the width.
     var fixedColumnWidth = true
     @ViewBuilder var content: () -> Content
 
@@ -152,7 +154,9 @@ struct CardGrid<Content: View>: View {
         isCompact
             ? [GridItem(.flexible(), spacing: Theme.Spacing.component, alignment: .top),
                GridItem(.flexible(), spacing: Theme.Spacing.component, alignment: .top)]
-            : [GridItem(.adaptive(minimum: minWidth, maximum: fixedColumnWidth ? minWidth : minWidth + 40),
+            // Columns stretch up to 40pt past the card size so the grid
+            // always reaches the right edge instead of leaving a blank strip.
+            : [GridItem(.adaptive(minimum: minWidth, maximum: minWidth + 40),
                         spacing: Theme.Spacing.component, alignment: .top)]
     }
 
@@ -160,7 +164,7 @@ struct CardGrid<Content: View>: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.Spacing.group) {
             content()
         }
-        .environment(\.flexibleCardWidth, isCompact)
+        .environment(\.flexibleCardWidth, true)
     }
 }
 

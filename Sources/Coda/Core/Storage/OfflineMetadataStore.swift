@@ -18,6 +18,10 @@ struct OfflineLyrics: Codable, Sendable {
     /// Schema version; older entries written before plugin lyrics routing
     /// still render offline and refresh silently when online.
     var version: Int? = nil
+    /// The listener's own edit of the downloaded lyrics. Automatic refresh
+    /// neither replaces it nor is it served stale: it is re-read from the
+    /// file each time, so a further edit is picked up.
+    var userEdited: Bool? = nil
     var savedAt: Date
 
     /// Current schema version for newly stored lyrics.
@@ -34,10 +38,14 @@ struct OfflineLyrics: Codable, Sendable {
         self.checks = Dictionary(uniqueKeysWithValues: checks.map { ($0.key.rawValue, $0.value) })
         self.activeProviders = activeProviders?.map(\.rawValue)
         version = Self.currentVersion
+        userEdited = selection?.userEdited == true ? true : nil
         self.savedAt = savedAt
     }
 
     func isFresh(at now: Date = Date(), activeProviders current: [LyricsSource] = []) -> Bool {
+        // Lyrics embedded in a local file are the song's own; they never
+        // expire and no provider search replaces them.
+        if source == LyricsSource.local.rawValue { return true }
         guard version == Self.currentVersion else { return false }
         guard now.timeIntervalSince(savedAt) < (response == nil ? Self.missLifetime : Self.lifetime) else { return false }
         if !current.isEmpty, requested == LyricsSource.automatic.rawValue {
@@ -101,6 +109,15 @@ actor OfflineMetadataStore {
         cachedArtworkData(url: url, scope: scope)
     }
 
+    /// Size and modification date of kept artwork, for change checks that
+    /// must not read the image itself.
+    nonisolated func artworkStamp(url: URL, scope: String) -> String? {
+        let file = artworkURL(url, scope: scope)
+        guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize else { return nil }
+        return "\(size)@\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+    }
+
     /// Reads offline artwork off-actor so concurrent ImageCache misses during
     /// fast scrolling never serialize behind OfflineMetadataStore maintenance.
     nonisolated func cachedArtworkData(url: URL, scope: String) -> Data? {
@@ -155,7 +172,34 @@ actor OfflineMetadataStore {
     // MARK: - Lyrics
 
     func saveLyrics(_ lyrics: OfflineLyrics, trackID: Int, scope: String) throws {
+        // Automatic selection never overwrites the listener's own edit of the
+        // downloaded lyrics. Picking a source by hand still may: that is the
+        // listener changing their mind, not a refresh.
+        if lyrics.requested == LyricsSource.automatic.rawValue, lyrics.userEdited != true,
+           let existing = self.lyrics(trackID: trackID, scope: scope), existing.userEdited == true {
+            return
+        }
+        // A local file's embedded lyrics outrank anything a provider later
+        // claims about the same track ID.
+        if lyrics.source != LyricsSource.local.rawValue,
+           self.lyrics(trackID: trackID, scope: scope)?.source == LyricsSource.local.rawValue { return }
         try write(JSONEncoder().encode(lyrics), to: lyricsURL(trackID: trackID, scope: scope))
+    }
+
+    /// The embedded lyrics and cover of a local import, kept beside it so
+    /// the song shows them like any download. Requested as automatic, so
+    /// the player shows them without a source ever being picked.
+    func saveLocalDisplayData(track: Track, metadata: EmbeddedAudioMetadata, scope: String) throws {
+        try save(track: track, scope: scope)
+        if let artwork = metadata.artwork, let url = track.album.picUrl.flatMap(URL.init(string:)) {
+            try? saveArtwork(artwork, url: url, scope: scope)
+        }
+        if let response = LocalMusicImporter.lyricResponse(metadata: metadata) {
+            try saveLyrics(OfflineLyrics(requested: .automatic,
+                                         selection: LyricsSelection(source: .local, response: response),
+                                         checks: [:]),
+                           trackID: track.id, scope: scope)
+        }
     }
 
     func lyrics(trackID: Int, scope: String) -> OfflineLyrics? {
@@ -293,4 +337,9 @@ actor OfflineMetadataStore {
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
         #endif
     }
+}
+
+extension LyricsSource {
+    /// Lyrics embedded in a local file the user imported.
+    static let local = LyricsSource(rawValue: "local")!
 }

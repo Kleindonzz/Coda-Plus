@@ -723,8 +723,10 @@ struct WideTopChromeTrailing: View {
     let isCoverFlowEnabled: Bool
     let isSongListPage: Bool
     let showsSettingsButton: Bool
+    var showsSearchButton = true
     let onToggleCoverFlow: () -> Void
     let onOpenSettings: () -> Void
+    var onOpenSearch: () -> Void = {}
 
     @Namespace private var glassNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -736,6 +738,18 @@ struct WideTopChromeTrailing: View {
     var body: some View {
         CompatGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
+                if showsSearchButton {
+                    FloatingGlassCircleButton(
+                        systemImage: "magnifyingglass",
+                        label: "搜索",
+                        accessibilityID: "wideSearchButton",
+                        action: onOpenSearch
+                    )
+                    .blocksTouchPassThrough(in: Circle())
+                    .compatGlassEffectID("top-search", in: glassNamespace)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+
                 if canToggleCoverFlow {
                     FloatingGlassCircleButton(
                         systemImage: isCoverFlowEnabled ? standardStyleIcon : "rectangle.stack",
@@ -780,6 +794,7 @@ struct WideTopChromeBar: View {
     let onBack: () -> Void
     let onToggleCoverFlow: () -> Void
     let onOpenSettings: () -> Void
+    var onOpenSearch: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 10) {
@@ -791,7 +806,8 @@ struct WideTopChromeBar: View {
                 isSongListPage: isSongListPage,
                 showsSettingsButton: showsSettingsButton,
                 onToggleCoverFlow: onToggleCoverFlow,
-                onOpenSettings: onOpenSettings
+                onOpenSettings: onOpenSettings,
+                onOpenSearch: onOpenSearch
             )
         }
         .padding(.leading, leadingInset)

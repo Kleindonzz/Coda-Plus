@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A music-library page, sharing the liked songs panel on iPad.
 /// Only explicitly retained downloads belong here; automatic caches stay private.
@@ -17,6 +18,8 @@ struct DownloadedMusicView: View {
     @State private var confirmRemoval = false
     @State private var pendingRemoval: Set<Int> = []
     @State private var isRemoving = false
+    @StateObject private var fileImporter = FilePicker()
+    @State private var isImporting = false
 
     init(collectionID: String? = nil) {
         self.collectionID = collectionID
@@ -56,8 +59,12 @@ struct DownloadedMusicView: View {
                 EmptyStateView(icon: "exclamationmark.triangle", title: "无法读取下载", subtitle: LocalizedStringKey(error))
                     .frame(minHeight: 300)
             } else if tracks.isEmpty {
-                EmptyStateView(icon: "arrow.down.circle", title: "还没有下载歌曲")
-                    .frame(minHeight: 300)
+                VStack(spacing: Theme.Spacing.component) {
+                    EmptyStateView(icon: "arrow.down.circle", title: "还没有下载歌曲",
+                                   subtitle: "也可以导入本地音乐，或把文件放进下载文件夹")
+                    if collectionID == nil { importMenu }
+                }
+                .frame(minHeight: 300)
             } else if displayed.isEmpty {
                 EmptyStateView(icon: "magnifyingglass", title: "没有匹配的歌曲",
                                subtitle: "试试其他歌名、歌手或专辑")
@@ -90,6 +97,9 @@ struct DownloadedMusicView: View {
             refreshGate.finish(ticket, success: true)
         }
         .toolbar {
+            if collectionID == nil, !isSelecting {
+                ToolbarItem(placement: .primaryAction) { importMenu }
+            }
             if !trackLayout.usesPanel || isSelecting {
                 ToolbarItem(placement: .primaryAction) {
                     Button(isSelecting ? String(localized: "完成") : String(localized: "选择")) {
@@ -101,6 +111,7 @@ struct DownloadedMusicView: View {
                 }
             }
         }
+        .filePickerHost(fileImporter)
         .onChange(of: displayed.map(\.id)) { ids in
             selectedIDs.formIntersection(ids)
             if ids.isEmpty { isSelecting = false }
@@ -109,6 +120,53 @@ struct DownloadedMusicView: View {
             Button("移除下载", role: .destructive) { removeSelection() }
             Button("取消", role: .cancel) {}
         } message: { Text("歌曲仍会保留在歌单中。") }
+    }
+
+    /// Local music enters here: picked files on every platform, a whole
+    /// folder on the Mac. Files dropped into the downloads folder are
+    /// recognised on their own when the library refreshes.
+    private var importMenu: some View {
+        Menu {
+            Button {
+                pickLocalMusic(folder: false)
+            } label: {
+                Label("导入本地音乐…", systemImage: "music.note.list")
+            }
+            #if os(macOS)
+            Button {
+                pickLocalMusic(folder: true)
+            } label: {
+                Label("导入文件夹…", systemImage: "folder")
+            }
+            #endif
+        } label: {
+            Label(isImporting ? String(localized: "导入中…") : String(localized: "导入"),
+                  systemImage: "square.and.arrow.down")
+        }
+        .disabled(isImporting)
+        .accessibilityIdentifier("import-local-music")
+    }
+
+    private func pickLocalMusic(folder: Bool) {
+        let types: [UTType] = folder ? [.folder]
+            : [.audio] + ["flac", "aac", "ogg", "opus", "wav", "m4a", "mp3"]
+                .compactMap { UTType(filenameExtension: $0) }
+        fileImporter.present(types, asCopy: !folder, allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result, !urls.isEmpty else { return }
+            isImporting = true
+            Task {
+                defer { isImporting = false }
+                let outcome = await downloads.importLocalMusic(urls: urls)
+                var parts: [String] = []
+                if outcome.imported > 0 { parts.append(String(localized: "已导入 \(outcome.imported) 首")) }
+                if outcome.restored > 0 { parts.append(String(localized: "已恢复 \(outcome.restored) 首")) }
+                if outcome.skipped > 0 { parts.append(String(localized: "跳过已有的 \(outcome.skipped) 首")) }
+                if outcome.failed > 0 { parts.append(String(localized: "\(outcome.failed) 个文件无法导入")) }
+                ToastCenter.shared.show(parts.isEmpty
+                    ? String(localized: "没有可导入的音乐文件")
+                    : parts.joined(separator: String(localized: "，")))
+            }
+        }
     }
 
     private func selectionHeader(tracks: [Track]) -> some View {

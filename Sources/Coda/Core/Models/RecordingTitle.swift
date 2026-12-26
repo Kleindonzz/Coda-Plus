@@ -102,6 +102,17 @@ struct RecordingTitle: Hashable, Sendable {
     /// A search query for catalogs that match keywords literally (Kugou finds
     /// "Summer 久石让" but nothing for "Summer 久石譲"): the title without
     /// brackets and the artists in Chinese script.
+    static func searchKeyword(title: String, artist: String) -> String {
+        var title = title.replacingOccurrences(of: #"[(（\[【〔][^)）\]】〕]*[)）\]】〕]"#, with: " ",
+                                                    options: .regularExpression)
+        if let dash = title.range(of: #"\s+[-–—－]\s+"#, options: .regularExpression) {
+            title = String(title[..<dash.lowerBound])
+        }
+        title = title.trimmingCharacters(in: .whitespaces)
+        return [title, RecordingArtistName.chineseScript(artist)]
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     static func searchKeyword(for track: Track) -> String {
         var title = track.name.replacingOccurrences(of: #"[(（\[【〔][^)）\]】〕]*[)）\]】〕]"#, with: " ",
                                                     options: .regularExpression)

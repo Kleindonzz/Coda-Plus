@@ -64,6 +64,7 @@ struct NowPlayingView: View {
     @State private var portraitPreparedLyricsTrackID: Int?
     @State private var portraitArtworkPageFrame: CGRect = .zero
     @State private var portraitControlsCollapsed = false
+    @State private var landscapePresented = false
     @State private var portraitControlsHeight: CGFloat = 320
     @State private var portraitControlsActivityGeneration = 0
     @State private var portraitControlsInteractionActive = false
@@ -95,7 +96,17 @@ struct NowPlayingView: View {
                 if usesPortraitLayout(size: geo.size) {
                     portraitLayout(size: geo.size)
                 } else {
+                    // Rotating an iPhone into landscape swaps the whole
+                    // layout subtree; fade it in instead of popping.
                     regularLayout(size: geo.size)
+                        .opacity(landscapePresented || reducePlayerMotion ? 1 : 0)
+                        .onAppear {
+                            landscapePresented = false
+                            withAnimation(.easeOut(duration: 0.28)) {
+                                landscapePresented = true
+                            }
+                        }
+                        .onDisappear { landscapePresented = false }
                 }
                 #else
                 if geo.size.width < WindowLayout.singleColumnPlayerWidth {
@@ -1393,6 +1404,9 @@ struct LyricMainText: View {
     let weight: Font.Weight
     let verbatim: Bool
     var inactiveOpacity: Double = 0.45
+    /// Duet lines take sides: the first singer and the chorus on the left,
+    /// the other singer on the right.
+    var alignment: NSTextAlignment = .left
 
     var body: some View {
         let words = line.words ?? []
@@ -1405,12 +1419,14 @@ struct LyricMainText: View {
         LyricText(
             line: line, size: size, weight: weight,
             color: .white.opacity(isActive && !wordTimed ? 1 : (verbatim ? min(inactiveOpacity, 0.25) : inactiveOpacity)),
+            alignment: alignment,
             coreTextLayout: wordTimed
         )
         .opacity(karaoke ? 0 : 1)
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: alignment == .right ? .topTrailing : .topLeading) {
             if karaoke {
-                ActiveKaraokeLyricText(line: line, words: words, size: size, weight: weight)
+                ActiveKaraokeLyricText(line: line, words: words, size: size, weight: weight,
+                                       alignment: alignment)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -1443,6 +1459,7 @@ private struct ActiveKaraokeLyricText: View {
     let words: [LyricWord]
     let size: CGFloat
     let weight: Font.Weight
+    var alignment: NSTextAlignment = .left
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
     @ObservedObject private var windowVisibility = MainWindowVisibility.shared
@@ -1467,10 +1484,13 @@ private struct ActiveKaraokeLyricText: View {
         // playback tick or re-lays out LazyVStack during a karaoke wipe.
         KaraokeLyricLine(
             line: line, words: words, size: size, weight: weight,
+            alignment: alignment,
             revision: cursor.seekRevision,
             playing: lyricsPresented && player.isPlaying && windowVisibility.isVisible && allowsAnimation
         )
-        .padding(-8) // Native drawing reserves room for glow and lifted ascenders.
+        // Native drawing reserves room for glow and lifted ascenders,
+        // scaled with the font size.
+        .padding(-KaraokeGlyphRenderer.glowInset(for: size))
     }
 }
 

@@ -52,9 +52,13 @@ struct OfflineAudioIdentity: Codable, Hashable {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// A file the user imported themselves, picked or dropped into the
+    /// downloads folder; its track ID is a negative content hash.
+    static let localSource = "local"
+
     /// Sources whose files count as downloads. NetEase and KuGou remain for
     /// files downloaded before downloads moved to custom sources.
-    static let downloadSources: Set<String> = ["netease", "kugou", CustomSourceDownload.source]
+    static let downloadSources: Set<String> = ["netease", "kugou", CustomSourceDownload.source, localSource]
 
     var scopeDirectory: String {
         SHA256.hash(data: Data(accountScope.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -63,13 +67,14 @@ struct OfflineAudioIdentity: Codable, Hashable {
 
 struct OfflineAudioDescriptor: Codable, Equatable {
     let identity: OfflineAudioIdentity
-    let byteCount: Int64
+    var byteCount: Int64
     let duration: TimeInterval
 
     func validate() throws {
         let validTrack = (identity.source == "netease" && identity.trackID > 0)
             || (identity.source == "kugou" && identity.trackID < 0 && identity.accountScope.hasPrefix("kugou:"))
             || (identity.source == CustomSourceDownload.source && identity.trackID != 0)
+            || (identity.source == OfflineAudioIdentity.localSource && identity.trackID < 0)
         // Custom sources report no checksum; size, decoding and duration still apply.
         let validChecksum = identity.source == CustomSourceDownload.source && identity.contentMD5.isEmpty
             || (identity.contentMD5.count == 32 && identity.contentMD5.allSatisfy({ $0.isASCII && $0.isHexDigit }))
@@ -88,12 +93,23 @@ struct OfflineAudioRecord: Codable {
     /// `partial` only appears in indexes written by earlier builds, which
     /// streamed audio into the store; it is retired on the next launch.
     enum State: String, Codable { case partial, verifying, complete, missing, deleting }
-    let descriptor: OfflineAudioDescriptor
+    /// Replaced when a re-download lands as a different representation of
+    /// the same song, and its byte count follows the file when tags are
+    /// embedded or the user edits the file in place.
+    var descriptor: OfflineAudioDescriptor
     var state: State = .verifying
     var retainedBy: Set<String> = []
     /// Orders the offline "recently played" list.
     var lastPlayed: Date?
     var verifiedModificationDate: Date?
+    /// The MD5 of the file as it last stood verified. The identity's own
+    /// checksum is empty for custom sources and stale after embedding, so
+    /// relinking a moved-back file and spotting duplicates use this.
+    var contentMD5: String?
+    /// The file's bytes changed outside a download — embedded tags or the
+    /// user's own edit — and were adopted after a decode check. Such a
+    /// file is never deleted by automatic cleanup.
+    var fileEdited: Bool?
     /// The song's name in the user-visible downloads folder (Documents on
     /// iOS). Absent for files kept in the private store, as earlier builds did.
     var fileName: String?

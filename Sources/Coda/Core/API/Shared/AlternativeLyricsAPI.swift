@@ -21,6 +21,9 @@ struct LyricsSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable
 
     static let automatic = Self(known: "automatic")
     static let amll = Self(known: "amll")
+    /// Lyrics embedded in the song's own downloaded/cached file (cloud-disk
+    /// songs included once a copy is local), or a sidecar beside a download.
+    static let embedded = Self(known: "embedded")
     static let netease = Self(provider: .netease)
     static let qqMusic = Self(provider: .qq)
     static let kugou = Self(provider: .kugou)
@@ -29,14 +32,14 @@ struct LyricsSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable
     static let lrclib = Self(known: "lrclib")
 
     /// Tie-breaking priority and default provider list when running without installed plugins (e.g. unit tests).
-    static let providers: [Self] = [.amll, .netease, .qqMusic, .kugou, .qishui, .bodian, .lrclib]
+    static let providers: [Self] = [.amll, .embedded, .netease, .qqMusic, .kugou, .qishui, .bodian, .lrclib]
 
     var id: String { rawValue }
 
     /// The music platform plugin behind this source, or `nil` for built-in modes / public databases.
     var provider: MusicProvider? {
         switch rawValue {
-        case "automatic", "amll", "lrclib": return nil
+        case "automatic", "amll", "embedded", "lrclib": return nil
         case "qqMusic": return .qq
         default: return MusicProvider(rawValue: rawValue)
         }
@@ -46,6 +49,7 @@ struct LyricsSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable
         switch rawValue {
         case "automatic": return "自动优选"
         case "amll": return "AMLL TTML"
+        case "embedded": return "内嵌歌词"
         case "lrclib": return "LRCLIB"
         default: return provider?.name ?? rawValue
         }
@@ -54,8 +58,8 @@ struct LyricsSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable
     /// Built-in public databases plus every active plugin (`enabled` or `matchOnly`) that provides `lyrics@1`.
     @MainActor
     static var activeProviders: [Self] {
-        var seen = Set<Self>([.amll, .lrclib])
-        var list: [Self] = [.amll]
+        var seen = Set<Self>([.amll, .embedded, .lrclib])
+        var list: [Self] = [.amll, .embedded]
         for provider in PluginManager.shared.lyricProviders {
             let source = Self(provider: provider)
             if seen.insert(source).inserted { list.append(source) }
@@ -136,6 +140,14 @@ enum AlternativeLyricsAPI {
                         onChecked: SourceCheck? = nil) async throws -> LyricsSelection {
         try Task.checkCancellation()
         if source == .automatic {
+            // The listener's own edit of the downloaded lyrics wins outright:
+            // no provider is asked, so nothing interim can replace it either.
+            if let edited = await EmbeddedLyrics.userEditedCandidate(for: track),
+               let selection = LyricsMatching.best([edited], for: track) {
+                try Task.checkCancellation()
+                await onChecked?(.embedded, true)
+                return selection
+            }
             if let cached = await LyricsSelectionCache.shared.value(for: track) {
                 for (checked, hasLyrics) in cached.checks { await onChecked?(checked, hasLyrics) }
                 return cached.selection
@@ -215,6 +227,11 @@ enum AlternativeLyricsAPI {
     static func candidates(track: Track, source: LyricsSource) async throws -> [LyricsCandidate] {
         try Task.checkCancellation()
         if source == .automatic { return [] }
+        if source == .embedded {
+            // No local copy, or it carries no synchronized lyrics: that is a
+            // settled "none", not a failure.
+            return await EmbeddedLyrics.candidate(for: track).map { [$0] } ?? []
+        }
         if source == .amll { return try await AMLLLyricsAPI.candidates(for: track) }
         if source == .lrclib { return try await lrclib(track) }
         guard let provider = source.provider else { return [] }

@@ -16,7 +16,10 @@ final class OfflineAudioDatabase {
         }
         sqlite3_busy_timeout(handle, 5_000)
         try execute("PRAGMA journal_mode=WAL")
-        try execute("PRAGMA synchronous=FULL")
+        // WAL + NORMAL survives an app crash; FULL fsynced every record
+        // save, which cost battery on bulk downloads for no extra safety
+        // against anything short of power loss mid-write.
+        try execute("PRAGMA synchronous=NORMAL")
         let version = try statement("PRAGMA user_version") { statement -> Int32 in
             guard sqlite3_step(statement) == SQLITE_ROW else { throw failure() }
             return sqlite3_column_int(statement, 0)
@@ -24,14 +27,23 @@ final class OfflineAudioDatabase {
         guard version <= 1 else { throw OfflineAudioError.database("Unsupported offline index version") }
         try execute("CREATE TABLE IF NOT EXISTS assets (id TEXT PRIMARY KEY, scope TEXT NOT NULL, track_id INTEGER NOT NULL, payload BLOB NOT NULL)")
         try execute("CREATE INDEX IF NOT EXISTS assets_track ON assets(scope, track_id)")
-        try execute("PRAGMA user_version=1")
+        if version < 1 {
+            // Migration from a pre-versioned index: merge any duplicate
+            // rows for one asset (keeping the last written) before the
+            // primary key starts enforcing uniqueness.
+            try execute("DELETE FROM assets WHERE rowid NOT IN (SELECT MAX(rowid) FROM assets GROUP BY id)")
+            try execute("PRAGMA user_version=1")
+        }
+        // Fold the write-ahead log back into the main file on open, so a
+        // long-lived -wal from an interrupted session does not linger.
+        try? execute("PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
     deinit { sqlite3_close(handle) }
 
     func save(_ record: OfflineAudioRecord) throws {
         let data = try JSONEncoder().encode(record)
-        try statement("INSERT INTO assets VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload") { stmt in
+        try statement("INSERT INTO assets VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET scope=excluded.scope, track_id=excluded.track_id, payload=excluded.payload") { stmt in
             try bind(record.id, to: stmt, at: 1)
             try bind(record.descriptor.identity.accountScope, to: stmt, at: 2)
             guard sqlite3_bind_int64(stmt, 3, Int64(record.descriptor.identity.trackID)) == SQLITE_OK else { throw failure() }

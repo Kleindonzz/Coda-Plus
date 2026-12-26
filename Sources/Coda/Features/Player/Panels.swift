@@ -178,7 +178,8 @@ struct QueuePanel: View {
                                 .padding(.top, Theme.Spacing.control)
                             ForEach(Array(upcoming.prefix(100).enumerated()),
                                     id: \.offset) { index, track in
-                                QueueRow(track: track, isCurrent: false, upcomingIndex: index)
+                                QueueRow(track: track, isCurrent: false, upcomingIndex: index,
+                                         upcomingIDs: upcoming.map(\.id))
                             }
                         }
                     }
@@ -241,13 +242,21 @@ private struct QueueRow: View {
     let track: Track
     let isCurrent: Bool
     var upcomingIndex: Int? = nil
+    /// Snapshot of the upcoming list, so a drop edits the rows it saw.
+    var upcomingIDs: [Int] = []
 
     private var player: PlayerService { .shared }
     @Environment(\.openDestination) private var openDestination
     @State private var isHovering = false
+    @State private var isDropTarget = false
 
     var body: some View {
         HStack(spacing: Theme.Spacing.small) {
+            #if os(macOS)
+            if let upcomingIndex {
+                dragHandle(index: upcomingIndex)
+            }
+            #endif
             Button {
                 guard !isCurrent else { return }
                 if let upcomingIndex { player.jumpToUpcoming(at: upcomingIndex, matching: track.id) }
@@ -305,6 +314,24 @@ private struct QueueRow: View {
         .background(.primary.opacity(isHovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: Theme.Radius.standard))
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
+        .overlay(alignment: .top) {
+            if isDropTarget {
+                Capsule().fill(Theme.accent).frame(height: 2)
+                    .padding(.horizontal, Theme.Spacing.small)
+            }
+        }
+        .dropDestination(for: String.self) { items, _ in
+            isDropTarget = false
+            guard let upcomingIndex, let source = items.first.flatMap(Int.init),
+                  source != upcomingIndex else { return false }
+            // `moveUpcoming` takes an insertion offset in the original
+            // list: dropping on a row below the source lands after it.
+            let destination = source < upcomingIndex ? upcomingIndex + 1 : upcomingIndex
+            return player.moveUpcoming(from: IndexSet(integer: source),
+                                       to: destination, matching: upcomingIDs)
+        } isTargeted: { targeted in
+            isDropTarget = targeted && upcomingIndex != nil
+        }
         .contextMenu {
             QueueTrackContextMenuItems(
                 track: track, isCurrent: isCurrent, upcomingIndex: upcomingIndex
@@ -314,6 +341,42 @@ private struct QueueRow: View {
             }
         }
     }
+
+    #if os(macOS)
+    /// Dragging starts from the handle only, so row clicks still play.
+    /// The preview is drawn on an opaque surface: the default snapshot of
+    /// the transparent row rendered as a black block while dragging.
+    private func dragHandle(index: Int) -> some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .frame(width: 18, height: 36)
+            .contentShape(Rectangle())
+            .draggable(String(index)) {
+                HStack(spacing: Theme.Spacing.control) {
+                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
+                        Text(track.name)
+                            .font(Theme.Typography.caption.weight(.medium))
+                            .lineLimit(1)
+                        Text(track.artistNames)
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, Theme.Spacing.small)
+                .padding(.vertical, Theme.Spacing.tight)
+                .frame(width: 280, alignment: .leading)
+                .background(Color(nsColor: .windowBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
+            }
+            .help("拖动排序")
+            .accessibilityLabel("拖动排序")
+    }
+    #endif
 }
 
 /// The queue rows' right-click menu, mirroring the song rows' actions

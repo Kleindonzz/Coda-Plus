@@ -71,6 +71,27 @@ struct Track: Codable, Hashable, Identifiable {
         case tns, fee, mv, no, cd, noCopyrightRcmd, pc, privilege
     }
 
+    /// A local file the user imported; its embedded tags named it and no
+    /// platform knows it. The ID is a negative content hash.
+    init(localID: Int, name: String, artists: [ArtistRef], album: AlbumRef,
+         durationMS: Int, trackNo: Int, disc: String?) {
+        id = localID
+        self.name = name
+        platformSong = nil
+        self.artists = artists
+        self.album = album
+        self.durationMS = durationMS
+        alias = []
+        transNames = []
+        fee = 0
+        mvID = 0
+        self.trackNo = trackNo
+        self.disc = disc
+        noCopyright = false
+        isCloud = false
+        embeddedPrivilege = nil
+    }
+
     init(id: Int, song: ProviderSong, artists: [ArtistRef], album: AlbumRef) {
         self.id = id
         name = song.name

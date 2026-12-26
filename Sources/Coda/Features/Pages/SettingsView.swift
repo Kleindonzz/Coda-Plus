@@ -206,6 +206,16 @@ private struct GeneralSettingsPage: View {
             } footer: {
                 Text("在屏幕上悬浮显示当前歌词，可拖动调整位置")
             }
+            Section {
+                Toggle("动态封面", isOn: $settings.motionCoverEnabled)
+                if settings.motionCoverEnabled {
+                    motionCoverNetworkPicker
+                }
+            } header: {
+                Text("实验性功能")
+            } footer: {
+                Text("用歌手与专辑名在 Apple Music 网页匹配动态封面，封面流居中的封面会自动播放。每张专辑的视频约 10 MB，仅下载一次，低数据模式下不下载。匹配不到时显示静态封面。")
+            }
         }
         .settingsPageTitle("外观")
         #else
@@ -218,18 +228,27 @@ private struct GeneralSettingsPage: View {
                     toggle("摇一摇切换横竖屏", detail: "开启系统竖排方向锁定时也可切换", isOn: $settings.shakeToRotate)
                 }
             }
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                Section {
-                    toggle("动态封面", detail: "用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示", isOn: $settings.motionCoverEnabled)
-                } header: {
-                    Text("实验性功能")
-                } footer: {
-                    Text("每张专辑的视频约 10 MB，仅下载一次，低数据模式下不下载。匹配不到时显示静态封面。")
+            Section {
+                toggle("动态封面", detail: "用歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面与封面流居中封面中自动播放", isOn: $settings.motionCoverEnabled)
+                if settings.motionCoverEnabled {
+                    motionCoverNetworkPicker
                 }
+            } header: {
+                Text("实验性功能")
+            } footer: {
+                Text("每张专辑的视频约 10 MB，仅下载一次，低数据模式下不下载。已下载的动态封面不受网络选项影响。匹配不到时显示静态封面。")
             }
         }
         .settingsPageTitle("通用")
         #endif
+    }
+
+    private var motionCoverNetworkPicker: some View {
+        Picker("动态封面使用网络", selection: $settings.motionCoverNetwork) {
+            ForEach(MotionCoverNetwork.allCases) { network in
+                Text(network.displayName).tag(network)
+            }
+        }
     }
 
     private var themePicker: some View {

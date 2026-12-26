@@ -5,8 +5,9 @@ struct HomeCoverShelf<Item: Identifiable, Card: View>: View {
     let items: [Item]
     var loading = HorizontalPageLoading()
     var cardWidth: CGFloat = Theme.Layout.cardSize
-    /// Cards stacked in each column.
-    var rows = 2
+    /// Cards stacked in each column. One row of cards by default; a caller
+    /// that wants a denser shelf can still ask for more.
+    var rows = 1
     @ViewBuilder let card: (Item) -> Card
 
     var body: some View {

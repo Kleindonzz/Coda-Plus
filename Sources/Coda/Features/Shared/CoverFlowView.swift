@@ -86,6 +86,8 @@ struct CoverFlowItem: Identifiable, Equatable {
     let subtitle: String
     let providers: [MusicProvider]
     let target: CoverFlowTarget
+    /// The album whose motion cover the centered card plays, when known.
+    var motionCover: MotionCoverLookup? = nil
 
     var coverURL: URL? { cover?.resizedImageURL(768) }
 }
@@ -112,6 +114,9 @@ struct CoverFlowView: View {
     @State private var motion = CoverFlowMotion()
     @State private var dragOrigin: CGFloat?
     @State private var isPlaced = false
+    @ObservedObject private var settings = SettingsManager.shared
+    /// The centered card's motion cover, once matched and downloaded.
+    @State private var motionCoverState: (itemID: String, url: URL)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
@@ -123,6 +128,8 @@ struct CoverFlowView: View {
             let geometry = CoverFlowGeometry(size: CGSize(width: proxy.size.width, height: max(1, proxy.size.height - bottomInset)))
             ZStack(alignment: .top) {
                 CoverFlowStage(position: position, showsControls: showsControls, items: items, geometry: geometry, motion: motion, floor: floor,
+                               motionItemID: motionCover?.itemID, motionURL: motionCover?.url,
+                               motionPlaying: showsControls && dragOrigin == nil && isVisible,
                                onPlay: { index in if items.indices.contains(index) { onPlay(items[index]) } },
                                onTap: tap)
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
@@ -157,6 +164,7 @@ struct CoverFlowView: View {
             }
         }
         .onChange(of: items) { _ in place() }
+        .task(id: motionRequest + (dragOrigin == nil ? "" : "|drag")) { await loadMotionCover() }
         .accessibilityElement(children: .contain)
         .accessibilityAdjustableAction { direction in
             move(to: motion.target.rounded() + (direction == .increment ? 1 : -1))
@@ -190,6 +198,38 @@ struct CoverFlowView: View {
     }
 
     private var selected: CoverFlowItem? { items.indices.contains(selectedIndex) ? items[selectedIndex] : items.first }
+
+    /// What the centered card would play: the setting, reduced motion, and
+    /// the card itself. A change restarts the settle wait below.
+    private var motionRequest: String {
+        guard settings.motionCoverEnabled, !reduceMotion, showsControls,
+              let item = selected, item.motionCover != nil else { return "" }
+        return item.id
+    }
+
+    private var motionCover: (itemID: String, url: URL)? {
+        guard let motionCoverState, motionCoverState.itemID == motionRequest,
+              !motionRequest.isEmpty else { return nil }
+        return motionCoverState
+    }
+
+    /// The centered cover plays its album's motion artwork automatically,
+    /// once the row has settled on it: coasting past covers neither mounts
+    /// a player nor starts a download for each of them.
+    private func loadMotionCover() async {
+        let request = motionRequest
+        guard !request.isEmpty, let item = selected, item.id == request,
+              let lookup = item.motionCover else {
+            motionCoverState = nil
+            return
+        }
+        if motionCoverState?.itemID != request { motionCoverState = nil }
+        do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+        guard !Task.isCancelled, motionRequest == request, dragOrigin == nil else { return }
+        guard let url = await MotionCoverStore.shared.video(for: lookup) else { return }
+        guard !Task.isCancelled, motionRequest == request else { return }
+        motionCoverState = (request, url)
+    }
 
     /// Follows the row frame by frame, coasting included, naming each cover as it passes
     /// the center rather than the one the coast will end on.
@@ -371,6 +411,10 @@ private struct CoverFlowStage: View, Animatable {
     let geometry: CoverFlowGeometry
     let motion: CoverFlowMotion
     let floor: CGFloat
+    /// The centered card's motion cover, when it has one ready.
+    let motionItemID: String?
+    let motionURL: URL?
+    let motionPlaying: Bool
     let onPlay: (Int) -> Void
     let onTap: (Int) -> Void
 
@@ -388,6 +432,15 @@ private struct CoverFlowStage: View, Animatable {
                 let distance = CGFloat(entry.index) - position
                 CoverFlowCover(item: entry.item, side: geometry.side, floor: floor)
                     .equatable()
+                    .overlay {
+                        // The centered cover's motion artwork, face and
+                        // reflection over the still cover; it pauses as soon
+                        // as the row moves off center.
+                        if entry.item.id == motionItemID, let motionURL, abs(distance) < 0.5 {
+                            MotionCoverFace(url: motionURL, side: geometry.side, floor: floor,
+                                            playing: motionPlaying && abs(distance) < 0.08)
+                        }
+                    }
                     .overlay(Color(white: floor).opacity(geometry.dimming(distance)).allowsHitTesting(false))
                     // Touches go through the turn as well, so overlapping covers take their own.
                     .contentShape(Rectangle())

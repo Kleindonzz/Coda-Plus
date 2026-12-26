@@ -13,11 +13,16 @@ struct LyricsCandidate {
     /// Found by the track's own id in that catalog (Netease id, QQ mid, Qishui
     /// track id, Kugou hash), so its recording identity is certain.
     var matchedByID = false
+    /// The listener's own edit of the downloaded lyrics (a sidecar file, or
+    /// embedded lyrics changed after the download). It outranks every
+    /// provider and automatic selection never replaces it.
+    var userEdited = false
 }
 
 struct LyricsSelection {
     let source: LyricsSource
     let response: LyricResponse
+    var userEdited = false
 }
 
 /// Picks the lyrics for a track: which provider's hit is the same recording
@@ -87,6 +92,8 @@ enum LyricsMatching {
         // AMLL TTML is reviewed by hand and carries vocalists and background
         // vocals no other source has; it wins over equally matched platforms.
         let curated: Double = candidate.response.ttml != nil ? 4 : 0
+        // The listener's own edit is not a quality contest.
+        if candidate.userEdited { return 1_000 + quality + curated }
         if candidate.matchedByID { return 100 + quality + curated }
         guard let metadata = metadataScore(title: candidate.title, artists: candidate.artists, album: candidate.album,
                                            duration: candidate.duration, track: track,
@@ -112,6 +119,11 @@ enum LyricsMatching {
             guard let score = score(candidate, for: track, instrumental: instrumental) else { return nil }
             return (candidate, score, instrumental())
         }
+        // The listener's edit wins even when it says the song is instrumental.
+        if let edited = scored.first(where: { $0.candidate.userEdited }) {
+            return LyricsSelection(source: edited.candidate.source, response: edited.candidate.response,
+                                   userEdited: true)
+        }
         if let native = scored.first(where: { $0.candidate.matchedByID && $0.instrumental }) {
             return LyricsSelection(source: native.candidate.source, response: native.candidate.response)
         }
@@ -124,7 +136,10 @@ enum LyricsMatching {
             return lhs.candidate.id < rhs.candidate.id
         }
         let chosen = ranked.first { !$0.instrumental } ?? ranked.first
-        return chosen.map { LyricsSelection(source: $0.candidate.source, response: $0.candidate.response) }
+        return chosen.map {
+            LyricsSelection(source: $0.candidate.source, response: $0.candidate.response,
+                            userEdited: $0.candidate.userEdited)
+        }
     }
 }
 

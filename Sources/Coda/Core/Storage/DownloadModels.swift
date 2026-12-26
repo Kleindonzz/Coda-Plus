@@ -48,6 +48,13 @@ struct DownloadJob: Codable, Identifiable {
     var expectedBytes: Int64 = 0
     var errorMessage: String?
     var metadataPending = true
+    /// The tag set last embedded into the downloaded file (or last failed
+    /// to embed), so backfill rewrites only when the tags should change.
+    var embeddedMetadataFingerprint: String?
+    /// Cheap fingerprint of the embedding inputs (track, kept lyrics and
+    /// artwork stamps, album year), so a library scan can tell nothing
+    /// changed without reading every downloaded file.
+    var embeddedInputFingerprint: String?
     var retries = 0
     /// The source the user picked for this song; nil lets every source race.
     var pin: CustomSourcePin?

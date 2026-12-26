@@ -416,7 +416,8 @@ struct MainWindow: View {
                     isSongListPage: isSongListCoverFlowPage,
                     showsSettingsButton: !isShowingSettings,
                     onToggleCoverFlow: toggleCoverFlow,
-                    onOpenSettings: openSettings
+                    onOpenSettings: openSettings,
+                    onOpenSearch: openSearch
                 )
             } bottom: {
                 if compactWindowLayout {
@@ -472,7 +473,8 @@ struct MainWindow: View {
                 trailingInset: trailingInset,
                 onBack: goBack,
                 onToggleCoverFlow: toggleCoverFlow,
-                onOpenSettings: openSettings
+                onOpenSettings: openSettings,
+                onOpenSearch: openSearch
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
@@ -758,6 +760,18 @@ struct MainWindow: View {
         }
     }
 
+    /// Wide-layout top-bar search shortcut: jump to 探索 and focus its field
+    /// (macOS; on iPad the field focuses on tap so no keyboard pops up).
+    private func openSearch() {
+        if isCoverFlowUp {
+            slide(forward: false) { applyShortcut(.tab(.search)) }
+            pagerTab = selectedTab
+        } else {
+            openShortcut(.tab(.search))
+        }
+        searchFocusRequested = true
+    }
+
     private func openSettings() {
         guard !isShowingSettings else { return }
         if isCoverFlowUp {
@@ -848,6 +862,8 @@ struct MainWindow: View {
                 openShortcut(.library(.downloaded))
             case .playlist(let id):
                 pushOnActiveTab(.playlist(id))
+            case .codaPlaylist(let id):
+                pushOnActiveTab(.codaPlaylist(id))
             case .daily:
                 pushOnActiveTab(.daily)
             case .likedSongs, .settings, .fm:
@@ -1270,6 +1286,9 @@ struct SidebarDestinationView: View {
             CloudView()
         case .playlist(let id):
             PlaylistDetailView(playlistID: id, onDeleted: onPlaylistDeleted)
+                .id(id)
+        case .codaPlaylist(let id):
+            CodaPlaylistView(playlistID: id)
                 .id(id)
         }
     }

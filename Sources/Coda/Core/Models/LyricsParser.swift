@@ -23,6 +23,10 @@ struct LyricLine: Identifiable, Hashable {
     /// Background vocals sung alongside this line (TTML `x-bg`), shown
     /// smaller under the main text.
     var background: LyricBackground?
+    /// Who sings this line, when the lyrics say so (TTML `ttm:agent`, or a
+    /// duet label such as 男：/女：/合： in the LRC). Nil when unannotated:
+    /// such lines are never pushed to a side.
+    var agent: LyricAgent? = nil
 }
 
 struct LyricBackground: Hashable {
@@ -54,6 +58,13 @@ struct ParsedLyrics: Hashable {
     }
 
     var isEmpty: Bool { lines.isEmpty }
+
+    /// Whether the lyrics annotate at least two singers, so lines can take
+    /// sides: the first singer and the chorus on the left, the other singer
+    /// on the right. One annotated singer (or none) stays left throughout.
+    var hasDuetAgents: Bool {
+        Set(lines.compactMap(\.agent).filter { $0.kind == .person }.map(\.identifier)).count >= 2
+    }
 
     /// The playback timeline handles lyric lookup, including overlapping vocals.
     func activeIndex(at time: TimeInterval) -> Int? {
@@ -88,7 +99,8 @@ enum LyricsParser {
             words: words(line.syllables),
             background: line.backgroundVocal.map {
                 LyricBackground(text: $0.text, words: words($0.syllables), translation: $0.translation)
-            })
+            },
+            agent: line.agent)
     }
 
     /// Credit and notice lines ("作词：X", "Producer: Y", "Lyrics by Z",

@@ -40,6 +40,10 @@ final class AudioPlaybackEngine {
     private var wantsPlayback = false
     private var clockTask: Task<Void, Never>?
     private var outputVolume: Float = 1
+    /// Fade-in gain (0…1) multiplied into `outputVolume`, so starting or
+    /// resuming never hits the listener with a full-level transient.
+    private var fadeGain: Float = 1
+    private var fadeTask: Task<Void, Never>?
 
     private var decks: [AudioPlaybackDeck] { controller.decks }
     private var activeDeck: AudioPlaybackDeck { controller.activeDeck }
@@ -89,7 +93,36 @@ final class AudioPlaybackEngine {
         get { outputVolume }
         set {
             outputVolume = newValue
-            controller.setVolume(Double(newValue))
+            applyVolume()
+        }
+    }
+
+    private func applyVolume() {
+        controller.setVolume(Double(outputVolume * fadeGain))
+    }
+
+    /// Smoothstep ramp from silence; a new ramp replaces the old one.
+    private func fadeIn(duration: TimeInterval = 0.35) {
+        fadeTask?.cancel()
+        fadeGain = 0
+        applyVolume()
+        fadeTask = Task { @MainActor [weak self] in
+            // Hold silence while the deck buffers; ramp once it is audible,
+            // otherwise a slow load would spend the fade before any sound.
+            for _ in 0..<200 {
+                guard !Task.isCancelled, let self else { return }
+                if self.activeDeck.state == .playing { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled, let self else { return }
+            let steps = 14
+            for step in 1...steps {
+                try? await Task.sleep(for: .milliseconds(Int(duration * 1000) / steps))
+                guard !Task.isCancelled, let self else { return }
+                let t = Float(step) / Float(steps)
+                self.fadeGain = t * t * (3 - 2 * t)
+                self.applyVolume()
+            }
         }
     }
 
@@ -98,13 +131,16 @@ final class AudioPlaybackEngine {
               startTimeout: TimeInterval? = nil) async -> Bool {
         controller.cancel(wantsPlayback: false)
         wantsPlayback = autoplay
-        startClock()
+        if autoplay { fadeIn() } else { fadeTask?.cancel(); fadeGain = 1; applyVolume() }
+        if autoplay { startClock() }
         return await activeDeck.load(source, identifier: identifier, startAt: startAt, autoplay: autoplay,
                                      bufferDuration: bufferDuration, startTimeout: startTimeout)
     }
 
     func play() {
+        let wasPlaying = activeDeck.state == .playing
         wantsPlayback = true
+        if !wasPlaying { fadeIn() }
         activeDeck.play()
         controller.resumeIncomingIfNeeded()
         startClock()
@@ -112,17 +148,30 @@ final class AudioPlaybackEngine {
 
     func pause() {
         wantsPlayback = false
+        fadeTask?.cancel()
+        fadeGain = 1
+        applyVolume()
         controller.pauseAll()
+        // No hand-over can start while paused; stop the 100ms poll so a
+        // paused player costs no wakeups (heat/battery).
+        clockTask?.cancel()
+        clockTask = nil
     }
 
     func seek(to seconds: TimeInterval) {
         cancelAutoMix()
+        // A short ramp after a jump keeps the new position from clicking in
+        // at full level; paused seeks stay silent anyway.
+        if activeDeck.state == .playing { fadeIn(duration: 0.12) }
         activeDeck.seek(to: seconds)
     }
 
     /// Drops both decks; the next load starts on a clean engine.
     func clear() {
         wantsPlayback = false
+        fadeTask?.cancel()
+        fadeGain = 1
+        applyVolume()
         controller.reset()
         clockTask?.cancel()
         clockTask = nil

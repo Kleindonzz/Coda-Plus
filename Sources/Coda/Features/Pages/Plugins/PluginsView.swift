@@ -191,10 +191,20 @@ struct PluginsView: View {
                         }
                     }
                 }
+                #if os(iOS)
+                // Last rows must clear the floating player/tab chrome;
+                // the macOS form style already adds its own spacer.
+                Section {
+                    PlayerClearanceSpacer()
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+                #endif
             }
             .pageFormRows()
         }
         .pageFormStyle()
+        .nativeTabBarScrolling()
         .navigationTitle("插件")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

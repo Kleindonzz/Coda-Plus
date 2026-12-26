@@ -30,7 +30,12 @@ struct IOSSystemVolumeSlider: View {
             observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) {
                 [weak self] _, _ in
                 DispatchQueue.main.async { [weak self] in
-                    self?.fraction = Double(AVAudioSession.sharedInstance().outputVolume)
+                    guard let self else { return }
+                    // The icon only has a few levels; publishing every
+                    // drag tick rebuilt the whole slider and made it lag.
+                    let value = Double(AVAudioSession.sharedInstance().outputVolume)
+                    let bucket: Double = value <= 0.001 ? 0 : value < 0.35 ? 0.2 : value < 0.7 ? 0.55 : 1
+                    if self.fraction != bucket { self.fraction = bucket }
                 }
             }
         }
@@ -72,6 +77,7 @@ struct IOSSystemVolumeSlider: View {
         private weak var trackedSlider: UISlider?
         private var volumeObservation: NSKeyValueObservation?
         private var lastSliderChange = Date.distantPast
+        private var railUpdateScheduled = false
 
         init(trackHeight: CGFloat) {
             self.trackHeight = trackHeight
@@ -90,7 +96,7 @@ struct IOSSystemVolumeSlider: View {
             applyStyle(trackHeight: trackHeight)
             volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) {
                 [weak self] _, _ in
-                DispatchQueue.main.async { self?.updateRail() }
+                DispatchQueue.main.async { self?.scheduleRailUpdate() }
             }
         }
 
@@ -136,7 +142,18 @@ struct IOSSystemVolumeSlider: View {
 
         @objc private func sliderValueChanged() {
             lastSliderChange = Date()
-            updateRail()
+            scheduleRailUpdate()
+        }
+
+        /// One rail redraw per run-loop turn, however many volume events
+        /// a drag produces.
+        private func scheduleRailUpdate() {
+            guard !railUpdateScheduled else { return }
+            railUpdateScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                self?.railUpdateScheduled = false
+                self?.updateRail()
+            }
         }
 
         private func updateRail() {

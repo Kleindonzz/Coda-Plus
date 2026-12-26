@@ -1,6 +1,10 @@
-#if os(iOS)
 import AVFoundation
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+#if os(iOS)
 
 /// A motion cover on disk and the colour the page continues in below it.
 struct MotionCover: Equatable {
@@ -113,13 +117,49 @@ struct NowPlayingMotionCover: View {
         .accessibilityHidden(true)
     }
 }
+#endif
 
-private struct LoopingVideo: UIViewRepresentable {
+/// A motion cover standing on Cover Flow's floor: the video face and its
+/// reflection, sharing one player. Only the centered cover mounts this.
+struct MotionCoverFace: View {
+    let url: URL
+    let side: CGFloat
+    let floor: CGFloat
+    let playing: Bool
+
+    var body: some View {
+        LoopingVideo(url: url, playing: playing, reflected: true, onReady: {})
+            .frame(width: side, height: side * (1 + CoverFlowGeometry.reflectionRatio) + 1)
+            .overlay(alignment: .bottom) {
+                // The floor fades the reflection out, as it does a still cover.
+                LinearGradient(stops: CoverFlowReflection.stops.map {
+                                   .init(color: Color(white: floor).opacity($0.opacity), location: $0.location)
+                               },
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: side * CoverFlowGeometry.reflectionRatio)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct LoopingVideo: PlatformViewRepresentable {
     let url: URL
     let playing: Bool
+    var reflected = false
     let onReady: () -> Void
 
-    func makeUIView(context: Context) -> LoopingVideoView { LoopingVideoView(url: url) }
+    #if os(macOS)
+    func makeNSView(context: Context) -> LoopingVideoView { LoopingVideoView(url: url, reflected: reflected) }
+
+    func updateNSView(_ view: LoopingVideoView, context: Context) {
+        view.onReady = onReady
+        view.playing = playing
+    }
+
+    static func dismantleNSView(_ view: LoopingVideoView, coordinator: ()) { view.stop() }
+    #else
+    func makeUIView(context: Context) -> LoopingVideoView { LoopingVideoView(url: url, reflected: reflected) }
 
     func updateUIView(_ view: LoopingVideoView, context: Context) {
         view.onReady = onReady
@@ -127,38 +167,67 @@ private struct LoopingVideo: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: LoopingVideoView, coordinator: ()) { view.stop() }
+    #endif
 }
 
 /// A silent looping video that keeps out of the app's own playback: no sound,
-/// no AirPlay video, and no hold on the screen's auto-lock.
+/// no AirPlay video, and no hold on the screen's auto-lock. With `reflected`
+/// a second layer mirrors the face into Cover Flow's floor, sharing the one
+/// player so the reflection never drifts from the face.
+#if os(iOS)
 final class LoopingVideoView: UIView {
-    override static var layerClass: AnyClass { AVPlayerLayer.self }
-
+#else
+final class LoopingVideoView: NSView {
+#endif
     var onReady: () -> Void = {}
     var playing = false { didSet { if playing != oldValue { apply() } } }
 
     private let player = AVQueuePlayer()
     private var looper: AVPlayerLooper?
+    private let faceLayer = AVPlayerLayer()
+    private var reflectionClip: CALayer?
+    private var reflectionLayer: AVPlayerLayer?
     private var readiness: NSKeyValueObservation?
     private var activation: NSObjectProtocol?
 
-    init(url: URL) {
+    init(url: URL, reflected: Bool = false) {
         super.init(frame: .zero)
         player.isMuted = true
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.audiovisualBackgroundPlaybackPolicy = .pauses
         looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
-        let layer = layer as! AVPlayerLayer
-        layer.videoGravity = .resizeAspectFill
-        layer.player = player
-        readiness = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+        #if os(macOS)
+        wantsLayer = true
+        #endif
+        faceLayer.videoGravity = .resizeAspectFill
+        faceLayer.player = player
+        layer?.addSublayer(faceLayer)
+        if reflected {
+            let clip = CALayer()
+            clip.masksToBounds = true
+            let reflection = AVPlayerLayer()
+            reflection.videoGravity = .resizeAspectFill
+            reflection.player = player
+            // Flipped in place: its top edge shows the face's bottom.
+            reflection.transform = CATransform3DMakeScale(1, -1, 1)
+            clip.addSublayer(reflection)
+            layer?.addSublayer(clip)
+            reflectionClip = clip
+            reflectionLayer = reflection
+        }
+        readiness = faceLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
             guard layer.isReadyForDisplay else { return }
             DispatchQueue.main.async { self?.onReady() }
         }
         // The system pauses video players in the background and leaves them so.
+        #if os(iOS)
+        let name = UIApplication.didBecomeActiveNotification
+        #else
+        let name = NSApplication.didBecomeActiveNotification
+        #endif
         activation = NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            forName: name, object: nil, queue: .main) { [weak self] _ in
             self?.apply()
         }
     }
@@ -167,13 +236,48 @@ final class LoopingVideoView: UIView {
 
     deinit { if let activation { NotificationCenter.default.removeObserver(activation) } }
 
+    #if os(iOS)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutLayers()
+    }
+    #else
+    override func layout() {
+        super.layout()
+        layoutLayers()
+    }
+    #endif
+
+    private func layoutLayers() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let reflectionClip, let reflectionLayer {
+            let side = bounds.width
+            let reflectionHeight = max(0, bounds.height - side - 1)
+            #if os(iOS)
+            faceLayer.frame = CGRect(x: 0, y: 0, width: side, height: side)
+            reflectionClip.frame = CGRect(x: 0, y: side + 1, width: side, height: reflectionHeight)
+            reflectionLayer.frame = CGRect(x: 0, y: 0, width: side, height: side)
+            #else
+            // AppKit layers grow from the bottom; the face sits on top.
+            faceLayer.frame = CGRect(x: 0, y: reflectionHeight + 1, width: side, height: side)
+            reflectionClip.frame = CGRect(x: 0, y: 0, width: side, height: reflectionHeight)
+            reflectionLayer.frame = CGRect(x: 0, y: reflectionHeight - side, width: side, height: side)
+            #endif
+        } else {
+            faceLayer.frame = bounds
+        }
+        CATransaction.commit()
+    }
+
     private func apply() { playing ? player.play() : player.pause() }
 
     func stop() {
         looper?.disableLooping()
         player.pause()
         player.removeAllItems()
-        (layer as? AVPlayerLayer)?.player = nil
+        faceLayer.player = nil
+        reflectionLayer?.player = nil
     }
 }
-#endif

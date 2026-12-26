@@ -239,10 +239,20 @@ final class PlayerService: ObservableObject {
     }
     @Published var volume: Float = 1 {
         didSet {
+            guard volume != oldValue else { return }
             engine.volume = volume
-            UserDefaults.standard.set(volume, forKey: "player.volume")
+            // Persisting on every drag tick made the volume slider stutter;
+            // write once the value settles.
+            volumePersistTask?.cancel()
+            let settled = volume
+            volumePersistTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                UserDefaults.standard.set(settled, forKey: "player.volume")
+            }
         }
     }
+    private var volumePersistTask: Task<Void, Never>?
 
     @Published private(set) var isFMMode = false
     /// The QQ listening mode FM is playing; nil is the regular FM feed.
@@ -2262,7 +2272,10 @@ final class PlayerService: ObservableObject {
             guard !Task.isCancelled, isCurrent() else { return }
             showStoredLyrics(stored, source: source)
             showedStored = stored.response != nil
-            if offline || stored.isFresh(activeProviders: activeProviders) { return }
+            // A user-edited copy is re-read from its file even when fresh, so
+            // a further edit shows; automatic selection returns it without
+            // asking providers, and nothing else can overwrite it.
+            if offline || (stored.isFresh(activeProviders: activeProviders) && stored.userEdited != true) { return }
         }
         let checks = LyricsSourceChecks()
         do {
