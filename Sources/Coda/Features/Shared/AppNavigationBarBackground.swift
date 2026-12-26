@@ -181,8 +181,7 @@ private struct AppRootNavigationTitle: ViewModifier {
             // automatic background on pushed pages would draw the
             // system's flat material + bottom separator line over
             // the gradient frost.
-            .toolbarBackground(phoneLayout.isEnabled && !phoneLandscapeChrome ? .hidden : .automatic,
-                               for: .navigationBar)
+            .compatNavigationBarBackgroundHidden(phoneLayout.isEnabled && !phoneLandscapeChrome)
             #else
             .navigationTitle(compactWindowLayout ? "" : title)
             .toolbar {
@@ -213,8 +212,7 @@ private struct AppNavigationBarBackground: ViewModifier {
             #if os(iOS)
             .toolbarRole(.navigationStack)
             .toolbar(phoneLayout.isEnabled && !phoneLandscapeChrome ? .visible : .hidden, for: .navigationBar)
-            .toolbarBackground(phoneLayout.isEnabled && !phoneLandscapeChrome ? .hidden : .automatic,
-                               for: .navigationBar)
+            .compatNavigationBarBackgroundHidden(phoneLayout.isEnabled && !phoneLandscapeChrome)
             .modifier(PhoneNavigationGlass(backgroundColor: pageBackground))
             #else
             // MainWindowConfigurator controls NSToolbar visibility. Hiding the
@@ -257,16 +255,18 @@ private struct AppNavigationBarBackground: ViewModifier {
 }
 
 #if os(iOS)
-/// Decorate the system bar on older releases; UIKit still owns layout,
-/// titles, buttons, scroll-edge transitions and the back gesture.
+/// Decorate the system bar on every release, iOS 26 included: SwiftUI's
+/// toolbar-background preference alone did not stop the system bar from
+/// drawing its material and bottom separator line there, so the bar is
+/// also made fully transparent in UIKit. UIKit still owns layout,
+/// titles, buttons and the back gesture.
 private struct PhoneNavigationGlass: ViewModifier {
     let backgroundColor: Color?
     var phoneLayout = PhonePageLayout()
     @ViewBuilder
     func body(content: Content) -> some View {
         if phoneLayout.isEnabled {
-            if #available(iOS 26.0, *) { content }
-            else { content.background(LegacyPhoneNavigationGlass(backgroundColor: backgroundColor)) }
+            content.background(LegacyPhoneNavigationGlass(backgroundColor: backgroundColor))
         } else { content }
     }
 }
@@ -321,11 +321,20 @@ private final class NavigationGlassController: UIViewController {
         // top) replaces the flat ultra-thin material this used to set.
         let appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()
+        appearance.backgroundColor = .clear
+        appearance.backgroundEffect = nil
         appearance.shadowColor = .clear
+        appearance.shadowImage = UIImage()
         bar.standardAppearance = appearance
         bar.scrollEdgeAppearance = appearance
         bar.compactAppearance = appearance
         bar.compactScrollEdgeAppearance = appearance
+        // Legacy properties too: a leftover shadow/background image is
+        // the other way the bar draws a separator line at its bottom.
+        bar.shadowImage = UIImage()
+        bar.setBackgroundImage(UIImage(), for: .default)
+        bar.backgroundColor = .clear
+        bar.isTranslucent = true
     }
 }
 

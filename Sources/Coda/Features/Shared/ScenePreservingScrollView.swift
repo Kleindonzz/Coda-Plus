@@ -112,6 +112,9 @@ struct ScenePreservingScrollView<Content: View>: View {
         // below they never fired and the chrome never collapsed.
         .modifier(ChromeCollapseScrollReporter(
             enabled: isPrimaryContent && axes == .vertical, state: chromeCollapse))
+        // No system scroll edge band under the bar: the gradient frost
+        // below is the only top blur, fading to zero with zero tint.
+        .compatHiddenTopScrollEdgeEffect()
         #endif
         #if os(iOS)
         // Gradient frost over the top/navigation area once scrolled:
@@ -255,6 +258,11 @@ private struct NativeTabBarScrollingModifier: ViewModifier {
     @State private var topFrostProgress: CGFloat = 0
     func body(content: Content) -> some View {
         content
+            // Same as scroll pages: no system scroll edge band and a
+            // fully transparent bar, including in sheets that never
+            // pass through `appNavigationBarBackground()`.
+            .compatHiddenTopScrollEdgeEffect()
+            .compatNavigationBarBackgroundHidden(phoneLayout.isEnabled)
             .background(NativeTabBarScrollProbe(topFrostProgress: $topFrostProgress))
             .overlay(alignment: .top) {
                 // List/Form pages get the same gradient top frost:
@@ -425,6 +433,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
             var ancestor = superview
             while let view = ancestor {
                 if let scroll = view as? UIScrollView {
+                    hideTopScrollEdgeEffect(scroll)
                     position?.attach(scroll)
                     registerPrimaryScrollView(scroll)
                     reportCollapse(from: scroll)
@@ -432,6 +441,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
                 }
                 if searchesDescendants {
                     if let scroll = verticalScrollView(in: view) {
+                        hideTopScrollEdgeEffect(scroll)
                         registerPrimaryScrollView(scroll)
                         reportCollapse(from: scroll)
                         return
@@ -441,6 +451,19 @@ private struct SceneScrollProbe: UIViewRepresentable {
                     if view.next is UIViewController { return }
                 }
                 ancestor = view.superview
+            }
+        }
+
+        /// Top edge only: iOS 26's automatic scroll edge effect draws
+        /// its own blur/tint band under the navigation bar, whose
+        /// bottom edge is the hard dividing line at the bar's bottom.
+        /// The page's gradient frost is the only top blur. Set on the
+        /// UIKit scroll view itself as well as via SwiftUI, since
+        /// List/Form scroll views are not always reached by the
+        /// SwiftUI modifier. Bottom/left/right effects untouched.
+        private func hideTopScrollEdgeEffect(_ scroll: UIScrollView) {
+            if #available(iOS 26.0, *) {
+                scroll.topEdgeEffect.isHidden = true
             }
         }
 

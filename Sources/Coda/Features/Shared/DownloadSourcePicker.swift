@@ -48,6 +48,7 @@ struct DownloadSourcePicker: View {
             }
             .pageFormRows()
             .pageFormStyle()
+            .nativeTabBarScrolling()
             .navigationTitle("选择下载音源")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

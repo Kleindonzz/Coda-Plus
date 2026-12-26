@@ -108,6 +108,7 @@ struct PlaybackSourcePicker: View {
             }
             .pageFormRows()
             .pageFormStyle()
+            .nativeTabBarScrolling()
             .navigationTitle("音源优选")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

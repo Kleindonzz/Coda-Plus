@@ -52,6 +52,7 @@ struct PlaylistTransferSheet: View {
                     }
                 }
             }
+            .nativeTabBarScrolling()
             .navigationTitle("流转歌曲")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

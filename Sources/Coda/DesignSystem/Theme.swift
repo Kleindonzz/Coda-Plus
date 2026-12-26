@@ -241,6 +241,42 @@ extension View {
         #endif
     }
 
+    /// Navigation-bar background fully transparent (zero opacity) or
+    /// system automatic. `toolbarBackgroundVisibility` (iOS 18+) is the
+    /// spelling current systems honor; the older `toolbarBackground`
+    /// preference alone left the iOS 26 bar drawing its own material
+    /// and bottom separator over the page's gradient frost.
+    @ViewBuilder
+    func compatNavigationBarBackgroundHidden(_ hidden: Bool) -> some View {
+        #if os(iOS)
+        if #available(iOS 18.0, *) {
+            toolbarBackgroundVisibility(hidden ? .hidden : .automatic, for: .navigationBar)
+        } else {
+            toolbarBackground(hidden ? .hidden : .automatic, for: .navigationBar)
+        }
+        #else
+        self
+        #endif
+    }
+
+    /// Disable the system's iOS 26 scroll edge effect at the top: it
+    /// draws its own blur band under the navigation bar whose bottom
+    /// edge reads as a hard dividing line (~120pt, the bar's bottom),
+    /// duplicating the page's gradient frost, which already fades
+    /// blur to zero with zero tint. No-op before iOS 26.
+    @ViewBuilder
+    func compatHiddenTopScrollEdgeEffect() -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
     /// Native glass on new systems, with the same fallback recipe across devices.
     func compatGlass(interactive: Bool = false, in shape: some Shape) -> some View {
         modifier(CompatibleGlassSurface(shape: shape, interactive: interactive))
