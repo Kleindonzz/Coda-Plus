@@ -1688,8 +1688,9 @@ struct NowPlayingTrackMoreMenu: View {
         }
     }
 
+    /// Also used as the iOS player bar's long-press context menu.
     @ViewBuilder
-    private var menuContents: some View {
+    var menuContents: some View {
         if usesPortraitStyle {
             portraitMenuContents
         } else {

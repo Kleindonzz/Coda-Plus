@@ -66,7 +66,7 @@ struct PlaylistDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var searchFocused = false
     /// Mirrored from the player so this page need not observe its progress ticks.
-    @State private var currentTrackID: Int?
+    @State private var currentTrack: Track?
     @State private var locatedTrackIndex: Int?
     @State private var highlightTask: Task<Void, Never>?
     #if os(iOS)
@@ -145,8 +145,8 @@ struct PlaylistDetailView: View {
                     await loadPlaylist(force: $0)
                 }
                 .onReceive(player.$currentTrack) { track in
-                    guard currentTrackID != track?.id else { return }
-                    currentTrackID = track?.id
+                    guard currentTrack?.id != track?.id else { return }
+                    currentTrack = track
                     locatedTrackIndex = nil
                 }
                 .onChange(of: model.filter) { _ in clearStaleLocatedIndex() }
@@ -171,20 +171,30 @@ struct PlaylistDetailView: View {
     /// Shown only while the playing song is in this playlist's loaded tracks.
     @ViewBuilder
     private func locateCurrentTrackButton(proxy: ScrollViewProxy) -> some View {
-        if let currentTrackID,
+        if let currentTrack,
            model.loadedScope == account.offlineScope,
-           model.orderedTracks.contains(where: { $0.id == currentTrackID }) {
+           let match = model.orderedTracks.first(where: { Self.isSameSong($0, currentTrack) }) {
             FloatingGlassCircleButton(
                 systemImage: "scope",
                 label: "定位正在播放歌曲",
                 accessibilityID: "locateCurrentTrack"
             ) {
-                locateCurrentTrack(proxy: proxy, trackID: currentTrackID)
+                locateCurrentTrack(proxy: proxy, trackID: match.id)
             }
             .padding(.trailing, Theme.Layout.contentInset)
-            .padding(.bottom, LandscapeChromeBar.clearance + Theme.Spacing.component)
+            .padding(.bottom, LandscapeChromeBar.clearance + Theme.Spacing.component + 24)
+            .zIndex(2)
             .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
+    }
+
+    /// Plugin songs can carry a different numeric id in the queue than in
+    /// the playlist (hashed handles), so also match the platform identity
+    /// and, as a last resort, title + artists.
+    private static func isSameSong(_ a: Track, _ b: Track) -> Bool {
+        if a.id == b.id { return true }
+        if let ka = a.platformSong?.identityKey, let kb = b.platformSong?.identityKey, ka == kb { return true }
+        return !a.name.isEmpty && a.name == b.name && a.artistNames == b.artistNames
     }
 
     private func locateCurrentTrack(proxy: ScrollViewProxy, trackID: Int) {
@@ -216,7 +226,7 @@ struct PlaylistDetailView: View {
         guard let locatedTrackIndex else { return }
         let tracks = model.filteredTracks
         if !tracks.indices.contains(locatedTrackIndex)
-            || tracks[locatedTrackIndex].id != currentTrackID {
+            || tracks[locatedTrackIndex].id != currentTrack?.id {
             self.locatedTrackIndex = nil
         }
     }

@@ -268,6 +268,13 @@ struct IOSMiniPlayerBar: View {
                 trackSummary
             }
             .buttonStyle(.plain)
+            #if os(iOS)
+            .contextMenu {
+                if let track = player.currentTrack {
+                    NowPlayingTrackMoreMenu(track: track, usesPortraitStyle: false).menuContents
+                }
+            }
+            #endif
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 
