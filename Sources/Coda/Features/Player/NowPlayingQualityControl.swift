@@ -80,36 +80,76 @@ struct NowPlayingQualityControl: View {
         MeteredDownloadCenter.shared.playbackSourceRequest = DownloadSourceRequest(track: track)
     }
 
+    /// The tier entries, highest first down to 标准, current tier checked.
+    /// Shared by the macOS menu and the iOS confirmation dialog.
+    @ViewBuilder
+    private var qualityOptionButtons: some View {
+        ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
+            Button {
+                Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
+            } label: {
+                if settings.activePlaybackQuality == level {
+                    Label("\(level.title) · \(level.detail)", systemImage: "checkmark")
+                } else {
+                    Text("\(level.title) · \(level.detail)")
+                }
+            }
+        }
+    }
+
+    private var badgeLabel: some View {
+        HStack(spacing: 4) {
+            if player.isSwitchingAudioQuality {
+                ProgressView().controlSize(.mini).tint(.white)
+            } else if let badgeQuality,
+                      [AudioQuality.lossless, .hires, .jyeffect, .sky, .jymaster].contains(badgeQuality) {
+                QualityWaveMark()
+                    .stroke(style: StrokeStyle(lineWidth: 0.85, lineCap: .round, lineJoin: .round))
+                    .frame(width: 15, height: 11)
+            }
+            Text(title)
+                .lineLimit(1)
+        }
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(.white.opacity(0.70))
+        .padding(.horizontal, 7)
+        .frame(height: 21)
+        .overlay {
+            Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        // Taps count only on the drawn capsule, not the wider slot.
+        .contentShape(Capsule())
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.rowSpace)) } action: { frame in
+            visibleFrame?.wrappedValue = frame
+        }
+        .frame(maxWidth: .infinity, minHeight: 24)
+    }
+
+    @ViewBuilder
     private var qualityButton: some View {
+        #if os(macOS)
+        // confirmationDialog on macOS truncates to three buttons plus 好,
+        // hiding most tiers; a menu lists them all.
+        Menu {
+            qualityOptionButtons
+            Divider()
+            Button("音源优选") { Self.openSourcePicker(player: player) }
+        } label: {
+            badgeLabel
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .disabled(player.currentTrack == nil || player.isSwitchingAudioQuality)
+        .accessibilityLabel("当前音质")
+        .accessibilityValue(title)
+        .accessibilityHint("选择音质，或打开音源优选")
+        .accessibilityIdentifier("nowPlayingAudioQuality")
+        #else
         Button {
             showsOptions = true
         } label: {
-            HStack(spacing: 4) {
-                if player.isSwitchingAudioQuality {
-                    ProgressView().controlSize(.mini).tint(.white)
-                } else if let badgeQuality,
-                          [AudioQuality.lossless, .hires, .jyeffect, .sky, .jymaster].contains(badgeQuality) {
-                    QualityWaveMark()
-                        .stroke(style: StrokeStyle(lineWidth: 0.85, lineCap: .round, lineJoin: .round))
-                        .frame(width: 15, height: 11)
-                }
-                Text(title)
-                    .lineLimit(1)
-            }
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.white.opacity(0.70))
-            .padding(.horizontal, 7)
-            .frame(height: 21)
-            .overlay {
-                Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            // Taps count only on the drawn capsule, not the wider slot.
-            .contentShape(Capsule())
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.rowSpace)) } action: { frame in
-                visibleFrame?.wrappedValue = frame
-            }
-            .frame(maxWidth: .infinity, minHeight: 24)
+            badgeLabel
         }
         .buttonStyle(.plain)
         .disabled(player.currentTrack == nil || player.isSwitchingAudioQuality)
@@ -118,17 +158,7 @@ struct NowPlayingQualityControl: View {
         .accessibilityHint("选择音质，或打开音源优选")
         .accessibilityIdentifier("nowPlayingAudioQuality")
         .confirmationDialog("音质", isPresented: $showsOptions, titleVisibility: .visible) {
-            ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
-                Button {
-                    Task { await player.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
-                } label: {
-                    if settings.activePlaybackQuality == level {
-                        Label("\(level.title) · \(level.detail)", systemImage: "checkmark")
-                    } else {
-                        Text("\(level.title) · \(level.detail)")
-                    }
-                }
-            }
+            qualityOptionButtons
             Button("音源优选") { Self.openSourcePicker(player: player) }
             Button("取消", role: .cancel) {}
         }
@@ -139,6 +169,7 @@ struct NowPlayingQualityControl: View {
                   !player.autoMixStatus.isActive else { return }
             showsOptions = true
         }
+        #endif
     }
 }
 
