@@ -177,7 +177,11 @@ private struct AppRootNavigationTitle: ViewModifier {
             // The bar itself stays transparent: once scrolled, the page's
             // gradient top frost (pure blur, zero tint, fading downward) shows
             // through instead of the system's flat material.
-            .toolbarBackground(drawsTitle ? .hidden : .automatic,
+            // Hidden on every phone page, not just tab roots: an
+            // automatic background on pushed pages would draw the
+            // system's flat material + bottom separator line over
+            // the gradient frost.
+            .toolbarBackground(phoneLayout.isEnabled && !phoneLandscapeChrome ? .hidden : .automatic,
                                for: .navigationBar)
             #else
             .navigationTitle(compactWindowLayout ? "" : title)

@@ -103,22 +103,38 @@ struct ChromeCollapseGate<Content: View>: View {
 /// opacity layer. An alpha-gradient mask over the material makes the
 /// blur itself strongest at the very top and thin out downward to
 /// zero blur at the band's bottom edge, where content is fully clear.
-/// The band is short — about status-bar + navigation-bar height
-/// (120pt, matching the Apple Music reference) — so content is
-/// already clear just below the navigation bar. `progress` (0 at
-/// the page top, 1 once scrolled) fades the whole band in; at the
-/// top it is invisible. Never takes touches. Shared by every
-/// scrollable page (primary vertical scroll views and List/Form
-/// pages via `nativeTabBarScrolling()`).
+/// The mask follows a many-stop ease-out curve over a 180pt band:
+/// alpha stays near full through the status/navigation area, then
+/// decays ever more slowly and approaches zero asymptotically, so
+/// the band's bottom edge is invisible — no hard dividing line where
+/// the material ends (the earlier 120pt band dropped 0.38 → 0 over
+/// its last 30pt, which read as a sharp horizontal edge on device).
+/// `progress` (0 at the page top, 1 once scrolled) fades the whole
+/// band in; at the top it is invisible. Never takes touches. Shared
+/// by every scrollable page (primary vertical scroll views and
+/// List/Form pages via `nativeTabBarScrolling()`).
 struct TopGradientFrost: View {
     var progress: CGFloat
-    var height: CGFloat = 120
+    var height: CGFloat = 180
 
     private var fadeMask: LinearGradient {
+        // Ease-out decay: slope is steepest mid-band and flattens
+        // toward both ends, so neither the top nor the bottom of the
+        // band shows a visible boundary.
         LinearGradient(stops: [
             .init(color: .black, location: 0),
-            .init(color: .black.opacity(0.92), location: 0.45),
-            .init(color: .black.opacity(0.38), location: 0.75),
+            .init(color: .black.opacity(0.99), location: 0.12),
+            .init(color: .black.opacity(0.96), location: 0.24),
+            .init(color: .black.opacity(0.90), location: 0.36),
+            .init(color: .black.opacity(0.80), location: 0.47),
+            .init(color: .black.opacity(0.67), location: 0.57),
+            .init(color: .black.opacity(0.52), location: 0.66),
+            .init(color: .black.opacity(0.38), location: 0.74),
+            .init(color: .black.opacity(0.25), location: 0.81),
+            .init(color: .black.opacity(0.15), location: 0.87),
+            .init(color: .black.opacity(0.08), location: 0.92),
+            .init(color: .black.opacity(0.035), location: 0.96),
+            .init(color: .black.opacity(0.01), location: 0.985),
             .init(color: .clear, location: 1),
         ], startPoint: .top, endPoint: .bottom)
     }
