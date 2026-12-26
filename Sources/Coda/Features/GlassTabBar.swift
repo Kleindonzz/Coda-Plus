@@ -271,7 +271,7 @@ struct IOSMiniPlayerBar: View {
             // macOS: right-click; iOS: long-press.
             .contextMenu {
                 if let track = player.currentTrack {
-                    NowPlayingTrackMoreMenu(track: track, usesPortraitStyle: false).menuContents
+                    NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
                 }
             }
             .accessibilityLabel(nowPlayingAccessibilityLabel)

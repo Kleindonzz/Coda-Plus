@@ -224,7 +224,7 @@ struct AdaptiveCapsulePlayerBar: View {
         // macOS: right-click; iOS: long-press. Same menu as the ellipsis button.
         .contextMenu {
             if let track = player.currentTrack {
-                NowPlayingTrackMoreMenu(track: track, usesPortraitStyle: false).menuContents
+                NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
             }
         }
     }
@@ -615,7 +615,7 @@ private struct DockedPlayerBar: View {
         // macOS: right-click; iOS: long-press. Left click still opens now playing.
         .contextMenu {
             if let track = player.currentTrack {
-                NowPlayingTrackMoreMenu(track: track, usesPortraitStyle: false).menuContents
+                NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
             }
         }
         .accessibilityHint("打开完整播放器")

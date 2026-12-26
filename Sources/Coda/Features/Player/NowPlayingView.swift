@@ -1608,6 +1608,13 @@ struct NowPlayingTrackMoreMenu: View {
     var compactButtonSize: CGFloat? = nil
     var onAddToPlaylist: (() -> Void)? = nil
     var onOpenDestination: ((Destination) -> Void)? = nil
+    /// Set only by NowPlayingTrackMoreMenuContents: `menuContents` is read off
+    /// a temporary value there, so @EnvironmentObject was never injected and
+    /// touching `player` crashed. Explicit values bypass the environment.
+    var injectedPlayer: PlayerService? = nil
+    var injectedOpenDestination: ((Destination) -> Void)? = nil
+
+    private var resolvedPlayer: PlayerService { injectedPlayer ?? player }
     @Environment(\.openDestination) private var environmentOpenDestination
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var mode = AggregateMode.shared
@@ -1632,7 +1639,7 @@ struct NowPlayingTrackMoreMenu: View {
             VStack(alignment: .leading, spacing: 8) {
                 if showsPlaybackPanels {
                     Button {
-                        player.activePanel = player.activePanel == .lyrics ? nil : .lyrics
+                        resolvedPlayer.activePanel = resolvedPlayer.activePanel == .lyrics ? nil : .lyrics
                         showsMorePopover = false
                     } label: { Label("歌词", systemImage: "quote.bubble") }
                     Button {
@@ -1640,10 +1647,10 @@ struct NowPlayingTrackMoreMenu: View {
                         showsMorePopover = false
                     } label: { Label("桌面歌词", systemImage: "inset.filled.bottomthird.square") }
                     Button {
-                        player.activePanel = player.activePanel == .queue ? nil : .queue
+                        resolvedPlayer.activePanel = resolvedPlayer.activePanel == .queue ? nil : .queue
                         showsMorePopover = false
                     } label: { Label("播放列表", systemImage: "list.bullet") }
-                    .disabled(player.isFMMode)
+                    .disabled(resolvedPlayer.isFMMode)
                     Divider()
                 }
                 menuContents
@@ -1693,6 +1700,7 @@ struct NowPlayingTrackMoreMenu: View {
         showsMorePopover = false
         #endif
         if let onOpenDestination { onOpenDestination(destination) }
+        else if let injectedOpenDestination { injectedOpenDestination(destination) }
         else { environmentOpenDestination(destination) }
     }
 
@@ -1700,7 +1708,7 @@ struct NowPlayingTrackMoreMenu: View {
     /// player bar's, where no destination handler is passed in.
     @ViewBuilder
     private var sourcePlaylistButton: some View {
-        if player.currentTrack?.id == track.id, let playlistID = player.source.playlistID {
+        if resolvedPlayer.currentTrack?.id == track.id, let playlistID = resolvedPlayer.source.playlistID {
             Button { openDestination(.playlist(playlistID)) } label: {
                 Label("前往来源歌单", systemImage: "music.note.list")
             }
@@ -1730,7 +1738,7 @@ struct NowPlayingTrackMoreMenu: View {
         }
         #if os(iOS)
         Divider()
-        SleepTimerMenu(player: player)
+        SleepTimerMenu(player: resolvedPlayer)
         #endif
         Divider()
         sourcePlaylistButton
@@ -1771,7 +1779,7 @@ struct NowPlayingTrackMoreMenu: View {
 
         #if os(iOS)
         Divider()
-        SleepTimerMenu(player: player)
+        SleepTimerMenu(player: resolvedPlayer)
         #endif
 
         Divider()
@@ -1786,32 +1794,32 @@ struct NowPlayingTrackMoreMenu: View {
 
     @ViewBuilder
     private var playbackControls: some View {
-        if player.isFMMode {
-            Button { player.fmTrash() } label: {
+        if resolvedPlayer.isFMMode {
+            Button { resolvedPlayer.fmTrash() } label: {
                 Label("不喜欢，换一首", systemImage: "trash")
             }
         } else {
             #if os(macOS)
-            Button { player.cycleQueueOrder() } label: {
-                Label(player.queueOrder.controlHelp, systemImage: player.queueOrder.symbolName)
+            Button { resolvedPlayer.cycleQueueOrder() } label: {
+                Label(resolvedPlayer.queueOrder.controlHelp, systemImage: resolvedPlayer.queueOrder.symbolName)
             }
             #else
-            Toggle(isOn: Binding(get: { player.shuffleEnabled }, set: { _ in player.toggleShuffle() })) {
+            Toggle(isOn: Binding(get: { resolvedPlayer.shuffleEnabled }, set: { _ in resolvedPlayer.toggleShuffle() })) {
                 Label("随机播放", systemImage: "shuffle")
             }
             #endif
-            Button { player.cycleRepeatMode() } label: {
-                Label(player.repeatMode == .one ? "单曲循环" : (player.repeatMode == .off ? "循环关闭" : "列表循环"),
-                      systemImage: player.repeatMode == .one ? "repeat.1" : "repeat")
+            Button { resolvedPlayer.cycleRepeatMode() } label: {
+                Label(resolvedPlayer.repeatMode == .one ? "单曲循环" : (resolvedPlayer.repeatMode == .off ? "循环关闭" : "列表循环"),
+                      systemImage: resolvedPlayer.repeatMode == .one ? "repeat.1" : "repeat")
             }
         }
         #if os(iOS)
         Button {
-            player.activePanel = player.activePanel == .queue ? nil : .queue
+            resolvedPlayer.activePanel = resolvedPlayer.activePanel == .queue ? nil : .queue
         } label: {
             Label("播放列表", systemImage: "list.bullet")
         }
-        .disabled(player.isFMMode)
+        .disabled(resolvedPlayer.isFMMode)
         #endif
     }
 
@@ -1830,18 +1838,18 @@ struct NowPlayingTrackMoreMenu: View {
                 .foregroundStyle(.secondary)
             HStack(spacing: 6) {
                 timingButton("-0.2s", symbol: "arrow.left") {
-                    player.adjustLyricsTiming(by: -2)
+                    resolvedPlayer.adjustLyricsTiming(by: -2)
                 }
                 timingButton("还原", symbol: "arrow.counterclockwise") {
-                    player.setLyricsTiming(steps: 0)
+                    resolvedPlayer.setLyricsTiming(steps: 0)
                 }
                 timingButton("+0.2s", symbol: "arrow.right") {
-                    player.adjustLyricsTiming(by: 2)
+                    resolvedPlayer.adjustLyricsTiming(by: 2)
                 }
             }
         }
         .padding(.vertical, 4)
-        .disabled(player.lyrics?.isEmpty != false || player.currentTrack?.id != track.id)
+        .disabled(resolvedPlayer.lyrics?.isEmpty != false || resolvedPlayer.currentTrack?.id != track.id)
         #endif
     }
 
@@ -1870,27 +1878,27 @@ struct NowPlayingTrackMoreMenu: View {
     private var lyricsTimingButtons: some View {
         ControlGroup {
             Button {
-                player.adjustLyricsTiming(by: -2)
+                resolvedPlayer.adjustLyricsTiming(by: -2)
             } label: {
                 lyricsTimingLabel("-0.2s", image: "LyricsTimingEarlier")
             }
             .accessibilityLabel("歌词快了，延后零点二秒")
 
             Button {
-                player.setLyricsTiming(steps: 0)
+                resolvedPlayer.setLyricsTiming(steps: 0)
             } label: {
                 lyricsTimingLabel("还原", image: "LyricsTimingReset")
             }
             .accessibilityLabel("还原歌词时间")
 
             Button {
-                player.adjustLyricsTiming(by: 2)
+                resolvedPlayer.adjustLyricsTiming(by: 2)
             } label: {
                 lyricsTimingLabel("+0.2s", image: "LyricsTimingLater")
             }
             .accessibilityLabel("歌词慢了，提前零点二秒")
         }
-        .disabled(player.lyrics?.isEmpty != false || player.currentTrack?.id != track.id)
+        .disabled(resolvedPlayer.lyrics?.isEmpty != false || resolvedPlayer.currentTrack?.id != track.id)
     }
 
     private func lyricsTimingLabel(_ title: String, image: String) -> some View {
@@ -1910,6 +1918,25 @@ struct NowPlayingTrackMoreMenu: View {
 
 }
 
+
+/// Context-menu entry point for the track menu. Must be a real View in the
+/// hierarchy so SwiftUI injects the environment; reading `.menuContents` off
+/// a temporary NowPlayingTrackMoreMenu crashed on @EnvironmentObject access.
+struct NowPlayingTrackMoreMenuContents: View {
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.openDestination) private var environmentOpenDestination
+    let track: Track
+    var usesPortraitStyle = true
+
+    var body: some View {
+        NowPlayingTrackMoreMenu(
+            track: track,
+            usesPortraitStyle: usesPortraitStyle,
+            injectedPlayer: player,
+            injectedOpenDestination: { environmentOpenDestination($0) }
+        ).menuContents
+    }
+}
 
 #if os(macOS)
 struct LyricsMoreMenuRowStyle: ButtonStyle {
