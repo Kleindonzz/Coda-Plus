@@ -221,13 +221,12 @@ struct AdaptiveCapsulePlayerBar: View {
                 .opacity(player.hasCurrentTrack ? 1 : 0.3)
         }
         .frame(height: LandscapeChromeBar.height)
-        #if os(iOS)
+        // macOS: right-click; iOS: long-press. Same menu as the ellipsis button.
         .contextMenu {
             if let track = player.currentTrack {
                 NowPlayingTrackMoreMenu(track: track, usesPortraitStyle: false).menuContents
             }
         }
-        #endif
     }
 
     private var subtitleText: String {
@@ -613,6 +612,12 @@ private struct DockedPlayerBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // macOS: right-click; iOS: long-press. Left click still opens now playing.
+        .contextMenu {
+            if let track = player.currentTrack {
+                NowPlayingTrackMoreMenu(track: track, usesPortraitStyle: false).menuContents
+            }
+        }
         .accessibilityHint("打开完整播放器")
         .accessibilityIdentifier("iPadOpenNowPlaying")
     }
