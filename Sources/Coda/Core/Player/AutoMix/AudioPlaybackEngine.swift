@@ -118,7 +118,7 @@ final class AudioPlaybackEngine {
             let steps = 14
             for step in 1...steps {
                 try? await Task.sleep(for: .milliseconds(Int(duration * 1000) / steps))
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled else { return }
                 let t = Float(step) / Float(steps)
                 self.fadeGain = t * t * (3 - 2 * t)
                 self.applyVolume()

@@ -726,8 +726,8 @@ struct CoverFlowOverlay: View {
         case .playlists: return playlists.map { entry in
             CoverFlowItem(id: entry.id, cover: entry.playlist.coverURL,
                           playlistID: entry.playlist.id, title: entry.playlist.name,
-                          subtitle: "\(entry.provider.name) · \(String(localized: "\(entry.playlist.trackCount) 首歌"))",
-                          providers: [entry.provider],
+                          subtitle: "\(entry.provider?.name ?? "Coda") · \(String(localized: "\(entry.playlist.trackCount) 首歌"))",
+                          providers: [entry.provider].compactMap { $0 },
                           target: .playlist(entry.playlist.id, name: entry.playlist.name))
         }
         case .albums: return collectionsPage.tab == .albums ? collectionsPage.flowItems(collections.albums) : []
@@ -745,7 +745,7 @@ struct CoverFlowOverlay: View {
         func rank(_ entry: LibraryPlaylistEntry) -> Int {
             let likedID = entry.provider == account.provider ? account.likedSongsPlaylist?.id : nil
             if entry.playlist.isLikedSongsList || entry.playlist.id == likedID { return 0 }
-            return mode.isCreated(entry.playlist, on: entry.provider) ? 1 : 2
+            return entry.provider.map { mode.isCreated(entry.playlist, on: $0) } == true ? 1 : 2
         }
         let ranked = all.map { (entry: $0, rank: rank($0)) }
         let ordered = (0...2).flatMap { value in ranked.filter { $0.rank == value }.map(\.entry) }

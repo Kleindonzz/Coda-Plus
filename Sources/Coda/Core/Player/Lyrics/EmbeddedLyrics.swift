@@ -176,11 +176,11 @@ enum EmbeddedLyrics {
     /// The separated tags combined: word timing upgrades the main text,
     /// translation and romaji ride along as their own LRC tracks.
     static func response(from found: Found) -> LyricResponse? {
-        var response = response(from: found.wordText ?? found.text)
-        if response?.yrc == nil, let main = response(from: found.text) {
-            response = main
+        var parsed = response(from: found.wordText ?? found.text)
+        if parsed?.yrc == nil, let main = response(from: found.text) {
+            parsed = main
         }
-        guard var result = response else { return nil }
+        guard var result = parsed else { return nil }
         if let translation = found.translation {
             result.tlyric = .init(lyric: strippingEnhancedTags(translation))
         }
