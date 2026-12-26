@@ -113,7 +113,7 @@ private struct SplitDetailSidebarHeader<Actions: View>: View {
                             .frame(height: Theme.Layout.controlHeight)
                     } else {
                         PlaylistSearchBar(text: searchText, isFocused: searchFocused ?? .constant(false),
-                                          placeholder: searchPlaceholder, isPinned: true)
+                                          placeholder: searchPlaceholder)
                     }
                 }
                 #if os(macOS)
@@ -213,68 +213,17 @@ private struct SplitDetailSidebarHeader<Actions: View>: View {
 }
 
 /// The same search surface above phone heroes and iPad detail headers.
+/// Inline only: it stays in its original place and scrolls with the
+/// page; there is no top floating/sticky search capsule.
 struct PlaylistSearchBar: View {
     @ScaledMetric(relativeTo: .body) private var controlHeight = Theme.Layout.controlHeight
     @Binding var text: String
     @Binding var isFocused: Bool
     var placeholder: String = String(localized: "在歌单中搜索")
-    /// Already fixed outside the scroll view (wide-window sidebar): stays
-    /// put while scrolling and never duplicates as a top floating field.
-    var isPinned = false
-    #if os(iOS)
-    @State private var registrationID = UUID()
-    @Environment(\.iosChromeCollapse) private var chromeCollapse
-    #endif
 
     var body: some View {
-        #if os(iOS)
-        // While the page is scrolled the search lives in the top floating
-        // capsule (see FloatingTopSearchOverlay) and the inline field
-        // hides, so the same search is never on screen twice. A pinned
-        // field (wide-window sidebar) already stays put and never floats.
-        ChromeCollapseGate { state in
-            if !isPinned, state.floatingSearch?.id == registrationID {
-                Color.clear
-                    .frame(height: 0)
-                    .accessibilityHidden(true)
-            } else {
-                searchField
-                    .background { searchVisibilityReporter }
-            }
-        }
-        .onAppear {
-            chromeCollapse.registerSearch(.init(
-                id: registrationID, placeholder: placeholder, text: $text,
-                onCancel: { text = "" }, floatsWhenCollapsed: !isPinned))
-        }
-        .onDisappear { chromeCollapse.unregisterSearch(id: registrationID) }
-        #else
         searchField
-        #endif
     }
-
-    #if os(iOS)
-    /// Reports whether this field's page is horizontally on screen, so a
-    /// mounted-but-offscreen tab page never floats its search over the
-    /// visible page. Attached to the inline field only: once it hides in
-    /// favour of the floating capsule, the last report stands.
-    private var searchVisibilityReporter: some View {
-        GeometryReader { proxy in
-            Color.clear
-                .onAppear { reportSearchVisibility(proxy) }
-                .onChange(of: proxy.frame(in: .global).midX) { _ in
-                    reportSearchVisibility(proxy)
-                }
-        }
-    }
-
-    private func reportSearchVisibility(_ proxy: GeometryProxy) {
-        let midX = proxy.frame(in: .global).midX
-        chromeCollapse.updateSearchVisibility(
-            id: registrationID,
-            isOnScreen: midX >= 0 && midX <= UIScreen.main.bounds.width)
-    }
-    #endif
 
     private var searchField: some View {
         HStack(spacing: Theme.Spacing.small) {

@@ -869,17 +869,6 @@ public struct IOSMainWindow: View {
             // Explicit state, not environment, so it cannot read the inert
             // default instance.
             .background(ChromeCollapseGestureInstaller(state: chromeCollapse))
-            // Top floating search while the current page is scrolled
-            // (only pages with a search of their own). In phone landscape
-            // the back button ignores the safe area, so leave it room.
-            // The environment injection stays outside the overlay so the
-            // capsule reads the real collapse state, not the inert
-            // default.
-            .overlay(alignment: .top) {
-                FloatingTopSearchOverlay(
-                    leadingInset: isPhoneLandscape
-                        && !binding(for: selectedTab).wrappedValue.isEmpty ? 56 : 0)
-            }
             .environment(\.iosChromeCollapse, chromeCollapse)
             .environment(\.nowPlayingTransitionNamespace, nowPlayingTransition)
             .modifier(PlayerChromeGate { showsNowPlaying in
