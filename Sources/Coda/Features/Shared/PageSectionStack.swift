@@ -103,6 +103,18 @@ private struct PageSectionHost<Content: View>: NSViewRepresentable {
     }
 }
 
+/// Root wrapper whose `generation` changes when the page rests. Reassigning
+/// the identical content can be diffed away by SwiftUI, leaving the graph
+/// with the window geometry frozen during the scroll; a changed stored
+/// property forces the body (and its geometry) to re-evaluate, while the
+/// content subtree keeps its identity, state and scroll offset.
+private struct PageSectionRoot: View {
+    let generation: Int
+    let content: AnyView
+
+    var body: some View { content }
+}
+
 private final class PageSectionView: NSHostingView<AnyView> {
     /// Sections of one kind have the same height, so a page keeps its length
     /// while the sections further down are still unbuilt.
@@ -112,6 +124,7 @@ private final class PageSectionView: NSHostingView<AnyView> {
     private var unbuiltHeight: CGFloat
     private var measured: CGSize?
     private var content: AnyView?
+    private var generation = 0
     private(set) var isBuilt = false
     private weak var loader: PageSectionLoader?
 
@@ -129,11 +142,15 @@ private final class PageSectionView: NSHostingView<AnyView> {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func wrapped(_ view: AnyView) -> AnyView {
+        AnyView(PageSectionRoot(generation: generation, content: view))
+    }
+
     func update(_ view: AnyView) {
         content = view
         guard isBuilt else { return }
         measured = nil
-        rootView = view
+        rootView = wrapped(view)
     }
 
     func build() {
@@ -142,7 +159,7 @@ private final class PageSectionView: NSHostingView<AnyView> {
         isHidden = false
         laidOutSize = nil
         measured = nil
-        rootView = content
+        rootView = wrapped(content)
         invalidateIntrinsicContentSize()
     }
 
@@ -243,34 +260,56 @@ private final class PageSectionView: NSHostingView<AnyView> {
     }
 
     func pageDidRest() {
+        guard isStale else { return }
+        // Sections beyond the unhidden band keep the stale mark and refresh
+        // when they come back (see `setOffscreen`, and the self-heal in
+        // `hitTest`); refreshing every section on every rest would rebuild
+        // the whole page's graphs. The band matches `setOffscreen`'s: a
+        // shelf the user can see (or is about to) must not be skipped here
+        // only to swallow its first sideways swipe.
+        if let loader, !loader.isNearVisible(self) { return }
+        refreshGeometry()
+    }
+
+    /// Makes the graph re-read its real window position, synchronously.
+    ///
+    /// `needsLayout` alone does not do it when nothing else changed, and
+    /// reassigning the identical content can be diffed away: the frozen
+    /// geometry stayed, so a shelf scrolled into the middle of the page
+    /// could neither slide sideways nor be clicked — its hit area sat a
+    /// scroll distance away from where it was drawn, and only another
+    /// vertical scroll (a parent update pass) repaired it. Bumping the
+    /// root generation forces re-evaluation, and laying out now — not on
+    /// the next display cycle — means the very next wheel event, which
+    /// may arrive before that cycle, already hit-tests true geometry.
+    /// State and the shelf's own scroll offset are preserved.
+    private func refreshGeometry() {
         guard isStale, let content else { return }
-        // Off-screen sections keep the stale mark and refresh when they
-        // come back (see `setOffscreen`); refreshing every section on
-        // every rest would rebuild the whole page's graphs.
-        if let loader, !loader.isVisible(self) { return }
         isStale = false
         windowOrigins.removeAll()
-        // `needsLayout` alone does not make the graph re-read its window
-        // position when nothing else changed: the frozen geometry stayed,
-        // so a shelf scrolled into the middle of the page could neither
-        // slide sideways nor be clicked — its hit area sat a scroll
-        // distance away from where it was drawn. Reassigning the same
-        // content (as `update` does on every parent pass) forces the
-        // graph to re-evaluate with the real position; state and the
-        // shelf's own scroll offset are preserved.
-        rootView = content
+        generation += 1
+        rootView = wrapped(content)
         needsLayout = true
+        layoutSubtreeIfNeeded()
     }
 
     /// While the page moves beneath a resting pointer, SwiftUI hit tests the
     /// whole window for hover on every frame. Hover is ignored during a scroll
     /// anyway (`scrollAwareHover`), so that search can stop at the section.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let loader, loader.isMoving else { return super.hitTest(point) }
-        if isHoverLookup { return frame.contains(point) ? self : nil }
-        // Clicks and the start of a swipe must still find their real target.
-        loader.rest()
-        layoutSubtreeIfNeeded()
+        if loader?.isMoving == true, isHoverLookup {
+            return frame.contains(point) ? self : nil
+        }
+        // Clicks and the start of a swipe must still find their real
+        // target. A trackpad gesture locks onto whatever this first
+        // hit test returns, so it has to be right even when the page
+        // is still gliding (rest debounce not yet fired) or already
+        // rested but this section's refresh was skipped as off-screen
+        // or had not laid out yet: heal stale geometry here, for
+        // scroll-wheel events as well as clicks, instead of letting
+        // the outer vertical scroller swallow the sideways swipe.
+        if loader?.isMoving == true { loader?.rest() }
+        refreshGeometry()
         return super.hitTest(point)
     }
 
@@ -365,6 +404,11 @@ private final class PageSectionLoader: NSObject {
     }
 
     func isVisible(_ section: PageSectionView) -> Bool { distance(to: section).map { $0 <= 0 } ?? true }
+
+    /// Visible or within the band `setOffscreen` keeps unhidden.
+    func isNearVisible(_ section: PageSectionView) -> Bool {
+        distance(to: section).map { $0 <= Self.showDistance } ?? true
+    }
 
     func rest() {
         guard isMoving else { return }
