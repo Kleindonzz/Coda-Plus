@@ -164,7 +164,7 @@ final class ExploreCategoryModel: ObservableObject {
                 for key in targets {
                     let cursor = states[key]?.next ?? .init()
                     let fetch = fetch
-                    group.addTask { @MainActor in
+                    group.addTask {
                         do { return (key, .success(try await fetch(key.source, cursor))) }
                         catch { return (key, .failure(error)) }
                     }

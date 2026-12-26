@@ -160,6 +160,7 @@ final class DownloadManager: ObservableObject {
     private var backgroundCompletion: (() -> Void)?
     private var backgroundEventsDelivered = false
     private var libraryScanID = UUID()
+    private var libraryRefresh: (id: UUID, task: Task<Void, Never>)?
     /// Songs merged while the current scan runs; their entries are newer than
     /// the scan's snapshot, so the scan keeps them when it publishes.
     private var libraryMergedTrackIDs: Set<Int> = []
@@ -1121,7 +1122,9 @@ final class DownloadManager: ObservableObject {
             if let i = index(job.id) {
                 catalog.jobs[i].metadataPending = !available
                 publish(); try? await persist()
-                embedMetadataIfNeeded(catalog.jobs[i])
+                // The catalog may have changed while persisting; never
+                // reuse the pre-await index.
+                if let i = index(job.id) { embedMetadataIfNeeded(catalog.jobs[i]) }
             }
         })
     }
@@ -1439,6 +1442,7 @@ final class DownloadManager: ObservableObject {
             guard let i = index(jobID), catalog.jobs[i].assetID == assetID,
                   catalog.jobs[i].status == .complete else { return }
             try await store.commitEmbedded(id: assetID, byteCount: outcome.1, contentMD5: outcome.2)
+            guard let i = index(jobID), catalog.jobs[i].assetID == assetID else { return }
             catalog.jobs[i].embeddedMetadataFingerprint = outcome.0
             catalog.jobs[i].embeddedInputFingerprint = inputFingerprint
             publish()
@@ -1506,7 +1510,19 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    /// Single-flight: concurrent callers (foreground, restore, views)
+    /// share one scan instead of interleaving at await points and
+    /// mutating the catalog under each other.
     func refreshLibrary() async {
+        if let running = libraryRefresh { await running.task.value; return }
+        let id = UUID()
+        let task = Task { await self.performRefreshLibrary() }
+        libraryRefresh = (id, task)
+        await task.value
+        if libraryRefresh?.id == id { libraryRefresh = nil }
+    }
+
+    private func performRefreshLibrary() async {
         guard isReady else { return }
         // Files dropped into the downloads folder, and known songs renamed
         // or put back there, are recognised before the library is read.
@@ -1551,9 +1567,11 @@ final class DownloadManager: ObservableObject {
         }
         // A file moved away and put back — or restored by the folder scan
         // under a new name — revives its song instead of staying failed.
-        for i in catalog.jobs.indices where catalog.jobs[i].status == .failed {
+        for jobID in catalog.jobs.filter({ $0.status == .failed }).map(\.id) {
+            guard let i = index(jobID) else { continue }
             let job = catalog.jobs[i]
-            guard !job.owners.isEmpty, let id = job.assetID ?? job.descriptor?.identity.id,
+            guard job.status == .failed, !job.owners.isEmpty,
+                  let id = job.assetID ?? job.descriptor?.identity.id,
                   availableIDs.contains(id) else { continue }
             catalog.jobs[i].assetID = id
             catalog.jobs[i].status = .complete

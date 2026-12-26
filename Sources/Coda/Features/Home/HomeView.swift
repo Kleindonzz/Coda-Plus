@@ -171,7 +171,7 @@ final class HomeViewModel: ObservableObject {
             if toplists.isEmpty { loadingModules.insert(.toplists) } else { loadingModules.remove(.toplists) }
             await withTaskGroup(of: (MusicProvider, [ToplistItem]?).self) { group in
                 for provider in providers {
-                    group.addTask { @MainActor in
+                    group.addTask {
                         (provider, try? await MusicProviderContext.scope(provider) { try await fetch() })
                     }
                 }

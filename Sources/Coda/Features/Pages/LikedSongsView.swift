@@ -177,7 +177,7 @@ struct LikedSongsView: View {
     private func load(_ shown: [Source]) async {
         await withTaskGroup(of: Void.self) { group in
             for source in shown {
-                group.addTask { @MainActor in await source.content.load(summary: source.summary) }
+                group.addTask { await source.content.load(summary: source.summary) }
             }
         }
     }
