@@ -671,6 +671,7 @@ struct MainWindow: View {
             IOSMiniPlayerBar(presentation: .legacyOverlay, transitionNamespace: compactPlayerNamespace)
                 .frame(height: Theme.Layout.FloatingChrome.miniPlayerHeight)
                 .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
+                .transition(.chromePlayerSink)
             #else
             IOSMiniPlayerBar(presentation: .legacyOverlay)
                 .frame(height: Theme.Layout.FloatingChrome.miniPlayerHeight)
@@ -680,6 +681,7 @@ struct MainWindow: View {
             GlassTabBar(items: IOSTab.barItems, selection: compactTabSelection, onReselect: popToRoot)
                 .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
                 .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
+                .transition(.chromeTabBarMorph)
         }
         .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
         .frame(height: compactBottomChromeHeight)

@@ -60,10 +60,22 @@ final class IOSChromeCollapseState: ObservableObject {
         setCollapsed(true)
     }
 
+    /// Apple Music-style morph: the mini player sinks from above the tab
+    /// bar into the navigation row while the tab icons shrink and fade
+    /// out and the 推荐 circle grows in beside it; expanding reverses
+    /// the same spring. Every chrome form (iOS 26 native bar + accessory,
+    /// legacy `GlassTabBar`, compact iPad, landscape capsules) keys its
+    /// transitions off this one animation so the pieces move together.
+    static var morphAnimation: Animation {
+        UIAccessibility.isReduceMotionEnabled
+            ? .easeOut(duration: 0.15)
+            : .spring(response: 0.45, dampingFraction: 0.85)
+    }
+
     private func setCollapsed(_ collapsed: Bool) {
         guard isCollapsed != collapsed else { return }
         RunLog.info(.library, "chrome collapse -> \(collapsed)")
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
+        withAnimation(Self.morphAnimation) {
             isCollapsed = collapsed
         }
     }
@@ -153,9 +165,21 @@ struct TopGradientFrost: View {
 
 /// The collapsed bottom bar: 推荐 icon and the mini player sunk into
 /// the navigation row.
+///
+/// Morph, not a swap: the player enters from exactly where the expanded
+/// player sat (one tab-bar height + spacing above this row) and springs
+/// down into the row, narrowing as the 推荐 circle scales/fades in
+/// beside it; the expanded tab bar shrinks and fades under it (see
+/// `AnyTransition.chromeTabBarMorph`). Expanding plays every piece in
+/// reverse — the player rises back over the returning tab bar.
 struct CollapsedChromeBar: View {
     var transitionNamespace: Namespace.ID? = nil
     @Environment(\.iosChromeCollapse) private var state
+
+    /// How far the expanded mini player floats above this row.
+    static var playerSinkDistance: CGFloat {
+        Theme.Layout.FloatingChrome.tabBarHeight + Theme.Layout.FloatingChrome.barSpacing
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -168,14 +192,16 @@ struct CollapsedChromeBar: View {
                 state.expand()
             }
             .accessibilityHint("恢复完整导航栏")
+            .transition(.scale(scale: 0.55).combined(with: .opacity))
 
             IOSMiniPlayerBar(presentation: .legacyOverlay, transitionNamespace: transitionNamespace)
                 .frame(height: Theme.Layout.FloatingChrome.miniPlayerHeight)
                 .frame(maxWidth: .infinity)
+                .transition(.offset(y: -Self.playerSinkDistance)
+                    .combined(with: .opacity))
         }
         .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
         .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }
 

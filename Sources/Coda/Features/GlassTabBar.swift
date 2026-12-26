@@ -156,6 +156,36 @@ struct GlassTabBar: View {
     }
 }
 
+/// Bottom-chrome collapse morph pieces, shared by every chrome form and
+/// driven by `IOSChromeCollapseState.morphAnimation`
+/// (spring response 0.45, damping 0.85). The tab bar does not slide off
+/// or hard-cut: it shrinks toward its bottom edge and fades while the
+/// mini player sinks past it into the navigation row, and the reverse
+/// plays on expand.
+extension AnyTransition {
+    /// Expanded tab bar leaving / returning under the sinking player.
+    static var chromeTabBarMorph: AnyTransition {
+        .scale(scale: 0.88, anchor: .bottom)
+            .combined(with: .offset(y: 14))
+            .combined(with: .opacity)
+    }
+
+    /// Expanded mini player sinking into the collapsed row (and rising
+    /// back out of it on expand): it travels the tab-bar height it used
+    /// to float above, cross-fading with the collapsed row's player,
+    /// which enters from this same spot.
+    static var chromePlayerSink: AnyTransition {
+        .offset(y: Theme.Layout.FloatingChrome.tabBarHeight
+                + Theme.Layout.FloatingChrome.barSpacing)
+            .combined(with: .opacity)
+    }
+
+    /// Landscape shortcut capsule collapsing into / out of the row.
+    static func chromeCapsuleMorph(anchor: UnitPoint) -> AnyTransition {
+        .scale(scale: 0.7, anchor: anchor).combined(with: .opacity)
+    }
+}
+
 /// One tab bar item: icon over title, tinted when selected.
 struct TabBarItemLabel: View {
     struct Metrics {
@@ -512,36 +542,19 @@ struct LandscapeChromeBar: View {
     var body: some View {
         #if os(iOS)
         ChromeCollapseGate { state in
-            if state.isCollapsed {
-                // Collapsed: only 推荐 and the player sunk into the bar row.
-                HStack(spacing: Self.spacing) {
-                    FloatingGlassCircleButton(systemImage: "house", label: "推荐",
-                                              diameter: Self.height, iconSize: 21) {
-                        state.expand()
-                    }
-                    .accessibilityHint("恢复完整导航栏")
-                    if usesAdaptivePlayer {
-                        AdaptiveCapsulePlayerBar(transitionNamespace: transitionNamespace)
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        IOSMiniPlayerBar(presentation: .legacyOverlay, transitionNamespace: transitionNamespace)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .frame(height: Self.height)
-                .padding(.horizontal, resolvedSideInset)
-                .padding(.bottom, verticalBottomInset)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                expandedBody
-            }
+            chromeRow(collapsed: state.isCollapsed) { state.expand() }
         }
         #else
-        expandedBody
+        chromeRow(collapsed: false) {}
         #endif
     }
 
-    private var expandedBody: some View {
+    /// One persistent row in both states, so collapsing is a true morph:
+    /// the mini player never swaps identity — the shortcut capsules
+    /// shrink/fade out, the 推荐 circle scales in, and the player springs
+    /// wider into the freed space (and back on expand), all on
+    /// `IOSChromeCollapseState.morphAnimation`.
+    private func chromeRow(collapsed: Bool, expand: @escaping () -> Void) -> some View {
         GeometryReader { proxy in
             let effectiveWidth = maxWidth.map { min(proxy.size.width, $0) } ?? proxy.size.width
             let cell = Self.cellWidth(forBarWidth: effectiveWidth, adaptivePlayer: usesAdaptivePlayer)
@@ -549,14 +562,24 @@ struct LandscapeChromeBar: View {
                 // Layer 1: Liquid Glass surfaces & touch targets. Each capsule keeps its own glass:
                 // a shared container would take it from the player, the Now Playing zoom source.
                 HStack(spacing: Self.spacing) {
-                    LandscapeShortcutCapsule(
-                        items: LandscapeShortcut.leading,
-                        selection: shown,
-                        cellWidth: cell,
-                        engine: leadingEngine,
-                        glassScheme: $leadingGlassScheme,
-                        onSelect: choose
-                    )
+                    if collapsed {
+                        FloatingGlassCircleButton(systemImage: "house", label: "推荐",
+                                                  diameter: Self.height, iconSize: 21) {
+                            expand()
+                        }
+                        .accessibilityHint("恢复完整导航栏")
+                        .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    } else {
+                        LandscapeShortcutCapsule(
+                            items: LandscapeShortcut.leading,
+                            selection: shown,
+                            cellWidth: cell,
+                            engine: leadingEngine,
+                            glassScheme: $leadingGlassScheme,
+                            onSelect: choose
+                        )
+                        .transition(.chromeCapsuleMorph(anchor: .leading))
+                    }
                     if usesAdaptivePlayer {
                         AdaptiveCapsulePlayerBar(transitionNamespace: transitionNamespace)
                             .frame(maxWidth: .infinity)
@@ -564,36 +587,42 @@ struct LandscapeChromeBar: View {
                         IOSMiniPlayerBar(presentation: .legacyOverlay, transitionNamespace: transitionNamespace)
                             .frame(maxWidth: .infinity)
                     }
-                    LandscapeShortcutCapsule(
-                        items: LandscapeShortcut.trailing,
-                        selection: shown,
-                        cellWidth: cell,
-                        engine: trailingEngine,
-                        glassScheme: $trailingGlassScheme,
-                        onSelect: choose
-                    )
+                    if !collapsed {
+                        LandscapeShortcutCapsule(
+                            items: LandscapeShortcut.trailing,
+                            selection: shown,
+                            cellWidth: cell,
+                            engine: trailingEngine,
+                            glassScheme: $trailingGlassScheme,
+                            onSelect: choose
+                        )
+                        .transition(.chromeCapsuleMorph(anchor: .trailing))
+                    }
                 }
 
                 // Layer 2: Unclipped Metal icons & lifted refractive magnifier lenses, placed
                 // strictly outside the glass so OS 26 never blurs or refracts the MTKView
-                // layers beneath its backdrop pass.
-                HStack(spacing: Self.spacing) {
-                    LandscapeShortcutMetalOverlay(
-                        items: LandscapeShortcut.leading,
-                        cellWidth: cell,
-                        engine: leadingEngine,
-                        glassScheme: leadingGlassScheme
-                    )
-                    Spacer(minLength: 0)
-                    LandscapeShortcutMetalOverlay(
-                        items: LandscapeShortcut.trailing,
-                        cellWidth: cell,
-                        engine: trailingEngine,
-                        glassScheme: trailingGlassScheme
-                    )
+                // layers beneath its backdrop pass. Fades with its capsules.
+                if !collapsed {
+                    HStack(spacing: Self.spacing) {
+                        LandscapeShortcutMetalOverlay(
+                            items: LandscapeShortcut.leading,
+                            cellWidth: cell,
+                            engine: leadingEngine,
+                            glassScheme: leadingGlassScheme
+                        )
+                        Spacer(minLength: 0)
+                        LandscapeShortcutMetalOverlay(
+                            items: LandscapeShortcut.trailing,
+                            cellWidth: cell,
+                            engine: trailingEngine,
+                            glassScheme: trailingGlassScheme
+                        )
+                    }
+                    .allowsHitTesting(false)
+                    .zIndex(1)
+                    .transition(.opacity)
                 }
-                .allowsHitTesting(false)
-                .zIndex(1)
             }
             .frame(width: effectiveWidth)
             .frame(maxWidth: .infinity)

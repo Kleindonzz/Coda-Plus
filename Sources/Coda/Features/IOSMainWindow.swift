@@ -1180,7 +1180,7 @@ public struct IOSMainWindow: View {
                             .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
                             .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
                             .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .transition(.chromeTabBarMorph)
                     }
                 }
             }
@@ -1687,7 +1687,11 @@ private struct NativeTabBarVisibility: UIViewRepresentable {
         @discardableResult
         private func updatedTabBarController() -> UITabBarController? {
             guard let tabs = window?.rootViewController.flatMap(Self.tabBarController) else { return nil }
-            if tabs.isTabBarHidden != hidesBar { tabs.setTabBarHidden(hidesBar, animated: false) }
+            // Animated: on collapse the native bar sinks/fades under the
+            // morphing collapsed row (and rises back on expand) instead
+            // of hard-cutting. Re-assertions only fire when the state
+            // actually differs, so the 0.4s sync never replays it.
+            if tabs.isTabBarHidden != hidesBar { tabs.setTabBarHidden(hidesBar, animated: true) }
             return tabs
         }
 
@@ -1886,6 +1890,7 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
                     .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
                     .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin
                         + Theme.Layout.FloatingChrome.tabBarHeight + Theme.Layout.FloatingChrome.barSpacing)
+                    .transition(.chromePlayerSink)
             }
         }
     }
