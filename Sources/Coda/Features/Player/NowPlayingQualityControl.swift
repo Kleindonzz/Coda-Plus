@@ -241,6 +241,9 @@ private struct QualityOptionsPresentation<Panel: View>: ViewModifier {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .presentationDetents([.height(430)])
                 .presentationDragIndicator(.visible)
+                // The player page disables interactive dismissal so only a
+                // top-region pull closes it; this sheet keeps its own.
+                .interactiveDismissDisabled(false)
         }
         #else
         content.popover(isPresented: $isPresented, arrowEdge: .top) {

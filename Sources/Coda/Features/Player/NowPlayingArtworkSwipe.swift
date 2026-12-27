@@ -3,19 +3,20 @@ import SwiftUI
 import UIKit
 
 /// The now-playing artwork card: a horizontal swipe skips tracks (left for
-/// the next song, right for the previous one) and a downward swipe closes
-/// the player, back to the page it was opened from. There is no tap action.
-/// The card follows the finger, flies out on a committed skip and the new
-/// song's card slides in from the other side; a downward drag follows too
-/// and springs back unless it passes the same dismiss threshold as the
-/// player's handle-row drag.
+/// the next song, right for the previous one). There is no tap action, and
+/// no downward swipe either: closing the player is a pull begun in the top
+/// trigger region only (see `IOSNowPlayingPresentation`), so a downward
+/// drag on the cover in the middle of the page cannot dismiss it by
+/// accident. The card follows the finger, flies out on a committed skip
+/// and the new song's card slides in from the other side.
 ///
 /// The gesture is a UIKit pan recognizer rather than a SwiftUI
-/// `DragGesture`: it only begins when the drag is mostly horizontal, or
-/// mostly downward, so an upward or sideways-vertical drag started on the
-/// cover still reaches the page's other gestures. `swipesTracks` off (the
-/// small lyrics-header cover) leaves only the downward close, so lyric
-/// scrolling and taps around it are untouched.
+/// `DragGesture`: it only begins when the drag is mostly horizontal, so a
+/// vertical drag started on the cover still reaches the page's other
+/// gestures. `swipesTracks` off (the small lyrics-header cover) leaves the
+/// card gesture-free, so lyric scrolling and taps around it are untouched;
+/// that header sits in the top trigger region, so pulling down from it
+/// still closes the player through the presentation's own drag.
 struct NowPlayingArtworkSwipe<Content: View>: View {
     let cardWidth: CGFloat
     let canGoPrevious: Bool
@@ -27,7 +28,6 @@ struct NowPlayingArtworkSwipe<Content: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var offsetX: CGFloat = 0
-    @State private var offsetY: CGFloat = 0
     @State private var isSettling = false
 
     var body: some View {
@@ -43,7 +43,7 @@ struct NowPlayingArtworkSwipe<Content: View>: View {
             }
             .scaleEffect(1 - min(0.06, abs(offsetX) / max(cardWidth, 1) * 0.08))
             .opacity(Double(max(0, 1 - abs(offsetX) / max(cardWidth * 1.15, 1))))
-            .offset(x: offsetX, y: offsetY)
+            .offset(x: offsetX)
             .accessibilityElement(children: .ignore)
             .accessibilityAction(named: Text("关闭播放页")) { onSwipeDown() }
             .accessibilityAction(named: Text("下一首")) { if swipesTracks { onNext() } }
@@ -54,41 +54,15 @@ struct NowPlayingArtworkSwipe<Content: View>: View {
 
     private var travel: CGFloat { cardWidth + 80 }
 
-    private func dragChanged(dx: CGFloat, dy: CGFloat, vertical: Bool) {
+    private func dragChanged(dx: CGFloat) {
         guard !isSettling else { return }
-        if vertical {
-            offsetY = max(0, dy)
-        } else {
-            // No previous song: resist like a scroll view at its edge.
-            offsetX = dx > 0 && !canGoPrevious ? dx * 0.3 : dx
-        }
+        // No previous song: resist like a scroll view at its edge.
+        offsetX = dx > 0 && !canGoPrevious ? dx * 0.3 : dx
     }
 
-    private func dragEnded(dx: CGFloat, dy: CGFloat, vx: CGFloat, vy: CGFloat, vertical: Bool) {
+    private func dragEnded(dx: CGFloat, vx: CGFloat) {
         guard !isSettling else { return }
-        if vertical {
-            dismissDragEnded(dy: dy, vy: vy)
-        } else {
-            skipDragEnded(dx: dx, vx: vx)
-        }
-    }
-
-    private func dismissDragEnded(dy: CGFloat, vy: CGFloat) {
-        guard dy > 0, NowPlayingPresentationMetrics.shouldDismiss(
-            translation: dy, predictedTranslation: dy + vy * 0.25
-        ) else {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { offsetY = 0 }
-            return
-        }
-        // Latch until the page is gone so the same drag cannot close twice;
-        // the delayed reset only matters if the page somehow stays up.
-        isSettling = true
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        onSwipeDown()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            offsetY = 0
-            isSettling = false
-        }
+        skipDragEnded(dx: dx, vx: vx)
     }
 
     private func skipDragEnded(dx: CGFloat, vx: CGFloat) {
@@ -125,13 +99,14 @@ struct NowPlayingArtworkSwipe<Content: View>: View {
     }
 }
 
-/// Horizontal-skip / downward-close pan recognizer over the artwork card.
-/// No tap recognizer: tapping the cover does nothing.
+/// Horizontal-skip pan recognizer over the artwork card. No tap
+/// recognizer: tapping the cover does nothing, and a downward drag never
+/// begins here, so it cannot close the player from the cover.
 private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
     var isEnabled: Bool
     var swipesTracks: Bool
-    var onChanged: (CGFloat, CGFloat, Bool) -> Void
-    var onEnded: (CGFloat, CGFloat, CGFloat, CGFloat, Bool) -> Void
+    var onChanged: (CGFloat) -> Void
+    var onEnded: (CGFloat, CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -153,8 +128,6 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: ArtworkSwipeGestureSurface
-        /// Fixed when the pan begins, from its initial direction.
-        private var isVertical = false
 
         init(parent: ArtworkSwipeGestureSurface) { self.parent = parent }
 
@@ -163,12 +136,11 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
             let translation = gesture.translation(in: nil)
             switch gesture.state {
             case .changed:
-                parent.onChanged(translation.x, translation.y, isVertical)
+                parent.onChanged(translation.x)
             case .ended:
-                let velocity = gesture.velocity(in: nil)
-                parent.onEnded(translation.x, translation.y, velocity.x, velocity.y, isVertical)
+                parent.onEnded(translation.x, gesture.velocity(in: nil).x)
             case .cancelled, .failed:
-                parent.onEnded(0, 0, 0, 0, isVertical)
+                parent.onEnded(0, 0)
             default:
                 break
             }
@@ -178,12 +150,8 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
             guard let pan = gesture as? UIPanGestureRecognizer else { return true }
             guard parent.isEnabled else { return false }
             let velocity = pan.velocity(in: nil)
-            let horizontal = parent.swipesTracks
+            return parent.swipesTracks
                 && abs(velocity.x) > abs(velocity.y) * 1.2
-            let downward = velocity.y > 0 && velocity.y > abs(velocity.x) * 1.2
-            guard horizontal || downward else { return false }
-            isVertical = downward
-            return true
         }
     }
 }

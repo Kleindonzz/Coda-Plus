@@ -72,8 +72,8 @@ struct NowPlayingView: View {
     @State private var portraitControlsHeight: CGFloat = 320
     @State private var portraitControlsActivityGeneration = 0
     @State private var portraitControlsInteractionActive = false
-    /// One close per presentation: a cover swipe-down can overlap the
-    /// handle-row dismiss drag, and both must not dismiss twice.
+    /// One close per presentation: the top-region pull can overlap a
+    /// handle tap, and both must not dismiss twice.
     @State private var closeRequested = false
     /// The page kept behind the large artwork. Closing a panel to the artwork
     /// keeps that panel until its exit finishes; only then do the lyrics load
@@ -688,9 +688,10 @@ struct NowPlayingView: View {
             let displayedFrame = frame.insetBy(dx: pausedInset, dy: pausedInset)
             let motionReady = motionCover.isReady(for: player.currentTrack)
             // On the artwork page the cover itself takes the swipe: left for
-            // the next song, right for the previous one, down to close the
-            // player; tapping it does nothing. In the lyrics header the
-            // shared 72pt cover keeps only the downward close, so lyric
+            // the next song, right for the previous one; tapping it does
+            // nothing and a downward drag on it does not close the player
+            // (only a pull from the top region does). In the lyrics header
+            // the shared 72pt cover takes no swipe at all, so lyric
             // scrolling below it is untouched.
             // With a motion cover up the still cover is invisible, but its
             // gesture surface still covers the artwork area and swipes work.
@@ -718,8 +719,8 @@ struct NowPlayingView: View {
             .allowsHitTesting(true)
             .accessibilityLabel("专辑封面")
             .accessibilityHint(expanded
-                ? "左右滑动切换上一首或下一首，下滑关闭播放页"
-                : "下滑关闭播放页")
+                ? "左右滑动切换上一首或下一首，从顶部下拉关闭播放页"
+                : "从顶部下拉关闭播放页")
         }
     }
 
@@ -1339,8 +1340,8 @@ struct NowPlayingView: View {
             isFM: player.isFMMode, repeatMode: player.repeatMode) != nil
     }
 
-    /// Landscape artwork: swipe left/right to skip, down to close the
-    /// player; tapping it does nothing.
+    /// Landscape artwork: swipe left/right to skip; tapping it does
+    /// nothing and a downward drag on it does not close the player.
     private func swipeableArtwork(size: CGFloat, cornerRadius: CGFloat?) -> some View {
         NowPlayingArtworkSwipe(
             cardWidth: size,
@@ -1352,7 +1353,7 @@ struct NowPlayingView: View {
             artworkSurface(size: size, cornerRadius: cornerRadius)
         }
         .accessibilityLabel("专辑封面")
-        .accessibilityHint("左右滑动切换上一首或下一首，下滑关闭播放页")
+        .accessibilityHint("左右滑动切换上一首或下一首，从顶部下拉关闭播放页")
     }
     #endif
 
@@ -1597,6 +1598,7 @@ private struct NowPlayingTrackInfoRow: View {
         .sheet(isPresented: $showAddToPlaylist) {
             if let track = player.currentTrack {
                 AddToPlaylistSheet(track: track)
+                    .interactiveDismissDisabled(false)
             }
         }
     }
