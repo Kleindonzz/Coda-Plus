@@ -338,6 +338,136 @@ struct LegacyTabSurface: ViewModifier {
     }
 }
 
+
+#if os(iOS)
+/// Custom long-press popup for the player capsule. The system context
+/// menu lifts its source view up to make room for the menu; the capsule
+/// instead stays exactly where it is, scaled up around its own center,
+/// with a light frost under both capsule and popup. The bar registers
+/// its frame and a copy of itself here; `IOSMainWindow` renders the
+/// presentation at the root so the frost covers the whole window.
+@MainActor
+final class PlayerCapsuleMenuPresenter: ObservableObject {
+    static let shared = PlayerCapsuleMenuPresenter()
+
+    struct Presentation {
+        let track: Track
+        let frame: CGRect
+        let capsule: AnyView
+    }
+
+    @Published private(set) var presentation: Presentation?
+    var isPresented: Bool { presentation != nil }
+
+    func present(track: Track, frame: CGRect, capsule: AnyView) {
+        guard frame.width > 0, frame.height > 0 else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            presentation = Presentation(track: track, frame: frame, capsule: capsule)
+        }
+    }
+
+    func dismiss() {
+        guard presentation != nil else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            presentation = nil
+        }
+    }
+}
+
+struct PlayerCapsuleMenuPresentation: View {
+    @ObservedObject private var presenter = PlayerCapsuleMenuPresenter.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var popupHeight: CGFloat = 420
+
+    var body: some View {
+        GeometryReader { proxy in
+            if let presentation = presenter.presentation {
+                ZStack {
+                    // Light frost under capsule and popup: background stays
+                    // readable, only slightly blurred. Tap to close.
+                    Group {
+                        if reduceTransparency {
+                            Color(.systemBackground).opacity(0.94)
+                        } else {
+                            ZStack {
+                                Rectangle().fill(.ultraThinMaterial).opacity(0.4)
+                                Color.black.opacity(0.02)
+                            }
+                        }
+                    }
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { presenter.dismiss() }
+                    .transition(.opacity)
+
+                    // Capsule copy in its original place, scaled around its
+                    // own center; it does not move up.
+                    presentation.capsule
+                        .frame(width: presentation.frame.width, height: presentation.frame.height)
+                        .scaleEffect(reduceMotion ? 1 : 1.05)
+                        .position(x: presentation.frame.midX, y: presentation.frame.midY)
+                        .allowsHitTesting(false)
+                        .transition(.scale(scale: reduceMotion ? 1 : 0.96).combined(with: .opacity))
+
+                    popup(for: presentation, in: proxy.size)
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    private func popup(for presentation: PlayerCapsuleMenuPresenter.Presentation,
+                       in size: CGSize) -> some View {
+        let width = min(320, size.width - 32)
+        let x = min(max(presentation.frame.midX, width / 2 + 16), size.width - width / 2 - 16)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                NowPlayingTrackMoreMenuContents(track: presentation.track, usesPortraitStyle: false)
+            }
+            .padding(.vertical, 8)
+            .background(GeometryReader { proxy in
+                Color.clear
+                    .onAppear { popupHeight = proxy.size.height }
+                    .onChange(of: proxy.size.height) { popupHeight = $0 }
+            })
+            .buttonStyle(PlayerCapsuleMenuRowStyle())
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .labelStyle(.titleAndIcon)
+            .tint(.red)
+        }
+        .frame(width: width, height: popupHeight > 0
+               ? min(popupHeight, max(200, presentation.frame.minY - 28)) : nil)
+        .modifier(FloatingGlassSurface(shape: RoundedRectangle(cornerRadius: 28, style: .continuous),
+                                       interactive: false))
+        .position(x: x, y: popupCenterY(for: presentation, in: size))
+        .transition(.scale(scale: 0.96, anchor: .bottom).combined(with: .opacity))
+    }
+
+    /// Popup sits 12pt above the (scaled) capsule; its height is capped
+    /// by the space above, so centering on half the cap keeps it clear.
+    private func popupCenterY(for presentation: PlayerCapsuleMenuPresenter.Presentation,
+                              in size: CGSize) -> CGFloat {
+        let cap = max(200, presentation.frame.minY - 28)
+        let height = popupHeight > 0 ? min(popupHeight, cap) : cap
+        return presentation.frame.minY - 12 - height / 2
+    }
+}
+
+private struct PlayerCapsuleMenuRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body)
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .padding(.horizontal, 20)
+            .contentShape(Rectangle())
+            .background(configuration.isPressed ? Color.primary.opacity(0.08) : .clear)
+    }
+}
+#endif
+
 /// Renders mini-player content inside either a system-owned tab accessory or
 /// the material-backed compatibility overlay used before iOS 26.
 ///
@@ -351,7 +481,7 @@ struct IOSMiniPlayerBar: View {
         case legacyOverlay
         case compactOverlay
         /// The Safari bottom bar's center capsule: cover, title, artist and
-        /// a compact previous / play-pause / next cluster. Skipping is
+        /// a compact play-pause / next cluster (no previous). Skipping is
         /// also the horizontal swipe, 探索 the swipe up (`onSwipeUp`), the
         /// player page a tap.
         case safariCapsule
@@ -370,6 +500,11 @@ struct IOSMiniPlayerBar: View {
     /// Generation guard for clearing `suppressBarTap` after a swipe up,
     /// as in TrackSwipeBarModifier.
     @State private var suppressGeneration = 0
+    #if os(iOS)
+    @State private var capsuleFrame: CGRect = .zero
+    @State private var longPressTask: Task<Void, Never>?
+    @ObservedObject private var capsuleMenu = PlayerCapsuleMenuPresenter.shared
+    #endif
     let presentation: Presentation
     /// Safari capsule only: a swipe up on the capsule opens 探索.
     var onSwipeUp: (() -> Void)? = nil
@@ -412,17 +547,27 @@ struct IOSMiniPlayerBar: View {
                 content
             }
         }
-        // macOS: right-click; iOS: long-press. The menu hangs on the whole
-        // capsule, not just the cover/title button: iOS lifts the menu's
-        // source view as its preview, so a button-only source previewed
-        // the cover and title alone, shifted out of the glass capsule
-        // that stayed behind. Whole-capsule source previews the capsule
-        // in place, cover, title and controls together.
+        #if os(iOS)
+        // Long-press: custom popup (see PlayerCapsuleMenuPresenter) so the
+        // capsule scales around its own center in place over a light
+        // frost, instead of the system menu lifting it up. Disabling the
+        // bar while presented also cancels the release tap on the button
+        // under the finger.
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { capsuleFrame = proxy.frame(in: .global) }
+                .onChange(of: proxy.frame(in: .global)) { capsuleFrame = $0 }
+        })
+        .simultaneousGesture(capsuleLongPressGesture)
+        .disabled(capsuleMenu.isPresented)
+        .accessibilityAction(named: "更多操作") { presentCapsuleMenu() }
+        #else
         .contextMenu {
             if let track = player.currentTrack {
                 NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
             }
         }
+        #endif
     }
 
     // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
@@ -437,7 +582,9 @@ struct IOSMiniPlayerBar: View {
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 
-            if presentation.showsSkipButtons {
+            // Safari capsule has no previous button (right swipe goes
+            // back); play/next shift left with trailing room to spare.
+            if presentation.showsSkipButtons, presentation != .safariCapsule {
                 PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipIconSize,
                                       width: skipControlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlHeight, disabled: player.isFMMode,
                                       action: player.previous)
@@ -454,7 +601,8 @@ struct IOSMiniPlayerBar: View {
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
         }
-        .padding(.horizontal, presentation.isInline || presentation == .safariCapsule ? 8 : 12)
+        .padding(.leading, presentation.isInline || presentation == .safariCapsule ? 8 : 12)
+        .padding(.trailing, presentation == .safariCapsule ? 22 : presentation.isInline ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
         .frame(maxWidth: .infinity)
         // The Safari capsule is the bottom row's main surface: give its
@@ -509,10 +657,9 @@ struct IOSMiniPlayerBar: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(Rectangle())
-        // Shift cover + title right a touch; transport buttons stay put.
-        // Safari capsule keeps a smaller shift now that previous/next
-        // share the capsule, so the title is not squeezed.
-        .padding(.leading, presentation.isInline ? 4 : 6)
+        // Shift cover + title right; the Safari capsule keeps clear of
+        // its left edge (8 content + 16 here = 24pt).
+        .padding(.leading, presentation.isInline ? 4 : presentation == .safariCapsule ? 16 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -551,6 +698,48 @@ struct IOSMiniPlayerBar: View {
     #endif
 
     #if os(iOS)
+
+    /// Press-and-hold ~0.45s presents the custom popup; moving more than
+    /// 12pt is a swipe-to-skip / swipe-up, so the hold is cancelled.
+    private var capsuleLongPressGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if hypot(value.translation.width, value.translation.height) > 12 {
+                    longPressTask?.cancel()
+                    longPressTask = nil
+                } else if longPressTask == nil, !capsuleMenu.isPresented {
+                    longPressTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        guard !Task.isCancelled else { return }
+                        longPressTask = nil
+                        presentCapsuleMenu()
+                    }
+                }
+            }
+            .onEnded { _ in
+                longPressTask?.cancel()
+                longPressTask = nil
+            }
+    }
+
+    private func presentCapsuleMenu() {
+        guard let track = player.currentTrack, capsuleFrame.width > 0 else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        // Swallow the release tap so it cannot open the player page.
+        suppressBarTap = true
+        suppressGeneration += 1
+        let generation = suppressGeneration
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if suppressGeneration == generation { suppressBarTap = false }
+        }
+        capsuleMenu.present(
+            track: track,
+            frame: capsuleFrame,
+            capsule: AnyView(IOSMiniPlayerBar(presentation: presentation, ink: ink))
+        )
+    }
+
     /// Safari capsule swipe up to 探索: vertically dominant, committed by
     /// distance or a fast flick, mirroring TrackSwipeBarModifier's
     /// thresholds. A mostly-horizontal drag is left to swipe-to-skip.

@@ -872,6 +872,9 @@ public struct IOSMainWindow: View {
 
     public var body: some View {
         presentationRoot
+            // Player-capsule long-press popup: frost + scaled capsule +
+            // menu above every bottom-bar form.
+            .overlay { PlayerCapsuleMenuPresentation() }
             // Window-level passive drag observer: the one collapse trigger
             // for every page/scroll container (see IOSChromeCollapse.swift).
             // Explicit state, not environment, so it cannot read the inert

@@ -1726,7 +1726,12 @@ struct NowPlayingTrackMoreMenu: View {
     @ViewBuilder
     private func sourcePlaylistButton(trailingDivider: Bool = false) -> some View {
         if resolvedPlayer.currentTrack?.id == track.id, let playlistID = resolvedPlayer.source.playlistID {
-            Button { openDestination(.playlist(playlistID)) } label: {
+            Button {
+                openDestination(.playlist(playlistID))
+                #if os(iOS)
+                PlayerCapsuleMenuPresenter.shared.dismiss()
+                #endif
+            } label: {
                 Label("前往来源歌单", systemImage: "music.note.list")
             }
             .accessibilityIdentifier("goToSourcePlaylist")
@@ -1788,6 +1793,9 @@ struct NowPlayingTrackMoreMenu: View {
         }
         sourcePlaylistButton(trailingDivider: true)
         Button {
+            #if os(iOS)
+            PlayerCapsuleMenuPresenter.shared.dismiss()
+            #endif
             Platform.copyToPasteboard(string: track.musicShareURL?.absoluteString ?? "")
             ToastCenter.shared.show(String(localized: "链接已复制"))
             #if os(macOS)
@@ -2176,6 +2184,7 @@ private struct LyricsSourceMenu: View {
         Menu {
             ForEach(sources) { source in
                 Button {
+                    PlayerCapsuleMenuPresenter.shared.dismiss()
                     Task { await player.selectLyricsSource(source) }
                 } label: {
                     if source == player.lyricsSource {
