@@ -175,8 +175,7 @@ struct AdaptiveCapsulePlayerBar: View {
         .modifier(CapsuleZoomSource(namespace: transitionNamespace))
         #if os(iOS)
         .scaleEffect(capsulePressing && !capsuleReduceMotion ? 1.04 : 1)
-        .animation(.spring(response: 0.28, dampingFraction: 0.78),
-                   value: capsulePressing)
+        .animation(PlayerCapsuleMenuAnimation.press, value: capsulePressing)
         #endif
         #if os(macOS)
         // iOS is tap-only: no swipe-up-to-expand, so a diagonal

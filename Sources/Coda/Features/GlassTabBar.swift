@@ -378,6 +378,19 @@ struct LegacyTabSurface: ViewModifier {
 /// exactly where it is, scaled up around its own center, with a frosted
 /// layer under both it and the popup. One shared presenter, like
 /// `AddToPlaylistPresenter`, so every capsule form presents the same way.
+/// Animation curves matched to the system context menu (track rows):
+/// a soft spring grows the preview in place while holding, the menu
+/// springs out from the preview's edge over a fading frost, and
+/// dismissal reverses slightly faster with almost no bounce.
+enum PlayerCapsuleMenuAnimation {
+    /// Stage-one preparatory growth, like the system preview lift.
+    static let press = Animation.spring(response: 0.4, dampingFraction: 0.86)
+    /// Menu + frost + replica presentation.
+    static let present = Animation.spring(response: 0.38, dampingFraction: 0.86)
+    /// Dismissal settles back into the capsule.
+    static let dismiss = Animation.spring(response: 0.3, dampingFraction: 0.92)
+}
+
 @MainActor
 final class PlayerCapsuleMenuPresenter: ObservableObject {
     static let shared = PlayerCapsuleMenuPresenter()
@@ -401,7 +414,7 @@ final class PlayerCapsuleMenuPresenter: ObservableObject {
     func present(track: Track, sourceFrame: CGRect,
                  replicaDrawsBackground: Bool,
                  replica: @escaping () -> AnyView) {
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+        withAnimation(PlayerCapsuleMenuAnimation.present) {
             item = Item(track: track, sourceFrame: sourceFrame,
                         replica: replica,
                         replicaDrawsBackground: replicaDrawsBackground)
@@ -410,7 +423,7 @@ final class PlayerCapsuleMenuPresenter: ObservableObject {
 
     func dismiss() {
         guard item != nil else { return }
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
+        withAnimation(PlayerCapsuleMenuAnimation.dismiss) {
             item = nil
         }
     }
@@ -516,14 +529,14 @@ private struct PlayerCapsuleMenuOverlay: View {
             .position(x: source.midX, y: source.midY)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            // Insertion is a plain fade: stage one of the press already
-            // grew the real capsule in place, so the replica taking
-            // over at 1.05 must not shrink and regrow. Removal scales
-            // back down into the real capsule.
+            // Insertion scales from the stage-one size (1.04) to the
+            // presented size (1.05), continuing the press growth like
+            // the system preview; removal scales back down into the
+            // real capsule.
             .transition(reduceMotion
                         ? .opacity
                         : .asymmetric(
-                            insertion: .opacity,
+                            insertion: .scale(scale: 1.04 / 1.05),
                             removal: .scale(scale: 1 / 1.05)
                                 .combined(with: .opacity)))
     }
@@ -562,9 +575,15 @@ private struct PlayerCapsuleMenuOverlay: View {
         .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         // Taps on the popup's empty areas must not fall to the backdrop.
         .onTapGesture {}
+        // Grows out of the capsule's top edge, like the system menu
+        // springing from its preview; removal shrinks back toward it.
         .transition(reduceMotion
                     ? .opacity
-                    : .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity))
+                    : .asymmetric(
+                        insertion: .scale(scale: 0.9, anchor: .bottom)
+                            .combined(with: .opacity),
+                        removal: .scale(scale: 0.96, anchor: .bottom)
+                            .combined(with: .opacity)))
     }
 }
 
@@ -617,9 +636,11 @@ private struct PlayerCapsulePopupHeightKey: PreferenceKey {
 
 /// Two-stage press for the player capsule. Stage one, from touch-down:
 /// the capsule grows around its own center (preparatory state, no menu,
-/// no frost). Holding to 0.5s is stage two: `onPresent` opens the menu
-/// popup over frost. Releasing during stage one retracts the capsule
-/// and presents nothing; a deliberate hold released early also swallows
+/// no frost). Holding for 0.5s — the same system long-press duration as
+/// a track row's context menu, which sets no custom duration — is stage
+/// two: `onPresent` opens the menu popup over frost. Releasing during
+/// stage one retracts the capsule and presents nothing; a deliberate
+/// hold released early also swallows
 /// the tap underneath, while a quick tap stays a tap. Moving past the
 /// threshold hands the touch to the swipe-to-skip drag and retracts.
 struct CapsuleTwoStagePressModifier: ViewModifier {
@@ -641,8 +662,7 @@ struct CapsuleTwoStagePressModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scaleEffect(appliesScale && isPressing && !reduceMotion ? 1.04 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.78),
-                       value: isPressing)
+            .animation(PlayerCapsuleMenuAnimation.press, value: isPressing)
             .simultaneousGesture(pressGesture)
     }
 
