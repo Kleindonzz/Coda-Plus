@@ -646,7 +646,10 @@ final class PlayerService: ObservableObject {
         if let context { recordRecent(context) }
         isFMMode = false
         queue = tracks
-        self.source = source
+        // Several list pages pass their place as `context` but leave the
+        // source at `.none`; keep both in step so the player menus can
+        // always offer 前往来源歌单 for a queue with a known origin.
+        self.source = source == .none ? (context?.source ?? .none) : source
         playNextList.removeAll()
         let startTrack = track ?? tracks[0]
         if shuffleEnabled {

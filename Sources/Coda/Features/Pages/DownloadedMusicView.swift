@@ -26,6 +26,20 @@ struct DownloadedMusicView: View {
     }
 
     private var collection: DownloadCollection? { downloads.collections.first { $0.id == collectionID } }
+    /// A saved download collection remembers the playlist or album it came
+    /// from (`playlist:<id>` / `album:<id>`); playing it keeps that source
+    /// so the player menus can go back to it. The whole downloads list has
+    /// no single source.
+    private var playSource: PlaySource {
+        guard let collectionID else { return .none }
+        let parts = collectionID.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, let id = Int(parts[1]), id != 0 else { return .none }
+        switch parts[0] {
+        case "playlist": return .playlist(id)
+        case "album": return .album(id)
+        default: return .none
+        }
+    }
     private var tracks: [Track] { downloads.downloadedSongs(in: collectionID) }
     private var pendingCount: Int { downloads.pendingJobs.count }
 
@@ -46,7 +60,7 @@ struct DownloadedMusicView: View {
                                    }, downloadTaskCount: pendingCount, openDownloadTasks: {
                                        openDestination(.downloadTasks)
                                    }) {
-                    player.play(tracks: displayed, source: .none)
+                    player.play(tracks: displayed, source: playSource)
                 }
             }
         } content: {
@@ -72,7 +86,7 @@ struct DownloadedMusicView: View {
             } else {
                 MusicTrackPanel(
                     tracks: visible,
-                    source: .none,
+                    source: playSource,
                     showsLikeButton: false,
                     selection: isSelecting ? $selectedIDs : nil
                 )
@@ -81,7 +95,7 @@ struct DownloadedMusicView: View {
         }
         .loadingCrossfade(!downloads.isReady && downloads.errorMessage == nil)
         .phoneCoverFlow(title: collection?.name ?? String(localized: "已下载"), tracks: displayed, isLoading: !downloads.isReady && downloads.errorMessage == nil,
-                        cover: nil, source: .none, context: nil)
+                        cover: nil, source: playSource, context: nil)
         // NavigationStack keeps its previous page behind this destination.
         // Give the music page a surface so transparent scroll content cannot
         // show the previous list through a saved-collection page.
@@ -262,7 +276,7 @@ struct DownloadedMusicView: View {
 
     private func playAllButton(tracks: [Track]) -> some View {
         Button {
-            player.play(tracks: tracks, source: .none)
+            player.play(tracks: tracks, source: playSource)
         } label: {
             Label("播放全部", systemImage: "play.fill")
                 .font(Theme.Typography.body.weight(.semibold))

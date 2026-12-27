@@ -1720,26 +1720,242 @@ struct NowPlayingTrackMoreMenu: View {
 
     /// Only the playing song has a source playlist; this menu is also the
     /// player bar's, where no destination handler is passed in.
-    /// Menus without a source playlist show neither the row nor the
-    /// separator above 复制链接.
-    private var sourcePlaylistDestination: Destination? {
-        if let playlistID = resolvedPlayer.source.playlistID { return .playlist(playlistID) }
-        if let codaID = resolvedPlayer.source.codaPlaylistID { return .codaPlaylist(codaID) }
-        if case .daily = resolvedPlayer.source { return .daily }
-        if let aggregate = resolvedPlayer.source.aggregatePage,
-           let page = AggregatePage(provider: aggregate.provider, playSourcePage: aggregate.page) {
-            return .aggregate(page)
-        }
-        return nil
+    ///
+    /// Queues persisted by older builds (and a few entry points that never
+    /// recorded one) carry `source == .none`, which used to hide both
+    /// 前往来源歌单 and 从当前歌单删除 entirely. The destination is therefore
+    /// resolved in layers: the recorded source first, then inference from
+    /// the queue itself (a matching Coda playlist or download collection,
+    /// the liked list, a uniform album/artist/cloud queue, the most recent
+    /// play context), and finally 最近播放 — a list that always contains
+    /// the playing song — so the entry never disappears for the current
+    /// track. Deletion is stricter: only a playlist known to be editable
+    /// and unambiguously the source (or the sole editable playlist holding
+    /// the song, for a queue with no recorded source) is offered.
+    private enum RemovableSource {
+        case coda(UUID)
+        case platform(Int)
     }
 
-    private var hasSourcePlaylist: Bool {
-        resolvedPlayer.currentTrack?.id == track.id && sourcePlaylistDestination != nil
+    private struct SourceMenuState {
+        var destination: Destination?
+        var removable: RemovableSource?
+    }
+
+    private var isCurrentTrack: Bool {
+        resolvedPlayer.currentTrack?.id == track.id
+    }
+
+    private func isCreatedPlaylist(_ playlistID: Int) -> Bool {
+        let account = AccountStore.shared
+        return account.createdPlaylists(on: account.provider(for: playlistID))
+            .contains { $0.id == playlistID }
+    }
+
+    private var sourceMenuState: SourceMenuState {
+        guard isCurrentTrack else { return SourceMenuState(destination: nil, removable: nil) }
+        let source = resolvedPlayer.source
+        if let playlistID = source.playlistID {
+            return SourceMenuState(destination: .playlist(playlistID),
+                                   removable: isCreatedPlaylist(playlistID) ? .platform(playlistID) : nil)
+        }
+        if let codaID = source.codaPlaylistID {
+            return SourceMenuState(destination: .codaPlaylist(codaID), removable: .coda(codaID))
+        }
+        if case .daily = source { return SourceMenuState(destination: .daily, removable: nil) }
+        if let aggregate = source.aggregatePage,
+           let page = AggregatePage(provider: aggregate.provider, playSourcePage: aggregate.page) {
+            return SourceMenuState(destination: .aggregate(page), removable: nil)
+        }
+        if case .album(let id) = source, id != 0 {
+            return SourceMenuState(destination: .album(id), removable: nil)
+        }
+        if case .artist(let id) = source, id != 0 {
+            return SourceMenuState(destination: .artist(id), removable: nil)
+        }
+        if case .cloud = source { return SourceMenuState(destination: .cloud, removable: nil) }
+        // No recorded source (`.none`, a zero playlist id, an unparseable
+        // aggregate page, a Qishui feed without a playlist): infer.
+        return inferredSourceMenuState()
+    }
+
+    /// The queue to infer from; empty when the playing song was inserted
+    /// ahead of a queue it does not belong to.
+    private var inferenceQueue: [Track] {
+        let queue = resolvedPlayer.queue
+        return queue.contains { $0.id == track.id } ? queue : []
+    }
+
+    /// Best unique container whose songs substantially overlap the queue.
+    /// A single-song queue matches only when exactly one container holds it.
+    private func bestMatch<Container>(in containers: [Container],
+                                      trackIDs: (Container) -> [Int]) -> Container? {
+        let queue = inferenceQueue
+        guard !queue.isEmpty else { return nil }
+        let queueIDs = queue.map(\.id)
+        let queueSet = Set(queueIDs)
+        let holderCount = containers.filter { trackIDs($0).contains(track.id) }.count
+        var best: (container: Container, score: Int)?
+        var tied = false
+        for container in containers {
+            let ids = trackIDs(container)
+            guard ids.contains(track.id) else { continue }
+            let overlap = queueSet.intersection(ids).count
+            let exact = ids == queueIDs
+            let substantial = queue.count == 1
+                ? holderCount == 1
+                : overlap >= 2 && Double(overlap) >= 0.8 * Double(min(queue.count, ids.count))
+            guard exact || substantial else { continue }
+            let score = overlap * 2 + (exact ? 100_000 : 0) - abs(ids.count - queue.count)
+            if let current = best {
+                if score > current.score { best = (container, score); tied = false }
+                else if score == current.score { tied = true }
+            } else {
+                best = (container, score)
+            }
+        }
+        return tied ? nil : best?.container
+    }
+
+    private func inferredSourceMenuState() -> SourceMenuState {
+        let queue = inferenceQueue
+        // A queue that is (most of) one Coda playlist.
+        if let playlist = bestMatch(in: CodaPlaylistStore.shared.playlists,
+                                    trackIDs: { $0.tracks.map(\.id) }) {
+            return SourceMenuState(destination: .codaPlaylist(playlist.id),
+                                   removable: .coda(playlist.id))
+        }
+        // A queue that is (most of) one saved download collection, which
+        // remembers the playlist or album it was downloaded from.
+        let collections = DownloadManager.shared.collections
+        if let collection = bestMatch(in: collections, trackIDs: { $0.tracks.map(\.id) }) {
+            let parts = collection.id.split(separator: ":", maxSplits: 1)
+            if parts.count == 2, let id = Int(parts[1]), id != 0 {
+                if parts[0] == "playlist" {
+                    return SourceMenuState(destination: .playlist(id),
+                                           removable: isCreatedPlaylist(id) ? .platform(id) : nil)
+                }
+                if parts[0] == "album" {
+                    return SourceMenuState(destination: .album(id), removable: nil)
+                }
+            }
+            return SourceMenuState(destination: .downloaded, removable: nil)
+        }
+        if queue.count >= 3 {
+            // The merged liked list plays with no single source; a queue
+            // that is mostly liked songs came from it.
+            if let likedID = likedPlaylistID(matching: queue) {
+                return SourceMenuState(destination: .playlist(likedID), removable: nil)
+            }
+            if queue.allSatisfy(\.isCloud) {
+                return SourceMenuState(destination: .cloud, removable: nil)
+            }
+            let albumID = track.album.id
+            if albumID != 0,
+               Double(queue.filter { $0.album.id == albumID }.count) >= 0.8 * Double(queue.count) {
+                return SourceMenuState(destination: .album(albumID), removable: nil)
+            }
+            for artist in track.artists where artist.id != 0 {
+                if Double(queue.filter { $0.artists.contains { $0.id == artist.id } }.count)
+                    >= 0.8 * Double(queue.count) {
+                    return SourceMenuState(destination: .artist(artist.id), removable: nil)
+                }
+            }
+            if queue.allSatisfy({ DownloadManager.shared.isDownloaded(trackID: $0.id) }) {
+                return SourceMenuState(destination: .downloaded, removable: nil)
+            }
+        }
+        if let destination = recentContextDestination(queue: queue) {
+            return SourceMenuState(destination: destination,
+                                   removable: uniqueEditableContainer())
+        }
+        // Nothing inferable: 最近播放 always lists the playing song, so the
+        // entry stays present instead of vanishing with the lost source.
+        return SourceMenuState(destination: .recents, removable: uniqueEditableContainer())
+    }
+
+    /// The liked playlist of whichever platform's liked set covers the queue.
+    private func likedPlaylistID(matching queue: [Track]) -> Int? {
+        let account = AccountStore.shared
+        var candidates: [(likedIDs: Set<Int>, playlistID: Int)] = []
+        if let liked = account.likedSongsPlaylist {
+            candidates.append((account.likedTrackIDs, liked.id))
+        }
+        for library in AggregateMode.shared.libraries.values {
+            if let liked = library.playlists.first(where: \.isLikedSongsList) {
+                candidates.append((library.likedIDs, liked.id))
+            }
+        }
+        return candidates.first { candidate in
+            Double(queue.filter { candidate.likedIDs.contains($0.id) }.count)
+                >= 0.8 * Double(queue.count)
+        }?.playlistID
+    }
+
+    /// The most recent play context, when the queue still plausibly belongs
+    /// to it. Play contexts outlive the queue in persisted state, so an old
+    /// queue often keeps its place here even with `source == .none`.
+    private func recentContextDestination(queue: [Track]) -> Destination? {
+        guard let context = resolvedPlayer.recentContexts.first else { return nil }
+        switch context.kind {
+        case .playlist:
+            guard context.id != 0 else { return nil }
+            let account = AccountStore.shared
+            let summaries = account.userPlaylists
+                + AggregateMode.shared.libraries.values.flatMap(\.playlists)
+            guard let summary = summaries.first(where: { $0.id == context.id }),
+                  summary.trackCount > 0, !queue.isEmpty,
+                  Double(queue.count) >= 0.8 * Double(summary.trackCount),
+                  queue.count <= summary.trackCount
+            else { return nil }
+            return .playlist(context.id)
+        case .album:
+            guard context.id != 0,
+                  track.album.id == context.id || queue.contains(where: { $0.album.id == context.id })
+            else { return nil }
+            return .album(context.id)
+        case .artist:
+            guard context.id != 0,
+                  track.artists.contains(where: { $0.id == context.id })
+                    || queue.contains(where: { $0.artists.contains(where: { $0.id == context.id }) })
+            else { return nil }
+            return .artist(context.id)
+        case .daily:
+            return .daily
+        case .cloud:
+            return queue.allSatisfy(\.isCloud) ? .cloud : nil
+        case .recents:
+            return .recents
+        case .heartbeat:
+            return AccountStore.shared.likedSongsPlaylist.map { .playlist($0.id) }
+        case .fm:
+            return nil
+        }
+    }
+
+    /// For a queue with no recorded source: the one editable playlist
+    /// holding the song, when there is exactly one. Several holders are
+    /// ambiguous — deleting from a guessed one would be wrong.
+    private func uniqueEditableContainer() -> RemovableSource? {
+        var holders: [RemovableSource] = CodaPlaylistStore.shared.playlists
+            .filter { $0.contains(track.id) }
+            .map { .coda($0.id) }
+        var platformIDs: Set<Int> = []
+        for collection in DownloadManager.shared.collections {
+            let parts = collection.id.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, parts[0] == "playlist",
+                  let id = Int(parts[1]), id != 0, isCreatedPlaylist(id),
+                  collection.tracks.contains(where: { $0.id == track.id }),
+                  platformIDs.insert(id).inserted
+            else { continue }
+            holders.append(.platform(id))
+        }
+        return holders.count == 1 ? holders[0] : nil
     }
 
     @ViewBuilder
-    private func sourcePlaylistButton() -> some View {
-        if hasSourcePlaylist, let destination = sourcePlaylistDestination {
+    private func sourcePlaylistButton(_ state: SourceMenuState) -> some View {
+        if let destination = state.destination {
             Button { openDestination(destination) } label: {
                 Label("前往来源歌单", systemImage: "music.note.list")
             }
@@ -1747,50 +1963,36 @@ struct NowPlayingTrackMoreMenu: View {
         }
     }
 
-    /// Deleting is offered only for playlists the user can edit: their own
-    /// created platform playlists (liked list excluded, matching
-    /// `createdPlaylists`) and local Coda playlists. Uses the shared
-    /// stores, not @EnvironmentObject: the player bar reads `menuContents`
-    /// off a temporary value whose environment was never injected.
-    private var canRemoveFromSourcePlaylist: Bool {
-        guard resolvedPlayer.currentTrack?.id == track.id else { return false }
-        if resolvedPlayer.source.codaPlaylistID != nil { return true }
-        guard let playlistID = resolvedPlayer.source.playlistID else { return false }
-        let account = AccountStore.shared
-        return account.createdPlaylists(on: account.provider(for: playlistID))
-            .contains { $0.id == playlistID }
-    }
-
-    private func removeFromSourcePlaylist() {
+    private func removeFromSourcePlaylist(_ removable: RemovableSource) {
         #if os(macOS)
         showsMorePopover = false
         #endif
         let trackID = track.id
-        if let codaID = resolvedPlayer.source.codaPlaylistID {
+        switch removable {
+        case .coda(let codaID):
             let removed = CodaPlaylistStore.shared.remove(trackIDs: [trackID], from: codaID)
             ToastCenter.shared.show(String(localized: removed > 0 ? "已从当前歌单删除" : "当前歌单中没有这首歌"))
-            return
-        }
-        guard let playlistID = resolvedPlayer.source.playlistID else { return }
-        Task {
-            do {
-                try await MusicLibrary.playlistTracks(op: "del", playlistID: playlistID, trackIDs: [trackID])
-                if let scope = AccountStore.shared.offlineScope {
-                    try? await PlaylistSnapshotStore.shared.remove(trackID: trackID, playlistID: playlistID, scope: scope)
+        case .platform(let playlistID):
+            Task {
+                do {
+                    try await MusicLibrary.playlistTracks(op: "del", playlistID: playlistID, trackIDs: [trackID])
+                    if let scope = AccountStore.shared.offlineScope {
+                        try? await PlaylistSnapshotStore.shared.remove(trackID: trackID, playlistID: playlistID, scope: scope)
+                    }
+                    ToastCenter.shared.show(String(localized: "已从当前歌单删除"))
+                    await AccountStore.shared.refreshLibrary()
+                } catch {
+                    ToastCenter.shared.show(error.localizedDescription)
                 }
-                ToastCenter.shared.show(String(localized: "已从当前歌单删除"))
-                await AccountStore.shared.refreshLibrary()
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
             }
         }
     }
 
     @ViewBuilder
-    private func removeFromSourcePlaylistButton() -> some View {
-        if canRemoveFromSourcePlaylist {
+    private func removeFromSourcePlaylistButton(_ state: SourceMenuState) -> some View {
+        if let removable = state.removable {
             Button(role: .destructive) {
-                removeFromSourcePlaylist()
+                removeFromSourcePlaylist(removable)
             } label: {
                 Label("从当前歌单删除", systemImage: "trash")
             }
@@ -1801,15 +2003,16 @@ struct NowPlayingTrackMoreMenu: View {
     /// Also used as the iOS player bar's long-press context menu.
     @ViewBuilder
     var menuContents: some View {
+        let state = sourceMenuState
         if usesPortraitStyle {
-            portraitMenuContents
+            portraitMenuContents(state)
         } else {
-            standardMenuContents
+            standardMenuContents(state)
         }
     }
 
     @ViewBuilder
-    private var portraitMenuContents: some View {
+    private func portraitMenuContents(_ state: SourceMenuState) -> some View {
         if showsPlaybackControls {
             playbackControls
             Divider()
@@ -1834,8 +2037,8 @@ struct NowPlayingTrackMoreMenu: View {
                 Button(artist.name) { openDestination(.artist(artist.id)) }
             }
         } label: { Label("前往歌手", systemImage: "music.mic") }
-        sourcePlaylistButton()
-        removeFromSourcePlaylistButton()
+        sourcePlaylistButton(state)
+        removeFromSourcePlaylistButton(state)
         Divider()
         if let url = track.musicShareURL {
             ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
@@ -1844,16 +2047,18 @@ struct NowPlayingTrackMoreMenu: View {
     }
 
     @ViewBuilder
-    private var standardMenuContents: some View {
+    private func standardMenuContents(_ state: SourceMenuState) -> some View {
         if showsPlaybackControls {
             playbackControls
             Divider()
         }
-        sourcePlaylistButton()
-        // The divider lives directly in the menu builder: nested inside
-        // sourcePlaylistButton's conditional it was dropped by the macOS
-        // context menu, leaving 前往来源歌单 and 复制链接 unseparated.
-        if hasSourcePlaylist {
+        // 前往来源歌单 / 从当前歌单删除 sit above 复制链接, separated from
+        // it by the divider. The divider lives directly in the menu
+        // builder: nested inside a button's conditional it was dropped by
+        // the macOS context menu.
+        sourcePlaylistButton(state)
+        removeFromSourcePlaylistButton(state)
+        if state.destination != nil || state.removable != nil {
             Divider()
         }
         Button {
@@ -1865,7 +2070,6 @@ struct NowPlayingTrackMoreMenu: View {
         } label: {
             Label("复制链接", systemImage: "link")
         }
-        removeFromSourcePlaylistButton()
 
         #if os(iOS)
         Divider()
