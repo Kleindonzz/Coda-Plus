@@ -3,31 +3,34 @@ import SwiftUI
 /// The iPad queue shares the player's backdrop and replaces its lyric column.
 /// There is no navigation container, sheet chrome, or separate background.
 ///
-/// One continuous list, in playback order: the songs already played sit
-/// above the current song and the upcoming songs below it. The list opens
-/// scrolled to the current song, so the history is revealed by scrolling
-/// back up and the upcoming songs are what is seen first.
+/// One continuous list: the full playback history (every playlist played
+/// on this device, oldest at the top) sits above the current song and the
+/// upcoming songs below it. The list opens scrolled to the current song,
+/// so the history is revealed by scrolling back up and the upcoming songs
+/// are what is seen first. Tapping a history song plays it directly,
+/// switching to the playlist it was played from.
 struct IOSInlinePlaybackQueueView: View {
     var onOpenDestination: (Destination) -> Void = { _ in }
     @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var history = LocalPlaybackHistory.shared
     @Environment(\.nowPlayingFlushPanelEdges) private var flushPanelEdges
     @State private var rows: [InlineQueueItem] = []
 
-    /// Scroll anchor for the highlighted current-song row.
+    /// Scroll anchor for the current-song row.
     private static let currentRowID = "inlineQueueCurrent"
-    /// How much of the played queue is listed above the current song.
+    /// How much history is listed above the current song.
     private static let historyLimit = 100
 
-    /// Songs before the current one in the active queue, oldest first.
-    /// The queue index is kept so a repeated song jumps to the exact
-    /// occurrence that was tapped.
-    private var historyItems: [InlineHistoryItem] {
-        let queue = player.activeQueue
-        let current = player.currentIndex
-        guard !queue.isEmpty, current > 0 else { return [] }
-        let end = min(current, queue.count)
-        let start = max(0, end - Self.historyLimit)
-        return (start..<end).map { InlineHistoryItem(index: $0, track: queue[$0]) }
+    /// All playback history across playlists, oldest first so the most
+    /// recent play sits just above the current song. The current song's
+    /// own latest entry is left out — it is the row below the history.
+    private var historyItems: [PlaybackHistoryEntry] {
+        var entries = history.entries
+        if let current = player.currentTrack,
+           let index = entries.firstIndex(where: { $0.track.id == current.id }) {
+            entries.remove(at: index)
+        }
+        return Array(entries.prefix(Self.historyLimit).reversed())
     }
 
     var body: some View {
@@ -48,13 +51,13 @@ struct IOSInlinePlaybackQueueView: View {
                 List {
                     if !historyItems.isEmpty {
                         sectionLabel("历史播放")
-                        ForEach(historyItems) { item in
-                            queueRow(item.track, kind: .history(index: item.index))
-                                .modifier(queueRowStyle(kind: .history(index: item.index)))
+                        ForEach(historyItems) { entry in
+                            queueRow(entry.track, kind: .history(entry))
+                                .modifier(queueRowStyle(kind: .history(entry)))
                         }
                     }
                     if let current = player.currentTrack {
-                        // The scroll anchor is the label, so the highlighted
+                        // The scroll anchor is the label, so the current
                         // row below it is fully clear of the top fade mask.
                         sectionLabel("正在播放")
                             .id(Self.currentRowID)
@@ -103,10 +106,11 @@ struct IOSInlinePlaybackQueueView: View {
                 .onAppear {
                     reconcile(player.upcomingTracks)
                     scrollToCurrent(proxy, animated: false)
+                    Task { await history.load() }
                 }
                 .onChange(of: player.upcomingTracks) { reconcile($0) }
                 .onChange(of: player.currentTrack?.id) { _ in
-                    // Keep the highlighted row in view as playback advances,
+                    // Keep the current row in view as playback advances,
                     // including when the panel was left open (locked).
                     scrollToCurrent(proxy, animated: true)
                 }
@@ -173,8 +177,8 @@ struct IOSInlinePlaybackQueueView: View {
     private func queueRow(_ track: Track, kind: InlineQueueRowKind) -> some View {
         Button {
             switch kind {
-            case .history(let index):
-                player.jumpToHistory(at: index, matching: track.id)
+            case .history(let entry):
+                player.switchToHistory(entry)
             case .current:
                 break
             case .upcoming(let index):
@@ -188,11 +192,11 @@ struct IOSInlinePlaybackQueueView: View {
                     .opacity(kind.isHistory ? 0.65 : 1)
                 VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
                     Text(track.name)
-                        .font(Theme.Typography.body.weight(kind.isCurrent ? .bold : .medium))
+                        .font(Theme.Typography.body.weight(.medium))
                         .foregroundStyle(.white.opacity(kind.isHistory ? 0.55 : 0.95))
                     Text(track.artistNames)
                         .font(Theme.Typography.secondary)
-                        .foregroundStyle(.white.opacity(kind.isHistory ? 0.4 : (kind.isCurrent ? 0.8 : 0.55)))
+                        .foregroundStyle(.white.opacity(kind.isHistory ? 0.4 : 0.55))
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -206,11 +210,11 @@ struct IOSInlinePlaybackQueueView: View {
         .accessibilityLabel(kind.isCurrent ? "\(track.name)，正在播放" : track.name)
         .contextMenu {
             switch kind {
-            case .history(let index):
+            case .history(let entry):
                 QueueTrackContextMenuItems(
                     track: track, isCurrent: false, upcomingIndex: nil,
                     onOpenDestination: onOpenDestination,
-                    onPlay: { player.jumpToHistory(at: index, matching: track.id) },
+                    onPlay: { player.switchToHistory(entry) },
                     showsRemove: false
                 )
             case .current:
@@ -248,7 +252,7 @@ struct IOSInlinePlaybackQueueView: View {
 }
 
 private enum InlineQueueRowKind {
-    case history(index: Int)
+    case history(PlaybackHistoryEntry)
     case current
     case upcoming(index: Int)
 
@@ -256,8 +260,8 @@ private enum InlineQueueRowKind {
     var isCurrent: Bool { if case .current = self { return true }; return false }
 }
 
-/// Row chrome per section: history recedes, the current song is
-/// highlighted, upcoming rows keep their existing fill. A clear row
+/// Row chrome per section: history recedes; the current song keeps the
+/// same fill as upcoming rows (no highlight). A clear row
 /// background snapshots as a black block while dragging, so every row
 /// keeps a translucent fill over the player's backdrop.
 private struct InlineQueueRowStyle: ViewModifier {
@@ -278,11 +282,7 @@ private struct InlineQueueRowStyle: ViewModifier {
         switch kind {
         case .history:
             shape.fill(Color.white.opacity(0.04)).padding(.vertical, 2)
-        case .current:
-            shape.fill(Theme.accent.opacity(0.32))
-                .overlay(shape.strokeBorder(Theme.accent.opacity(0.65), lineWidth: 1))
-                .padding(.vertical, 2)
-        case .upcoming:
+        case .current, .upcoming:
             shape.fill(Color.white.opacity(0.08)).padding(.vertical, 2)
         }
     }
@@ -291,10 +291,4 @@ private struct InlineQueueRowStyle: ViewModifier {
 private struct InlineQueueItem: Identifiable {
     let id = UUID()
     var track: Track
-}
-
-private struct InlineHistoryItem: Identifiable {
-    var id: Int { index }
-    let index: Int
-    let track: Track
 }

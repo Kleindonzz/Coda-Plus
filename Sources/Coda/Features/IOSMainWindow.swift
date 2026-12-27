@@ -2027,14 +2027,18 @@ extension View {
     func nowPlayingTransitionSource(in namespace: Namespace.ID?) -> some View {
         if #available(iOS 26.0, *), let namespace {
             // Unclipped: a clip applies at rest too and would cut off the bar's shadow,
-            // leaving Liquid Glass without an edge over a white page.
+            // leaving Liquid Glass without an edge over a white page. The
+            // reporter keeps the capsule's frame for the pull-down shrink,
+            // which anchors on it while the capsule itself stays fixed.
             matchedTransitionSource(id: NowPlayingTransitionID.surface, in: namespace)
+                .modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
         } else if #available(iOS 18.0, *), let namespace {
             // Without its shape the player lands square behind the material.
             // Every player bar is 52pt tall or has this corner radius.
             matchedTransitionSource(id: NowPlayingTransitionID.surface, in: namespace) {
                 $0.clipShape(RoundedRectangle(cornerRadius: Theme.Layout.iPadChromeCornerRadius, style: .continuous))
             }
+            .modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
         } else {
             // Pre-18 the cover zooms out of the mini player by hand (see
             // CoverZoomMotion), so it needs the mini player's frame.

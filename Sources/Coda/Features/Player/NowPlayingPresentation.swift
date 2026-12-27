@@ -84,8 +84,10 @@ extension EnvironmentValues {
 /// dismissal is not the system's: its zoom drag can start anywhere on the
 /// page, so a downward swipe on the artwork or a panel closed the player
 /// by accident. Only a pull begun in the top trigger region (or a tap on
-/// the handle) closes it now; the page follows that pull and springs back
-/// below the dismiss threshold.
+/// the handle) closes it now. The pull shrinks the page toward the bottom
+/// player capsule, which stays fixed underneath; past the threshold the
+/// system zoom (iOS 18+) or `CoverZoomMotion` (before) finishes shrinking
+/// it into the capsule. Below the threshold it springs back to full size.
 struct IOSNowPlayingPresentation<Content: View>: View {
     @Binding var isPresented: Bool
     var showsDismissIndicator = true
@@ -94,6 +96,14 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDismissing = false
     @State private var topDragOffset: CGFloat = 0
+
+    /// How far the pull has shrunk the page toward the capsule, 0…1.
+    /// Reaches 1 a little past the dismiss threshold, so releasing there
+    /// hands the zoom a page already most of the way into the capsule.
+    private func shrinkProgress(pageHeight: CGFloat) -> CGFloat {
+        guard !reduceMotion, topDragOffset > 0 else { return 0 }
+        return min(1, topDragOffset / max(1, pageHeight * 0.38))
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -118,7 +128,12 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(y: topDragOffset)
+            .modifier(CapsuleShrinkModifier(
+                progress: shrinkProgress(pageHeight: proxy.size.height),
+                pageFrame: proxy.frame(in: .global),
+                pageSize: proxy.size,
+                dragOffset: topDragOffset
+            ))
             // Simultaneous, so header buttons and the panels' own scrolling
             // keep working; the drag only acts when it starts at the top.
             .simultaneousGesture(topDismissDrag(pageHeight: proxy.size.height))
@@ -145,7 +160,12 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     if topDragOffset != 0 { topDragOffset = 0 }
                     return
                 }
-                topDragOffset = reduceMotion ? 0 : value.translation.height
+                // Before iOS 18 `CoverZoomMotion` drives the shrink from
+                // its own recognizer; feeding it this offset too would
+                // shrink the page twice.
+                if #available(iOS 18.0, *) {
+                    topDragOffset = reduceMotion ? 0 : value.translation.height
+                }
             }
             .onEnded { value in
                 guard isTopDismissDrag(value, pageHeight: pageHeight),
@@ -159,9 +179,9 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     return
                 }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                // Keep the pulled-down offset while the page leaves, so it
-                // zooms away from where the finger let go instead of
-                // snapping back to the top first.
+                // Keep the shrunken state while the page leaves, so the
+                // zoom continues into the capsule from where the finger
+                // let go instead of snapping back to full size first.
                 dismiss()
             }
     }
@@ -183,3 +203,36 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     }
 }
 #endif
+
+/// Shrinks the player page toward the fixed bottom capsule as it is
+/// pulled down: the scale anchor is the capsule's center, so the page's
+/// bottom edge settles onto the capsule while its top drops away, and
+/// the corners round off like the capsule's. Without a reported capsule
+/// frame it anchors to the bottom center, where the capsule sits.
+private struct CapsuleShrinkModifier: ViewModifier {
+    let progress: CGFloat
+    let pageFrame: CGRect
+    let pageSize: CGSize
+    let dragOffset: CGFloat
+
+    func body(content: Content) -> some View {
+        let scale = 1 - 0.24 * progress
+        content
+            .clipShape(RoundedRectangle(
+                cornerRadius: 44 * progress, style: .continuous))
+            .scaleEffect(scale, anchor: anchor)
+            // A little follow-through toward the capsule, on top of the
+            // anchor shrink, so the page travels with the finger.
+            .offset(y: dragOffset * 0.22)
+    }
+
+    private var anchor: UnitPoint {
+        guard pageSize.width > 0, pageSize.height > 0,
+              let capsule = NowPlayingZoomSource.source(within: pageFrame) else {
+            return UnitPoint(x: 0.5, y: 0.96)
+        }
+        let x = (capsule.frame.midX - pageFrame.minX) / pageSize.width
+        let y = (capsule.frame.midY - pageFrame.minY) / pageSize.height
+        return UnitPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+    }
+}

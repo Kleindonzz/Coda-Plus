@@ -261,6 +261,10 @@ final class PlayerService: ObservableObject {
     /// Where playback was most recently started from, newest first —
     /// surfaced as "Recently Played" in the Dock menu.
     @Published private(set) var recentContexts: [PlayContext] = []
+    /// The place the current queue was started from, when the entry point
+    /// named one. Recorded with each history entry so the queue can switch
+    /// back to that playlist later.
+    @Published private(set) var currentContext: PlayContext?
     @Published private(set) var lyrics: ParsedLyrics? {
         didSet {
             lyricsRevision &+= 1
@@ -644,6 +648,7 @@ final class PlayerService: ObservableObject {
         RunLog.info(.playback, "播放列表 \(tracks.count) 首，从 \(PlaybackDiagnostics.name(track ?? tracks[0])) 开始")
         tracks.forEach { PlatformCatalogStore.shared.restore($0) }
         if let context { recordRecent(context) }
+        currentContext = context
         isFMMode = false
         queue = tracks
         // Several list pages pass their place as `context` but leave the
@@ -1582,6 +1587,71 @@ final class PlayerService: ObservableObject {
         startPlaying(activeQueue[index])
     }
 
+    /// Plays a history song directly, switching to the list
+    /// a history song was played from, starting at that song. Lists that
+    /// can no longer be reloaded (deleted playlist, ad-hoc play) fall back
+    /// to the song alone rather than leaving the old queue in place.
+    func switchToHistory(_ entry: PlaybackHistoryEntry) {
+        Task {
+            do {
+                if let resolved = try await resolveHistory(entry), !resolved.tracks.isEmpty {
+                    var tracks = resolved.tracks
+                    if !tracks.contains(where: { $0.id == entry.track.id }) {
+                        tracks.insert(entry.track, at: 0)
+                    }
+                    play(tracks: tracks, source: resolved.source,
+                         startAt: entry.track, context: entry.context)
+                } else {
+                    play(tracks: [entry.track], source: entry.source ?? .none,
+                         context: entry.context)
+                }
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+    }
+
+    private func resolveHistory(_ entry: PlaybackHistoryEntry) async throws
+        -> (tracks: [Track], source: PlaySource)? {
+        switch entry.source {
+        case .playlist(let id):
+            return try await resolve(.playlist(id: id, name: entry.context?.name ?? ""))
+        case .codaPlaylist(let id):
+            guard let playlist = CodaPlaylistStore.shared.playlist(id) else { return nil }
+            return (playlist.tracks, .codaPlaylist(id))
+        case .album(let id):
+            return try await resolve(.album(id: id, name: entry.context?.name ?? ""))
+        case .artist(let id):
+            return try await resolve(.artist(id: id, name: entry.context?.name ?? ""))
+        case .daily:
+            return try await resolve(.daily)
+        case .cloud:
+            return try await resolve(.cloud)
+        case .aggregate(let provider, let page):
+            // Only the fixed recommendation lists can be reloaded; a
+            // discovery slot's contents are gone, so those fall back.
+            if page == "daily" {
+                let tracks = try await MusicProviderContext.scope(provider) {
+                    try await MusicLibrary.dailyRecommendSongs()
+                }
+                return (tracks, entry.source ?? .none)
+            }
+            if page == "liked", let liked = AggregateMode.shared.likedPlaylist(of: provider) {
+                let resolved = try await MusicProviderContext.scope(provider) {
+                    try await resolve(.playlist(id: liked.id, name: liked.name))
+                }
+                return resolved.map { ($0.tracks, entry.source ?? .none) }
+            }
+            return nil
+        case .qishuiFeed(_, let playlistID):
+            guard let playlistID else { return nil }
+            return try await resolve(.playlist(id: playlistID, name: entry.context?.name ?? ""))
+        case .some(.none), nil:
+            guard let context = entry.context, context.kind != .recents else { return nil }
+            return try await resolve(context)
+        }
+    }
+
     func removeFromUpcoming(_ track: Track) {
         if let idx = playNextList.firstIndex(where: { $0.id == track.id }) {
             playNextList.remove(at: idx)
@@ -1684,6 +1754,7 @@ final class PlayerService: ObservableObject {
         qishuiContinuation.reset()
         qishuiFeedDrained = false
         recordRecent(.fm)
+        currentContext = .fm
         isFMMode = true
         shuffleEnabled = false
         repeatMode = .off
@@ -3132,7 +3203,7 @@ final class PlayerService: ObservableObject {
 
     private func scrobbleStartIfNeeded() {
         guard let track = currentTrack else { return }
-        localHistory.begin(track)
+        localHistory.begin(track, source: source, context: currentContext)
         if !isTrial { cloudHistoryReporter.begin(track) }
         let report = PlaybackReport(track: track, position: engine.currentPlaybackTime ?? progress,
                                     sourceID: source.sourceID > 0 ? source.sourceID : track.album.id,
@@ -3297,7 +3368,7 @@ final class PlayerService: ObservableObject {
         qishuiFeedDrained = false
         queue = []; shuffledQueue = []; playNextList = []
         currentTrack = nil; currentIndex = -1
-        recentContexts = []; source = .none; fmUpcoming = []
+        recentContexts = []; currentContext = nil; source = .none; fmUpcoming = []
         progress = 0; duration = 0
         isPlaying = false; isBuffering = false; isFMMode = false
         showNowPlaying = false
