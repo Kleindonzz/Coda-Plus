@@ -1006,20 +1006,15 @@ struct AccountSwitcherGlassPill: View {
     }
 
     #if os(macOS)
-    /// One compact chip per platform/account, in account-management order:
-    /// platform mark, name and (when signed in) its login-validity dot only —
-    /// no nickname. Tapping a chip enables/disables it, as the popover rows did.
+    /// One chip per platform/account, in account-management order: platform
+    /// mark, name and (when signed in) its login-validity dot only — no
+    /// nickname. Height stays 36pt; width is kept tight. Clicking a chip
+    /// opens its detail popover (avatar, nickname, membership level), where
+    /// enabling/disabling also lives.
     private var platformChips: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             ForEach(AccountCardEntry.all) { entry in
-                switch entry {
-                case .account(let item):
-                    platformChip(AccountCardIdentity(item), isOn: aggregateMode.isUsing(item)) { toggle(item) }
-                case .guest(let provider):
-                    platformChip(.guest(provider), isOn: aggregateMode.isUsingGuest(provider)) {
-                        aggregateMode.toggleGuest(provider)
-                    }
-                }
+                PlatformChip(entry: entry)
             }
             if accountManager.isSwitching {
                 ProgressView().controlSize(.mini).frame(width: 12, height: 12)
@@ -1027,15 +1022,38 @@ struct AccountSwitcherGlassPill: View {
         }
         .accessibilityIdentifier("sidebarPlatformMenu")
     }
+    #endif
+}
 
-    private func platformChip(_ identity: AccountCardIdentity, isOn: Bool,
-                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                PlatformMark(provider: identity.provider, size: 14)
+#if os(macOS)
+/// A single macOS platform chip plus its detail popover.
+private struct PlatformChip: View {
+    let entry: AccountCardEntry
+    @ObservedObject private var accountManager = MusicAccountManager.shared
+    @ObservedObject private var aggregateMode = AggregateMode.shared
+    @State private var showDetail = false
+
+    private var identity: AccountCardIdentity {
+        switch entry {
+        case .account(let item): return AccountCardIdentity(item)
+        case .guest(let provider): return .guest(provider)
+        }
+    }
+
+    private var isOn: Bool {
+        switch entry {
+        case .account(let item): return aggregateMode.isUsing(item)
+        case .guest(let provider): return aggregateMode.isUsingGuest(provider)
+        }
+    }
+
+    var body: some View {
+        Button { showDetail = true } label: {
+            HStack(spacing: 3) {
+                PlatformMark(provider: identity.provider, size: 15)
                     .accessibilityHidden(true)
                 Text(identity.title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
                 if !identity.isGuest {
                     AccountValidityBadge(status: identity.validity)
@@ -1048,29 +1066,89 @@ struct AccountSwitcherGlassPill: View {
             }
             .foregroundStyle(.primary)
             .opacity(isOn ? 1 : 0.55)
-            .padding(.horizontal, 8)
-            .frame(height: 28)
+            .padding(.horizontal, 7)
+            .frame(height: 36)
             .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .blocksTouchPassThrough(in: Capsule())
-        .disabled(accountManager.isSwitching)
         .help(identity.accessibilityText)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(identity.accessibilityText)
         .accessibilityValue(isOn ? "已启用" : "已关闭")
         .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : [.isButton])
         .accessibilityIdentifier("platformChip-\(identity.provider.rawValue)")
-    }
-
-    private func toggle(_ item: MusicAccount) {
-        Task {
-            do { try await aggregateMode.toggle(item) } catch { ToastCenter.shared.show(error.localizedDescription) }
+        .popover(isPresented: $showDetail, arrowEdge: .bottom) { detail }
+        .task(id: showDetail) {
+            if showDetail { await accountManager.refreshMemberships() }
         }
     }
-    #endif
+
+    private var detail: some View {
+        VStack(spacing: 10) {
+            avatar
+            VStack(spacing: 3) {
+                Text(identity.isGuest ? String(localized: "未登录") : identity.nickname)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    PlatformMark(provider: identity.provider, size: 14)
+                    Text(identity.title).font(.system(size: 12)).foregroundStyle(.secondary)
+                    if !identity.isGuest {
+                        AccountValidityBadge(status: identity.validity)
+                        Text(identity.validity.rawValue)
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+                if !identity.isGuest {
+                    Text(identity.membership ?? String(localized: "非会员"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(identity.isMember ? Theme.accent : .secondary)
+                }
+            }
+            Button(isOn ? String(localized: "停用此平台") : String(localized: "启用此平台")) { toggle() }
+                .disabled(accountManager.isSwitching)
+        }
+        .padding(16)
+        .frame(width: 220)
+        .tint(Theme.accent)
+    }
+
+    @ViewBuilder
+    private var avatar: some View {
+        if identity.isGuest {
+            ZStack {
+                Circle().fill(.secondary.opacity(0.15))
+                Image(systemName: "person.fill").font(.system(size: 24)).foregroundStyle(.secondary)
+            }
+            .frame(width: 56, height: 56)
+        } else {
+            CachedAsyncImage(url: identity.avatarURL.flatMap { $0.isEmpty ? nil : URL(string: $0) }) {
+                ZStack {
+                    Circle().fill(.secondary.opacity(0.15))
+                    Text(String(identity.nickname.prefix(1)))
+                        .font(.system(size: 22, weight: .semibold)).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 56, height: 56)
+            .clipShape(Circle())
+        }
+    }
+
+    private func toggle() {
+        switch entry {
+        case .account(let item):
+            Task {
+                do { try await aggregateMode.toggle(item) }
+                catch { ToastCenter.shared.show(error.localizedDescription) }
+            }
+        case .guest(let provider):
+            aggregateMode.toggleGuest(provider)
+        }
+    }
 }
+#endif
 
 /// Keeps the account switcher a popover in compact widths (iPad Slide Over/Split View).
 private struct PopoverOnCompact: ViewModifier {
