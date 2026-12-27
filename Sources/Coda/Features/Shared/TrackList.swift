@@ -108,6 +108,10 @@ struct TrackRow: View {
     var onDeleteFromCloud: ((Track) -> Void)?
     /// Transient emphasis after locating this row in its playlist.
     var isHighlighted = false
+    /// Search results opt in: on macOS one click anywhere on the row
+    /// (artwork included) plays, instead of double-click to play and
+    /// artwork opening the album. iOS rows already play on one tap.
+    var playsOnSingleTap = false
     let onPlay: () -> Void
 
     private let player = PlayerService.shared
@@ -140,12 +144,13 @@ struct TrackRow: View {
          chartRank: Int? = nil, previousChartRank: Int? = nil, chartGrowthRatio: Double? = nil,
          trailingText: String? = nil, removableFromPlaylistID: Int? = nil, onRemoved: (() -> Void)? = nil,
          onRecommendationReduced: ((Track) -> Void)? = nil, onDeleteFromCloud: ((Track) -> Void)? = nil,
-         isHighlighted: Bool = false, onPlay: @escaping () -> Void) {
+         isHighlighted: Bool = false, playsOnSingleTap: Bool = false, onPlay: @escaping () -> Void) {
         self.chartGrowthRatio = chartGrowthRatio
         self.chartRank = chartRank
         self.previousChartRank = previousChartRank
         self.onDeleteFromCloud = onDeleteFromCloud
         self.isHighlighted = isHighlighted
+        self.playsOnSingleTap = playsOnSingleTap
         self.track = track
         self.index = index
         self.style = style
@@ -272,6 +277,7 @@ struct TrackRow: View {
                 .fill(isHighlighted ? Theme.accent.opacity(0.16) : rowTapHighlight)
         )
         .animation(AppAnimation.standard, value: isHighlighted)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
         .contentShape(Rectangle())
         .scrollAwareHover { hovering in
             // Scrolling moves many rows beneath the pointer. Avoid starting a
@@ -279,7 +285,7 @@ struct TrackRow: View {
             hoveredTrackID = hovering ? track.id : nil
         }
         #if os(macOS)
-        .onTapGesture(count: 2) {
+        .onTapGesture(count: playsOnSingleTap ? 1 : 2) {
             playSelectedTrack()
         }
         #else
@@ -303,7 +309,8 @@ struct TrackRow: View {
         #if os(iOS)
         return .primary.opacity(tapHighlightTrackID == track.id ? 0.08 : 0)
         #else
-        return .clear
+        // Single-tap rows are buttons in effect; show that on hover.
+        return .primary.opacity(playsOnSingleTap && isHovering ? 0.05 : 0)
         #endif
     }
 
@@ -340,7 +347,14 @@ struct TrackRow: View {
         .disabled(!isPlayable)
         .accessibilityLabel("播放：\(track.name)")
         #else
-        if track.album.id != 0, !track.album.name.isEmpty {
+        if playsOnSingleTap {
+            Button(action: playSelectedTrack) {
+                artworkImage
+            }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .accessibilityLabel("播放：\(track.name)")
+        } else if track.album.id != 0, !track.album.name.isEmpty {
             Button {
                 openDestination(.album(track.album.id))
             } label: {
@@ -375,7 +389,14 @@ struct TrackRow: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
         #else
-        if track.artists.count == 1, let artist = track.artists.first, artist.id != 0, !artist.name.isEmpty {
+        if playsOnSingleTap {
+            // The whole row plays; a nested artist button would steal
+            // its slice of the row. Artist/album stay in the context menu.
+            Text(track.artistNames)
+                .font(Theme.Typography.secondary)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } else if track.artists.count == 1, let artist = track.artists.first, artist.id != 0, !artist.name.isEmpty {
             Button {
                 openDestination(.artist(artist.id))
             } label: {
@@ -931,6 +952,8 @@ struct TrackListView: View {
     var selection: Binding<Set<Int>>?
     /// Row to emphasize after locating the playing song.
     var highlightedIndex: Int?
+    /// Forwarded to every row; see `TrackRow.playsOnSingleTap`.
+    var playsOnSingleTap = false
     var layout: Layout = .stack
     var horizontalLayout: HorizontalLayout?
 
@@ -1016,7 +1039,8 @@ struct TrackListView: View {
                 ? nil
                 : { replacement in recommendationHandler?(track, replacement) },
             onDeleteFromCloud: onDeleteFromCloud,
-            isHighlighted: highlightedIndex == index
+            isHighlighted: highlightedIndex == index,
+            playsOnSingleTap: playsOnSingleTap
         ) {
             player.play(tracks: playbackQueue ?? tracks, source: source, startAt: track,
                         context: context)

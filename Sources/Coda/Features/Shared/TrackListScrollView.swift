@@ -181,6 +181,8 @@ struct MusicTrackPanel: View {
     var trailingText: ((Track) -> String?)?
     var selection: Binding<Set<Int>>? = nil
     var highlightedIndex: Int?
+    /// Forwarded to every row; see `TrackRow.playsOnSingleTap`.
+    var playsOnSingleTap = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.musicLibraryContentWidth) private var contentWidth
     @ScaledMetric(relativeTo: .body) private var compactRowHeight: CGFloat = Theme.Layout.trackRowHeight
@@ -214,6 +216,7 @@ struct MusicTrackPanel: View {
                       trailingText: trailingText,
                       onLastTrackAppear: horizontalLayout == nil ? onLastTrackAppear : nil,
                       selection: selection, highlightedIndex: highlightedIndex,
+                      playsOnSingleTap: playsOnSingleTap,
                       horizontalLayout: horizontalLayout)
     }
 
