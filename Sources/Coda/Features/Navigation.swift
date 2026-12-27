@@ -211,7 +211,6 @@ struct DestinationsModifier: ViewModifier {
                     #endif
             }
             .id(destination)
-            .detailFadeDestination(destination.isFadeDetail)
             .environment(\.pushedDestination, destination)
             .playerContentInset()
             .appNavigationBarBackground()

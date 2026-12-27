@@ -34,6 +34,9 @@ struct NavigationDestinationTests {
         #expect(Destination.isDetailFadeTransition(from: [.search("x")], to: [.search("x"), .album(7)]))
         #expect(Destination.isDetailFadeTransition(from: [.album(7)], to: [.album(7), .artist(9)]))
         #expect(Destination.isDetailFadeTransition(from: [], to: [.codaPlaylist(UUID())]))
+        #expect(Destination.isDetailFadeTransition(from: [], to: [.radarPlaylist(7)]))
+        #expect(Destination.isDetailFadeTransition(from: [], to: [.sidebar(.playlist(7))]))
+        #expect(Destination.isDetailFadeTransition(from: [], to: [.sidebar(.codaPlaylist(UUID()))]))
         // Returning from one fades back out, including popping to the root.
         #expect(Destination.isDetailFadeTransition(from: [.playlist(7)], to: []))
         #expect(Destination.isDetailFadeTransition(from: [.album(7), .artist(9)], to: [.album(7)]))

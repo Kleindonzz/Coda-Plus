@@ -142,7 +142,8 @@ struct MainWindow: View {
         case .search: $searchPath
         case .library: $libraryPath
         }
-        // Playlist/album/artist detail pages fade in place; see DetailNavigationFade.
+        // macOS: playlist/album/artist detail pages fade in place.
+        // iOS (iPad here): untouched binding, system slide. See DetailNavigationFade.
         return base.detailFadeTransition()
     }
 
@@ -619,7 +620,6 @@ struct MainWindow: View {
         }
         return NavigationStack(path: path) {
             content()
-                .detailFadeNavigationInstaller()
                 .desktopContentClearance()
                 .legacyIPadContentClearance(geometry: mainColumnGeometry)
                 .nativeIPadWideTopClearance()
@@ -766,7 +766,8 @@ struct MainWindow: View {
                 return
             }
             selectedTab = .library
-            libraryPath = [destination]
+            // Through the binding, so leaving a detail page fades on macOS.
+            binding(for: .library).wrappedValue = [destination]
         }
     }
 
@@ -818,7 +819,7 @@ struct MainWindow: View {
     }
 
     private func popToRoot(_ tab: IOSTab) {
-        // Through the binding, so leaving a detail page fades like any return.
+        // Through the binding, so leaving a detail page fades on macOS.
         binding(for: tab).wrappedValue = []
     }
 

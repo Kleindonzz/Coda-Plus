@@ -1360,7 +1360,6 @@ public struct IOSMainWindow: View {
     }
 
     private func popToRoot(_ tab: IOSTab) {
-        // Through the binding, so leaving a detail page fades like any return.
         binding(for: tab).wrappedValue = []
     }
 
@@ -1403,7 +1402,6 @@ public struct IOSMainWindow: View {
     ) -> some View {
         NavigationStack(path: binding(for: tab)) {
             content()
-                .detailFadeNavigationInstaller()
                 .appDestinations()
         }
         // The title bar goes too; `landscapeBackButton` stands in for its back button.
@@ -1438,8 +1436,9 @@ public struct IOSMainWindow: View {
         case .search: $searchPath
         case .library: $libraryPath
         }
-        // Playlist/album/artist detail pages fade in place; see DetailNavigationFade.
-        return base.detailFadeTransition()
+        // iOS keeps the system slide for every page, detail pages included;
+        // the in-place fade is macOS-only (see DetailNavigationFade).
+        return base
     }
 }
 

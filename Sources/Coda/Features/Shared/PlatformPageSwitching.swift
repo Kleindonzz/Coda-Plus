@@ -22,7 +22,18 @@ struct ReplaceableDestination<Content: View>: View {
         let shown = replacement ?? destination
         content(shown)
             .id(shown)
-            .environment(\.replaceDestination) { replacement = $0 }
+            .environment(\.replaceDestination) { newDestination in
+                // Switching an album/artist page to another platform's
+                // version enters a detail page without touching the stack:
+                // fade in place on macOS like every other detail entry.
+                if shown.isFadeDetail || newDestination.isFadeDetail {
+                    DetailFadeTransition.performInPlaceFade {
+                        replacement = newDestination
+                    }
+                } else {
+                    replacement = newDestination
+                }
+            }
     }
 }
 
