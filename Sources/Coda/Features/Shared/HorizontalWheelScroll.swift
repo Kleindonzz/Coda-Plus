@@ -50,6 +50,11 @@ struct HorizontalWheelProbe: NSViewRepresentable {
             registerIfNeeded()
         }
 
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            registerIfNeeded()
+        }
+
         func registerIfNeeded() {
             if window != nil {
                 HorizontalWheelRouter.shared.register(self)
@@ -83,7 +88,8 @@ private final class HorizontalWheelRouter {
         weak var window: NSWindow?
         let startLocation: NSPoint
         let startOffsetX: CGFloat
-        let range: ClosedRange<CGFloat>
+        var range: ClosedRange<CGFloat>
+        let clickCount: Int
         var dragging = false
         /// (timestamp, clip offset) samples for release velocity.
         var samples: [(time: TimeInterval, offsetX: CGFloat)] = []
@@ -133,7 +139,7 @@ private final class HorizontalWheelRouter {
         if replayingPress { return event }
         if drag?.dragging == true { NSCursor.pop() }
         drag = nil
-        guard event.clickCount == 1,
+        guard (1...2).contains(event.clickCount),
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
               let window = event.window,
               let shelf = shelf(under: event.locationInWindow, in: window),
@@ -154,7 +160,8 @@ private final class HorizontalWheelRouter {
         // scrolling list on iOS.
         if inertiaShelf === shelf { stopInertia() }
         drag = DragState(shelf: shelf, window: window, startLocation: event.locationInWindow,
-                         startOffsetX: shelf.contentView.bounds.origin.x, range: range)
+                         startOffsetX: shelf.contentView.bounds.origin.x, range: range,
+                         clickCount: event.clickCount)
         return nil
     }
 
@@ -168,7 +175,7 @@ private final class HorizontalWheelRouter {
                 with: .leftMouseDown, location: state.startLocation, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil,
-                eventNumber: 0, clickCount: 1, pressure: 1)
+                eventNumber: 0, clickCount: state.clickCount, pressure: 1)
         else { return }
         replayingPress = true
         window.sendEvent(down)
@@ -182,15 +189,22 @@ private final class HorizontalWheelRouter {
         if !state.dragging {
             // Mostly-vertical drags are not shelf drags; hand the press
             // back so the gesture stays with whatever the card does.
-            if abs(dy) > 24, abs(dx) <= 6 {
+            if abs(dy) > 28, abs(dy) > abs(dx) * 3 {
                 drag = nil
                 replayPress(state)
                 return event
             }
             // Still undecided: swallow the jitter.
-            guard abs(dx) > 6 else { return nil }
+            guard abs(dx) > 4 else { return nil }
             state.dragging = true
             NSCursor.closedHand.push()
+        }
+        // Paginated shelves grow their document as pages load; widen
+        // the range live so a drag that started at the old end can
+        // keep going instead of sticking.
+        if let fresh = scrollableRange(of: state.shelf) {
+            state.range = min(state.range.lowerBound, fresh.lowerBound)
+                ... max(state.range.upperBound, fresh.upperBound)
         }
         // Content follows the pointer: pulling left reveals the end.
         let targetX = min(max(state.startOffsetX - dx, state.range.lowerBound),
@@ -300,7 +314,7 @@ private final class HorizontalWheelRouter {
 
     /// The horizontally scrollable shelf under the pointer, if any.
     private func shelf(under location: NSPoint, in window: NSWindow) -> NSScrollView? {
-        var best: (scrollView: NSScrollView, area: CGFloat)?
+        var registered: [NSScrollView] = []
         for probe in probes.allObjects {
             guard probe.window === window, !probe.isHiddenOrHasHiddenAncestor,
                   let shelf = probe.enclosingScrollView,
@@ -310,11 +324,37 @@ private final class HorizontalWheelRouter {
                   // resolved to the page's vertical scroller instead,
                   // its document is tall, not wide, and it must not
                   // steal steps meant for the page.
-                  scrollableRange(of: shelf) != nil else { continue }
-            // Real window geometry, recomputed per step: the shelf's frame
-            // moves with the page, and the section host's frozen `convert`
-            // only answers for the host itself, not for this descendant.
+                  scrollableRange(of: shelf) != nil,
+                  !registered.contains(where: { $0 === shelf }) else { continue }
+            registered.append(shelf)
+        }
+        guard !registered.isEmpty else { return nil }
+        // Hit-test first: it answers with what is actually under the
+        // pointer. Geometry alone intermittently missed: the section
+        // host freezes `convert` while the page scrolls, so a shelf's
+        // window frame can lag its drawing by the scroll delta, and
+        // `scrollClipDisabled` shelves draw (and hit) cards outside
+        // their frame under the chrome. A hit inside a registered
+        // shelf is exposed by definition — chrome covering it would
+        // have been hit instead.
+        if let hit = window.contentView?.hitTest(location) {
+            var view: NSView? = hit
+            while let current = view {
+                if let shelf = current as? NSScrollView,
+                   registered.contains(where: { $0 === shelf }) {
+                    return shelf
+                }
+                view = current.superview
+            }
+        }
+        // Geometry fallback for hits that land on the section host or
+        // on transparent gaps: expand horizontally for the overflow
+        // band, and keep the exposure check so floating chrome still
+        // wins.
+        var best: (scrollView: NSScrollView, area: CGFloat)?
+        for shelf in registered {
             let frame = shelf.convert(shelf.bounds, to: nil)
+                .insetBy(dx: -96, dy: -6)
             guard frame.width > 0, frame.contains(location) else { continue }
             let area = frame.width * frame.height
             if best == nil || area < best!.area { best = (shelf, area) }
