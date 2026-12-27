@@ -2,8 +2,9 @@ import SwiftUI
 
 extension View {
     /// Apply to a horizontal scroll view's *content* (not the scroll view
-    /// itself) so a plain mouse wheel hovering over it scrolls it sideways
-    /// on macOS. `ScenePreservingScrollView` already does this for its
+    /// itself) so it can be drag-scrolled sideways on macOS and the
+    /// mouse's side wheel keeps working over it.
+    /// `ScenePreservingScrollView` already does this for its
     /// horizontal shelves; this is for the remaining raw scroll views.
     @ViewBuilder
     func horizontalWheelProbe() -> some View {
@@ -20,23 +21,14 @@ import AppKit
 import QuartzCore
 
 /// Lets the mouse drag a horizontal shelf sideways (press and pull, with
-/// momentum on release), lets a plain mouse wheel scroll it sideways
-/// while the pointer hovers over it, and keeps the mouse's side
-/// (tilt/thumb) wheel working over shelves. A press on a shelf is held
-/// back until it proves itself: released within a few points it is
-/// replayed as an ordinary click on the card, and only once the drag
-/// crosses the threshold does the shelf take over, so the card under
-/// the pointer never activates (or sticks in its pressed state) after
-/// a drag-scroll.
-/// Trackpad gestures are identified by their
-/// phase/momentum lifecycle, not by `hasPreciseScrollingDeltas`: smooth
-/// wheel mice (free-spin wheels, vendor drivers, scroll utilities) also
-/// send precise deltas, but without phases, and a precise-only gate
-/// silently disabled the redirect for them. A wheel step is only
-/// redirected while the shelf can still move in that direction; at
-/// either end (or when the shelf fits its viewport) the event passes
-/// through untouched, so the page resumes scrolling vertically instead of
-/// the wheel dying over the shelf.
+/// momentum on release) and keeps the mouse's side (tilt/thumb) wheel
+/// working over shelves. A plain vertical wheel is *not* redirected: it
+/// scrolls the page as usual even while hovering a shelf. A press on a
+/// shelf is held back until it proves itself: released within a few
+/// points it is replayed as an ordinary click on the card, and only once
+/// the drag crosses the threshold does the shelf take over, so the card
+/// under the pointer never activates (or sticks in its pressed state)
+/// after a drag-scroll.
 ///
 /// Place the probe in the shelf's *content* (a background), so its
 /// enclosing scroll view is the shelf itself:
@@ -69,10 +61,11 @@ struct HorizontalWheelProbe: NSViewRepresentable {
 }
 
 /// One local event monitor for every shelf, installed on first use. It runs
-/// before dispatch, so a redirected step never reaches the page's vertical
-/// scroller (or the section host's hover shortcut in `PageSectionStack`,
-/// whose frozen-geometry logic only concerns the page moving, not the
-/// shelf's own offset, which this changes directly on its clip view).
+/// before dispatch, so a drag or side-wheel step it spends never reaches
+/// the page's vertical scroller (or the section host's hover shortcut in
+/// `PageSectionStack`, whose frozen-geometry logic only concerns the page
+/// moving, not the shelf's own offset, which this changes directly on its
+/// clip view). Vertical wheel steps always pass through untouched.
 @MainActor
 private final class HorizontalWheelRouter {
     static let shared = HorizontalWheelRouter()
@@ -277,13 +270,13 @@ private final class HorizontalWheelRouter {
         // Command/Option/Control belong to zoom/shortcut handling
         // downstream. Shift is fine: AppKit has already turned it into a
         // horizontal delta, which the side-wheel path below handles.
+        // Only sideways steps are spent here; vertical steps pass through.
         guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
               let window = event.window else { return event }
         let deltaX = event.scrollingDeltaX
         let deltaY = event.scrollingDeltaY
-        // A trackpad gesture carries a phase/momentum lifecycle; a wheel
-        // (notched, free-spin, or smoothed by a driver) does not, even
-        // when its deltas are precise.
+        // A trackpad gesture carries a phase/momentum lifecycle; a side
+        // wheel step does not, even when its deltas are precise.
         let isGesture = !event.phase.isEmpty || !event.momentumPhase.isEmpty
 
         if deltaX != 0, abs(deltaX) >= abs(deltaY) {
@@ -300,12 +293,9 @@ private final class HorizontalWheelRouter {
             return scrollSideways(shelf, event: event) ? nil : event
         }
 
-        // Vertical wheel over a shelf scrolls the shelf sideways.
-        // Trackpad swipes keep scrolling the page.
-        guard deltaY != 0, !isGesture,
-              let shelf = shelf(under: event.locationInWindow, in: window)
-        else { return event }
-        return scrollVertically(shelf, event: event) ? nil : event
+        // Vertical wheel steps are not redirected: they scroll the page
+        // as usual, even over a shelf.
+        return event
     }
 
     /// The horizontally scrollable shelf under the pointer, if any.
@@ -368,7 +358,7 @@ private final class HorizontalWheelRouter {
     }
 
     /// Offset range the shelf can scroll through, or nil when its
-    /// content fits the viewport (nothing to redirect into).
+    /// content fits the viewport (nothing to drag).
     private func scrollableRange(of shelf: NSScrollView) -> ClosedRange<CGFloat>? {
         guard let document = shelf.documentView else { return nil }
         let insets = shelf.contentInsets
@@ -400,29 +390,6 @@ private final class HorizontalWheelRouter {
         return true
     }
 
-    /// Vertical wheel step redirected sideways. A synthetic horizontal
-    /// wheel event goes through the shelf's own `scrollWheel`, the path
-    /// SwiftUI observes; direct clip manipulation is only the fallback,
-    /// since SwiftUI can snap a clip offset it did not set back.
-    private func scrollVertically(_ shelf: NSScrollView, event: NSEvent) -> Bool {
-        guard let range = scrollableRange(of: shelf) else { return false }
-        let clip = shelf.contentView
-        let before = clip.bounds.origin.x
-        // Wheel down (negative delta) moves toward the shelf's end, the
-        // same direction it would move the page down.
-        let step = pixelStep(for: event.scrollingDeltaY, event: event, shelf: shelf)
-        guard canMove(from: before, by: -step, in: range) else { return false }
-        if inertiaShelf === shelf { stopInertia() }
-        ScrollActivity.noteScrollEvent()
-        if let synthetic = syntheticHorizontalEvent(deltaXPixels: step, like: event) {
-            shelf.scrollWheel(with: synthetic)
-        }
-        if abs(clip.bounds.origin.x - before) <= 0.5 {
-            move(shelf, by: -step, in: range)
-        }
-        return true
-    }
-
     /// Wheel delta in points: precise deltas already are; a notched
     /// wheel reports lines, scaled to a comfortable shelf step.
     private func pixelStep(for delta: CGFloat, event: NSEvent, shelf: NSScrollView) -> CGFloat {
@@ -435,19 +402,6 @@ private final class HorizontalWheelRouter {
                          in range: ClosedRange<CGFloat>) -> Bool {
         let targetX = min(max(currentX + offset, range.lowerBound), range.upperBound)
         return abs(targetX - currentX) > 0.5
-    }
-
-    private func syntheticHorizontalEvent(deltaXPixels: CGFloat, like event: NSEvent) -> NSEvent? {
-        let wheel2 = Int32(max(-10_000, min(10_000, deltaXPixels.rounded())))
-        guard wheel2 != 0,
-              let cgEvent = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-                                    wheelCount: 2, wheel1: 0, wheel2: wheel2, wheel3: 0)
-        else { return nil }
-        // CGEvent locations are screen coordinates.
-        if let window = event.window {
-            cgEvent.location = window.convertPoint(toScreen: event.locationInWindow)
-        }
-        return NSEvent(cgEvent: cgEvent)
     }
 
     /// Moves the shelf's clip by `offset` points (positive toward the
