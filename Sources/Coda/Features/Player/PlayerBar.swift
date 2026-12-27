@@ -95,8 +95,10 @@ struct AdaptiveCapsulePlayerBar: View {
     /// Global frame of the whole capsule, for the long-press popup's
     /// in-place scaled replica, and its one-presentation-per-touch latch.
     @State private var capsuleFrame = CGRect.zero
-    @State private var capsuleMenuPresentedForTouch = false
-    @State private var suppressGeneration = 0
+    /// Stage one of the two-stage press: whole capsule grown in place,
+    /// driven by the press on its center display.
+    @State private var capsulePressing = false
+    @Environment(\.accessibilityReduceMotion) private var capsuleReduceMotion
     #endif
 
     private var orderActive: Bool {
@@ -171,6 +173,11 @@ struct AdaptiveCapsulePlayerBar: View {
         .blocksTouchPassThrough(in: Capsule())
         .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true, isZoomSource: transitionNamespace != nil))
         .modifier(CapsuleZoomSource(namespace: transitionNamespace))
+        #if os(iOS)
+        .scaleEffect(capsulePressing && !capsuleReduceMotion ? 1.04 : 1)
+        .animation(.spring(response: 0.28, dampingFraction: 0.78),
+                   value: capsulePressing)
+        #endif
         #if os(macOS)
         // iOS is tap-only: no swipe-up-to-expand, so a diagonal
         // swipe-to-skip can never open the player page.
@@ -193,38 +200,19 @@ struct AdaptiveCapsulePlayerBar: View {
     }
 
     #if os(iOS)
-    /// Long-press on the center display presents the custom capsule
-    /// popup: whole capsule scaled in place over frost, menu above it
-    /// (see PlayerCapsuleMenuPresenter). Sequenced with a zero-distance
-    /// drag so the tap under the same touch stays suppressed until
-    /// shortly after release.
-    private var capsuleLongPressGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                if case .first(true) = value {
-                    presentCapsuleMenu()
-                }
-            }
-            .onEnded { _ in
-                capsuleMenuPresentedForTouch = false
-                suppressGeneration += 1
-                let generation = suppressGeneration
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    if suppressGeneration == generation { suppressBarTap = false }
-                }
-            }
-    }
-
+    /// Two-stage press on the center display: stage one grows the
+    /// whole capsule in place, holding to 0.5s presents the custom
+    /// popup over frost (see CapsuleTwoStagePressModifier).
     private func presentCapsuleMenu() {
-        guard !capsuleMenuPresentedForTouch,
-              let track = player.currentTrack,
+        guard let track = player.currentTrack,
               capsuleFrame != .zero else { return }
-        capsuleMenuPresentedForTouch = true
         suppressBarTap = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         var replica = self
         replica.transitionNamespace = nil
+        // The overlay scales the replica itself; stage one's growth
+        // must not compound inside it.
+        replica.capsulePressing = false
         PlayerCapsuleMenuPresenter.shared.present(
             track: track, sourceFrame: capsuleFrame,
             replicaDrawsBackground: true
@@ -364,7 +352,11 @@ struct AdaptiveCapsulePlayerBar: View {
         }
         .frame(height: LandscapeChromeBar.height)
         #if os(iOS)
-        .simultaneousGesture(capsuleLongPressGesture)
+        .modifier(CapsuleTwoStagePressModifier(
+            suppressTap: $suppressBarTap,
+            isPressing: $capsulePressing,
+            appliesScale: false
+        ) { presentCapsuleMenu() })
         #else
         // macOS: right-click. Same menu as the ellipsis button.
         .contextMenu {
