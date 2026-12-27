@@ -1720,28 +1720,66 @@ struct NowPlayingTrackMoreMenu: View {
 
     /// Only the playing song has a source playlist; this menu is also the
     /// player bar's, where no destination handler is passed in.
-    /// `trailingDivider` puts the separator under this row only when the
-    /// row itself shows, so menus without a source playlist do not start
-    /// with a stray divider above 复制链接.
+    /// Menus without a source playlist show neither the row nor the
+    /// separator above 复制链接.
     private var sourcePlaylistDestination: Destination? {
         if let playlistID = resolvedPlayer.source.playlistID { return .playlist(playlistID) }
         if let codaID = resolvedPlayer.source.codaPlaylistID { return .codaPlaylist(codaID) }
         return nil
     }
 
+    private var hasSourcePlaylist: Bool {
+        resolvedPlayer.currentTrack?.id == track.id && sourcePlaylistDestination != nil
+    }
+
     @ViewBuilder
-    private func sourcePlaylistButton(trailingDivider: Bool = false) -> some View {
-        if resolvedPlayer.currentTrack?.id == track.id,
-           let destination = sourcePlaylistDestination {
+    private func sourcePlaylistButton() -> some View {
+        if hasSourcePlaylist, let destination = sourcePlaylistDestination {
             Button { openDestination(destination) } label: {
                 Label("前往来源歌单", systemImage: "music.note.list")
             }
             .accessibilityIdentifier("goToSourcePlaylist")
-            if trailingDivider {
-                Divider()
+        }
+    }
+
+    #if os(macOS)
+    /// Deleting is offered only for playlists the user can edit: their own
+    /// created platform playlists (liked list excluded, matching
+    /// `createdPlaylists`) and local Coda playlists. Uses the shared
+    /// stores, not @EnvironmentObject: the player bar reads `menuContents`
+    /// off a temporary value whose environment was never injected.
+    private var canRemoveFromSourcePlaylist: Bool {
+        guard resolvedPlayer.currentTrack?.id == track.id else { return false }
+        if resolvedPlayer.source.codaPlaylistID != nil { return true }
+        guard let playlistID = resolvedPlayer.source.playlistID else { return false }
+        let account = AccountStore.shared
+        return account.createdPlaylists(on: account.provider(for: playlistID))
+            .contains { $0.id == playlistID }
+    }
+
+    private func removeFromSourcePlaylist() {
+        showsMorePopover = false
+        let trackID = track.id
+        if let codaID = resolvedPlayer.source.codaPlaylistID {
+            let removed = CodaPlaylistStore.shared.remove(trackIDs: [trackID], from: codaID)
+            ToastCenter.shared.show(String(localized: removed > 0 ? "已从当前歌单删除" : "当前歌单中没有这首歌"))
+            return
+        }
+        guard let playlistID = resolvedPlayer.source.playlistID else { return }
+        Task {
+            do {
+                try await MusicLibrary.playlistTracks(op: "del", playlistID: playlistID, trackIDs: [trackID])
+                if let scope = AccountStore.shared.offlineScope {
+                    try? await PlaylistSnapshotStore.shared.remove(trackID: trackID, playlistID: playlistID, scope: scope)
+                }
+                ToastCenter.shared.show(String(localized: "已从当前歌单删除"))
+                await AccountStore.shared.refreshLibrary()
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
             }
         }
     }
+    #endif
 
     /// Also used as the iOS player bar's long-press context menu.
     @ViewBuilder
@@ -1793,7 +1831,13 @@ struct NowPlayingTrackMoreMenu: View {
             playbackControls
             Divider()
         }
-        sourcePlaylistButton(trailingDivider: true)
+        sourcePlaylistButton()
+        // The divider lives directly in the menu builder: nested inside
+        // sourcePlaylistButton's conditional it was dropped by the macOS
+        // context menu, leaving 前往来源歌单 and 复制链接 unseparated.
+        if hasSourcePlaylist {
+            Divider()
+        }
         Button {
             Platform.copyToPasteboard(string: track.musicShareURL?.absoluteString ?? "")
             ToastCenter.shared.show(String(localized: "链接已复制"))
@@ -1803,6 +1847,16 @@ struct NowPlayingTrackMoreMenu: View {
         } label: {
             Label("复制链接", systemImage: "link")
         }
+        #if os(macOS)
+        if canRemoveFromSourcePlaylist {
+            Button(role: .destructive) {
+                removeFromSourcePlaylist()
+            } label: {
+                Label("从当前歌单删除", systemImage: "trash")
+            }
+            .accessibilityIdentifier("removeFromSourcePlaylist")
+        }
+        #endif
 
         #if os(iOS)
         Divider()
