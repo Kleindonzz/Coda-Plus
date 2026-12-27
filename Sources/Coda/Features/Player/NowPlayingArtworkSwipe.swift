@@ -190,7 +190,9 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
 
 /// Horizontal swipe-to-skip for a player bar: left for the next song, right
 /// for the previous one. The bar's content follows the finger with damping
-/// and springs back; the glass surface itself stays put.
+/// and springs back; the glass surface itself stays put. With
+/// `followsFinger` off (Safari capsule) the content stays put too and
+/// the swipe only commits the skip.
 ///
 /// The drag is simultaneous and needs a clear horizontal run before it
 /// commits, so the long-press menu keeps working untouched: a mostly
@@ -212,6 +214,10 @@ struct TrackSwipeBarModifier: ViewModifier {
     /// Raised while a horizontal swipe is in flight and briefly after it
     /// ends, so the tap under the same touch is swallowed.
     @Binding var suppressTap: Bool
+    /// Whether the content follows the finger (damped) while swiping.
+    /// The Safari capsule turns this off: cover and text stay put and
+    /// the swipe only commits the skip.
+    var followsFinger: Bool = true
     let onPrevious: () -> Void
     let onNext: () -> Void
 
@@ -242,6 +248,7 @@ struct TrackSwipeBarModifier: ViewModifier {
                     return
                 }
                 if !suppressTap { suppressTap = true }
+                guard followsFinger else { return }
                 // Damped follow; resist at the start of the queue.
                 let resisted = dx > 0 && !canGoPrevious ? dx * 0.3 : dx
                 offset = min(max(resisted * 0.35, -28), 28)

@@ -354,9 +354,13 @@ struct IOSMiniPlayerBar: View {
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
         }
-        .padding(.horizontal, presentation.isInline || presentation == .safariCapsule ? 8 : 12)
+        .padding(.horizontal, presentation.isInline ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
         .frame(maxWidth: .infinity)
+        // The Safari capsule is the bottom row's main surface: give its
+        // glass the full capsule height, not just the content's.
+        .frame(height: presentation == .safariCapsule
+               ? Theme.Layout.FloatingChrome.safariCapsuleHeight : nil)
         #if os(iOS)
         // Swipe left/right on the bar to skip tracks; tap and long-press
         // menu are unaffected (see TrackSwipeBarModifier).
@@ -366,6 +370,9 @@ struct IOSMiniPlayerBar: View {
                 queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
                 isFM: player.isFMMode, repeatMode: player.repeatMode) != nil,
             suppressTap: $suppressBarTap,
+            // Safari capsule: the swipe only skips; cover and text stay
+            // put instead of following the finger.
+            followsFinger: presentation != .safariCapsule,
             onPrevious: player.previous,
             onNext: player.next
         ))
@@ -408,12 +415,14 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var artworkSize: CGFloat {
-        presentation.isInline ? 27 : 36
+        // Safari capsule: smaller cover, the room goes to the text.
+        presentation.isInline ? 27 : presentation == .safariCapsule ? 30 : 36
     }
 
-    /// 36pt hit area with a `.title3`-sized (20pt) symbol.
-    private let controlSize: CGFloat = 36
-    private let controlIconSize: CGFloat = 20
+    /// 36pt hit area with a `.title3`-sized (20pt) symbol; the taller
+    /// Safari capsule carries a slightly larger play/pause control.
+    private var controlSize: CGFloat { presentation == .safariCapsule ? 40 : 36 }
+    private var controlIconSize: CGFloat { presentation == .safariCapsule ? 22 : 20 }
 
     private var nowPlayingAccessibilityLabel: String {
         let title = player.currentTrack?.name ?? String(localized: "正在播放")

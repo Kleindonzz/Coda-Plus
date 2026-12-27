@@ -701,7 +701,7 @@ struct PlayerClearanceSpacer: View {
             // no native bar or accessory expands the safe area for it —
             // so the last row needs its height kept clear explicitly.
             Color.clear.frame(
-                height: Theme.Layout.FloatingChrome.miniPlayerHeight
+                height: Theme.Layout.FloatingChrome.safariCapsuleHeight
                     + Theme.Layout.FloatingChrome.bottomMargin
                     + Theme.Layout.FloatingChrome.extraPadding
             )

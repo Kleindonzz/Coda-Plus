@@ -19,12 +19,14 @@ struct SafariBottomBar: View {
     let onSelect: (IOSTab) -> Void
     let onReselect: (IOSTab) -> Void
 
-    /// Circle and capsule share the mini player's height, so the row sits
-    /// exactly where the collapsed chrome row does.
-    static var height: CGFloat { Theme.Layout.FloatingChrome.miniPlayerHeight }
+    /// The capsule stands taller than the mini player; the circles keep
+    /// the mini player's height (and diameter), so the extra row height
+    /// and the tighter spacing both go to the capsule's width.
+    static var height: CGFloat { Theme.Layout.FloatingChrome.safariCapsuleHeight }
+    private static var circleDiameter: CGFloat { Theme.Layout.FloatingChrome.miniPlayerHeight }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             circle(tab: .home, label: "推荐") {
                 Image(systemName: "house")
                     .font(.system(size: 21, weight: .semibold))
@@ -67,7 +69,7 @@ struct SafariBottomBar: View {
                 .foregroundStyle(selection == tab
                                  ? AnyShapeStyle(Theme.accent)
                                  : AnyShapeStyle(Color.primary.opacity(0.8)))
-                .frame(width: Self.height, height: Self.height)
+                .frame(width: Self.circleDiameter, height: Self.circleDiameter)
                 .modifier(FloatingGlassSurface(shape: Circle(), interactive: true))
                 .contentShape(Circle())
         }
