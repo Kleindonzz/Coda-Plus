@@ -211,7 +211,14 @@ private struct AppNavigationBarBackground: ViewModifier {
         titleTracking(content)
             #if os(iOS)
             .toolbarRole(.navigationStack)
-            .toolbar(phoneLayout.isEnabled && !phoneLandscapeChrome ? .visible : .hidden, for: .navigationBar)
+            // Automatic, not visible: this modifier wraps every page from
+            // outside, and a forced `.visible` here overrode the 探索 tab
+            // root's own `.hidden` (its sticky 探索/search row replaces the
+            // bar). The bar then still occupied its 44pt row, so the row
+            // sat 44pt below the other tab roots' titles instead of on
+            // their line. Automatic shows the bar everywhere a page does
+            // not hide it itself; landscape still hides it outright.
+            .toolbar(phoneLayout.isEnabled && !phoneLandscapeChrome ? .automatic : .hidden, for: .navigationBar)
             .compatNavigationBarBackgroundHidden(phoneLayout.isEnabled && !phoneLandscapeChrome)
             .modifier(PhoneNavigationGlass(backgroundColor: pageBackground))
             #else
