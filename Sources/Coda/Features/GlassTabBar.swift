@@ -34,6 +34,7 @@ final class TabRootScrollRegistry {
 
     private var scrollViews: [IOSTab: WeakScrollView] = [:]
     private var refreshActions: [IOSTab: (token: UUID, action: () -> Void)] = [:]
+    private var bouncingTabs: Set<IOSTab> = []
 
     func register(tab: IOSTab, scrollView: UIScrollView) {
         scrollViews[tab] = WeakScrollView(scrollView)
@@ -67,6 +68,36 @@ final class TabRootScrollRegistry {
         return true
     }
 
+    /// Pull-to-refresh style feedback for a refresh re-tap: the page
+    /// content slides down a little past the top, then springs back.
+    private func bounceRefresh(tab: IOSTab) {
+        guard !UIAccessibility.isReduceMotionEnabled,
+              !bouncingTabs.contains(tab),
+              let scroll = scrollViews[tab]?.value, scroll.window != nil,
+              !scroll.isTracking, !scroll.isDragging else { return }
+        bouncingTabs.insert(tab)
+        let top = CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top)
+        let pulled = CGPoint(x: top.x, y: top.y - 64)
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            scroll.contentOffset = pulled
+        } completion: { [weak self, weak scroll] _ in
+            guard let self, let scroll else { self?.bouncingTabs.remove(tab); return }
+            guard !scroll.isTracking, !scroll.isDragging else {
+                bouncingTabs.remove(tab)
+                return
+            }
+            UIView.animate(
+                withDuration: 0.55, delay: 0,
+                usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction]
+            ) {
+                scroll.contentOffset = top
+            } completion: { [weak self] _ in
+                self?.bouncingTabs.remove(tab)
+            }
+        }
+    }
+
     /// The shared re-tap behavior. A pushed page pops to the root first
     /// (the long-standing tab re-tap); at the root, scroll to the top,
     /// or refresh when already there. 探索 has no refresh: its top
@@ -78,6 +109,7 @@ final class TabRootScrollRegistry {
         } else if tab != .search, let refresh = refreshActions[tab] {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             refresh.action()
+            bounceRefresh(tab: tab)
         } else {
             scrollToTop(tab: tab)
         }
