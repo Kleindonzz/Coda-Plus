@@ -23,43 +23,20 @@ enum SyncDeviceIdentity {
 
     private static func readOrCreate(service: String) async throws -> UUID {
         try await Task.detached(priority: .utility) {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: "device-id",
-                kSecAttrSynchronizable as String: false
-            ]
-            if let existing = try read(query) { return existing }
-
-            let identity = UUID()
-            var item = query
-            item[kSecValueData as String] = Data(identity.uuidString.utf8)
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            let status = KeychainGate.withLock { SecItemAdd(item as CFDictionary, nil) }
-            // Concurrent connections can both observe an absent item. Keep the winner.
-            if status == errSecDuplicateItem {
-                guard let existing = try read(query) else { throw SyncError.unavailable }
-                return existing
+            // Stored in the shared KeychainVault item (legacy standalone item
+            // migrates on first read) so it adds no extra password prompt.
+            let key = "sync/" + service
+            if let data = KeychainVault.shared.data(forKey: key, legacyService: service, legacyAccount: "device-id"),
+               let value = String(data: data, encoding: .utf8),
+               let identity = UUID(uuidString: value) {
+                return identity
             }
+            let identity = UUID()
+            let status = KeychainVault.shared.set(Data(identity.uuidString.utf8), forKey: key)
             guard status == errSecSuccess else {
                 throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
             }
             return identity
         }.value
-    }
-
-    private static func read(_ query: [String: Any]) throws -> UUID? {
-        var lookup = query
-        lookup[kSecReturnData as String] = true
-        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = KeychainGate.withLock { SecItemCopyMatching(lookup as CFDictionary, &result) }
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
-        guard let data = result as? Data, let value = String(data: data, encoding: .utf8),
-              let identity = UUID(uuidString: value) else { throw SyncError.invalidRecord }
-        return identity
     }
 }

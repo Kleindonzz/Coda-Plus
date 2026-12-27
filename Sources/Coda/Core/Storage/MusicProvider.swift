@@ -123,30 +123,16 @@ enum MusicProviderError: LocalizedError {
 /// No cookies or tokens are written to UserDefaults or logs.
 final class ProviderCredentialDefaults {
     static let shared = ProviderCredentialDefaults()
-    private let service = CodaIdentity.keychainService("music-accounts")
-    private var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] }
+    private let legacyService = CodaIdentity.keychainService("music-accounts")
     private(set) var lastError: OSStatus?
-    // Providers repeatedly read their defaults during request signing. Ask for
-    // each credential once per process, including after cancelled authorization.
-    // Successful writes replace this cache so a new login takes effect at once.
-    private let credentialLock = NSRecursiveLock()
-    private var cachedCredentials: [String: Data] = [:]
-    private var attemptedReads: Set<String> = []
+    // All credentials share the single KeychainVault item, so ad-hoc rebuilds
+    // prompt for the login password once instead of once per account key.
+    // The vault caches in memory; legacy per-key items migrate on first read.
+    private func vaultKey(_ key: String) -> String { "cred/" + key }
     func data(forKey key: String) -> Data? {
-        credentialLock.lock()
-        defer { credentialLock.unlock() }
-        if attemptedReads.contains(key) { return cachedCredentials[key] }
-        var q = query
-        q[kSecAttrAccount as String] = key
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = KeychainGate.withLock { SecItemCopyMatching(q as CFDictionary, &result) }
-        lastError = status == errSecSuccess ? nil : status
-        let data = status == errSecSuccess ? result as? Data : nil
-        attemptedReads.insert(key)
-        cachedCredentials[key] = data
-        return data
+        let value = KeychainVault.shared.data(forKey: vaultKey(key), legacyService: legacyService, legacyAccount: key)
+        lastError = KeychainVault.shared.lastError
+        return value
     }
     func dictionary(forKey key: String) -> [String: Any]? {
         guard let data = data(forKey: key) else { return nil }
@@ -154,45 +140,18 @@ final class ProviderCredentialDefaults {
     }
     func string(forKey key: String) -> String? { data(forKey: key).flatMap { String(data: $0, encoding: .utf8) } }
     @discardableResult func set(_ value: Any, forKey key: String) -> Bool {
-        credentialLock.lock()
-        defer { credentialLock.unlock() }
         let data: Data?
         if let bytes = value as? Data { data = bytes }
         else if let text = value as? String { data = Data(text.utf8) }
         else { data = try? JSONSerialization.data(withJSONObject: value) }
         guard let data else { return false }
-        // Launch re-saves sessions and accounts that did not change; a keychain
-        // write is a blocking round trip to securityd on the main thread.
-        if attemptedReads.contains(key), cachedCredentials[key] == data {
-            lastError = nil
-            return true
-        }
-        var q = query
-        q[kSecAttrAccount as String] = key
-        let attributes = [kSecValueData as String: data]
-        var status = KeychainGate.withLock { SecItemUpdate(q as CFDictionary, attributes as CFDictionary) }
-        if status == errSecItemNotFound {
-            q[kSecValueData as String] = data
-            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            status = KeychainGate.withLock { SecItemAdd(q as CFDictionary, nil) }
-        }
+        let status = KeychainVault.shared.set(data, forKey: vaultKey(key))
         lastError = status == errSecSuccess ? nil : status
-        if status == errSecSuccess {
-            attemptedReads.insert(key)
-            cachedCredentials[key] = data
-        }
         return status == errSecSuccess
     }
     func removeObject(forKey key: String) {
-        credentialLock.lock()
-        defer { credentialLock.unlock() }
-        var q = query; q[kSecAttrAccount as String] = key
-        let status = KeychainGate.withLock { SecItemDelete(q as CFDictionary) }
-        lastError = status == errSecSuccess || status == errSecItemNotFound ? nil : status
-        if status == errSecSuccess || status == errSecItemNotFound {
-            attemptedReads.insert(key)
-            cachedCredentials[key] = nil
-        }
+        let status = KeychainVault.shared.set(nil, forKey: vaultKey(key))
+        lastError = status == errSecSuccess ? nil : status
     }
 }
 

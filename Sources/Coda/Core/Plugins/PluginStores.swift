@@ -15,6 +15,120 @@ enum KeychainGate {
     }
 }
 
+/// Every secret in the app lives in ONE keychain item (a JSON blob), not one
+/// item per credential/plugin slot. Ad-hoc signed builds get a fresh signature
+/// on every rebuild, and macOS prompts once per item whose ACL does not list
+/// the new signature — with per-credential items that meant entering the login
+/// password many times after each rebuild. One item means one prompt (click
+/// "Always Allow"), however many accounts and plugins are stored inside.
+/// Legacy per-item secrets are migrated into the blob on first read and the
+/// old item deleted, so the many-prompt migration happens at most once.
+final class KeychainVault: @unchecked Sendable {
+    static let shared = KeychainVault()
+    private let lock = NSRecursiveLock()
+    private var entries: [String: Data]?
+    private(set) var lastError: OSStatus?
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: CodaIdentity.keychainService("vault"),
+         kSecAttrAccount as String: "all-secrets"]
+    }
+
+    /// Loads the blob once per process; later reads are served from memory.
+    /// Returns nil when the read failed (e.g. the password prompt was
+    /// cancelled): callers must not treat that as "empty" and overwrite the
+    /// stored blob. A later call retries the read.
+    private func loadLocked() -> [String: Data]? {
+        if let entries { return entries }
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = KeychainGate.withLock { SecItemCopyMatching(q as CFDictionary, &result) }
+        if status == errSecItemNotFound {
+            entries = [:]
+            lastError = nil
+            return entries
+        }
+        guard status == errSecSuccess, let data = result as? Data,
+              let blob = try? JSONDecoder().decode([String: Data].self, from: data) else {
+            lastError = status == errSecSuccess ? errSecDecode : status
+            return nil
+        }
+        entries = blob
+        lastError = nil
+        return entries
+    }
+
+    private func persistLocked(_ next: [String: Data]) -> OSStatus {
+        guard let data = try? JSONEncoder().encode(next) else { return errSecParam }
+        var status = KeychainGate.withLock {
+            SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        if status == errSecItemNotFound {
+            var q = query
+            q[kSecValueData as String] = data
+            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = KeychainGate.withLock { SecItemAdd(q as CFDictionary, nil) }
+        }
+        lastError = status == errSecSuccess ? nil : status
+        if status == errSecSuccess { entries = next }
+        return status
+    }
+
+    func data(forKey key: String) -> Data? {
+        lock.withLock { loadLocked()?[key] }
+    }
+
+    /// Reads `key`, migrating a legacy standalone item into the blob first
+    /// when the blob does not have it yet.
+    func data(forKey key: String, legacyService: String, legacyAccount: String) -> Data? {
+        lock.withLock {
+            guard let loaded = loadLocked() else { return nil }
+            if let value = loaded[key] { return value }
+            var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: legacyService,
+                                    kSecAttrAccount as String: legacyAccount,
+                                    kSecReturnData as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+            var result: CFTypeRef?
+            let status = KeychainGate.withLock { SecItemCopyMatching(q as CFDictionary, &result) }
+            guard status == errSecSuccess, let value = result as? Data else {
+                if status != errSecItemNotFound { lastError = status }
+                return nil
+            }
+            var next = loaded
+            next[key] = value
+            if persistLocked(next) == errSecSuccess {
+                q.removeValue(forKey: kSecReturnData as String)
+                q.removeValue(forKey: kSecMatchLimit as String)
+                KeychainGate.withLock { _ = SecItemDelete(q as CFDictionary) }
+            }
+            return value
+        }
+    }
+
+    @discardableResult
+    func set(_ value: Data?, forKey key: String) -> OSStatus {
+        lock.withLock {
+            guard var next = loadLocked() else { return lastError ?? errSecAuthFailed }
+            if next[key] == value { lastError = nil; return errSecSuccess }
+            next[key] = value
+            return persistLocked(next)
+        }
+    }
+
+    func removeAll(withPrefix prefix: String) {
+        lock.withLock {
+            guard var next = loadLocked() else { return }
+            let before = next.count
+            next = next.filter { !$0.key.hasPrefix(prefix) }
+            if next.count != before { _ = persistLocked(next) }
+        }
+    }
+}
+
 /// Where plugins live on disk: `Plugins/<id>/` holds the installed package,
 /// `PluginData/<id>/` what the plugin keeps (storage, cookies). Uninstalling
 /// removes both; "clear data" only the second.
@@ -116,50 +230,26 @@ final class PluginSecrets: @unchecked Sendable {
         }
     }
 
-    private func query(_ slot: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: slot]
-    }
+    private func vaultKey(_ slot: String) -> String { "plugin/" + pluginID + "/" + slot }
 
     func get(_ slot: String) throws -> String? {
         guard slots.contains(slot) else { throw Failure.undeclared(slot) }
         if let cached = cacheLock.withLock({ cache[slot] }) { return cached }
-        let value: String? = try KeychainGate.withLock {
-            var q = query(slot)
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            var result: CFTypeRef?
-            let status = SecItemCopyMatching(q as CFDictionary, &result)
-            if status == errSecItemNotFound { return nil }
-            guard status == errSecSuccess else { throw Failure.keychain(status) }
-            return (result as? Data).flatMap { String(data: $0, encoding: .utf8) }
-        }
+        let value = KeychainVault.shared
+            .data(forKey: vaultKey(slot), legacyService: service, legacyAccount: slot)
+            .flatMap { String(data: $0, encoding: .utf8) }
         cacheLock.withLock { cache[slot] = value }
         return value
     }
 
     func set(_ slot: String, _ value: String?) throws {
         guard slots.contains(slot) else { throw Failure.undeclared(slot) }
-        try KeychainGate.withLock { try setLocked(slot, value) }
+        if let value, value.utf8.count > Self.slotLimit { throw Failure.tooLarge }
+        let status = KeychainVault.shared.set(value.map { Data($0.utf8) }, forKey: vaultKey(slot))
+        guard status == errSecSuccess else { throw Failure.keychain(status) }
         cacheLock.withLock { cache[slot] = value }
     }
 
-    private func setLocked(_ slot: String, _ value: String?) throws {
-        guard let value else {
-            let status = SecItemDelete(query(slot) as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.keychain(status) }
-            return
-        }
-        let data = Data(value.utf8)
-        guard data.count <= Self.slotLimit else { throw Failure.tooLarge }
-        var status = SecItemUpdate(query(slot) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var q = query(slot)
-            q[kSecValueData as String] = data
-            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            status = SecItemAdd(q as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw Failure.keychain(status) }
-    }
 
     /// An old platform keychain item, when this plugin was handed it.
     func legacy(_ key: String) throws -> String? {
@@ -169,6 +259,7 @@ final class PluginSecrets: @unchecked Sendable {
 
     /// Removes every slot (clear data / uninstall). Old platform items stay.
     func clear() {
+        KeychainVault.shared.removeAll(withPrefix: "plugin/" + pluginID + "/")
         KeychainGate.withLock {
             SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
         }
