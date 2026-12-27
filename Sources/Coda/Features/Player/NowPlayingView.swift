@@ -575,11 +575,19 @@ struct NowPlayingView: View {
                 .accessibilityHidden(true)
         }
         .overlay {
-            portraitSharedArtwork(expanded: showsArtwork, headerLeading: (width - contentWidth) / 2)
+            portraitSharedArtwork(expanded: showsArtwork, headerLeading: (width - contentWidth) / 2,
+                                  fallbackFrame: portraitExpandedArtworkFrame(width: width, size: size))
         }
         .coordinateSpace(name: "NowPlayingPortraitArtwork")
         .onPreferenceChange(PortraitArtworkFrameKey.self) { frame in
+            // While a panel (queue/comments) is up, the controls shrink to
+            // the utility bar and the hidden measurement can transiently
+            // report a collapsed frame. Never let that overwrite the large
+            // artwork frame, or returning to the artwork page would leave
+            // the cover shrunk in the top-left header position.
+            let expectedSize = portraitExpandedArtworkFrame(width: width, size: size).width
             guard frame.width > 0, frame.height > 0,
+                  frame.width >= expectedSize * 0.85,
                   frame.minX.isFinite, frame.minY.isFinite,
                   frame.width.isFinite, frame.height.isFinite else { return }
             if abs(frame.minX - portraitArtworkPageFrame.minX) > 0.5
@@ -678,12 +686,40 @@ struct NowPlayingView: View {
         }
     }
 
+    /// The large artwork frame solved from the layout alone, mirroring
+    /// `portraitArtworkContent`: the cover is centered in the space above
+    /// the metadata row and the full playback controls. Used as a fallback
+    /// whenever the measured frame is missing or implausibly small, so the
+    /// artwork page always shows the cover at its full playing size.
+    private func portraitExpandedArtworkFrame(width: CGFloat, size: CGSize) -> CGRect {
+        let topPadding: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 64 : 34
+        let contentHeight = max(0, size.height - topPadding - 8)
+        let metrics = ControlMetrics(width: portraitControlsWidth(availableWidth: width))
+        let controlsHeight = metrics.progressHeight + metrics.progressGap
+            + metrics.transportHeight + metrics.transportGap
+            + metrics.volumeHeight + metrics.utilityGap + metrics.utilityHeight
+        let coverSize = max(0, min(width,
+            contentHeight - controlsHeight - iPadMetadataHeight - 32))
+        let coverAreaHeight = max(0, contentHeight - controlsHeight - iPadMetadataHeight - 32)
+        return CGRect(x: (width - coverSize) / 2,
+                      y: max(0, (coverAreaHeight - coverSize) / 2),
+                      width: coverSize, height: coverSize)
+    }
+
     /// One overlay travels between the stationary artwork-page measurement and
     /// the 72pt song header; page details animate independently underneath it.
     @ViewBuilder
-    private func portraitSharedArtwork(expanded: Bool, headerLeading: CGFloat) -> some View {
-        if portraitArtworkPageFrame.width > 0 {
-            let frame = expanded ? portraitArtworkPageFrame : CGRect(x: headerLeading, y: 0, width: 72, height: 72)
+    private func portraitSharedArtwork(expanded: Bool, headerLeading: CGFloat,
+                                       fallbackFrame: CGRect) -> some View {
+        // Trust the measured frame only while it is a plausible large
+        // cover; a stale or collapsed measurement must not strand the
+        // artwork-page cover at the small header size in the top-left.
+        let measured = portraitArtworkPageFrame
+        let expandedFrame = measured.width >= fallbackFrame.width * 0.85
+            && abs(measured.midX - fallbackFrame.midX) <= max(24, fallbackFrame.width * 0.25)
+            ? measured : fallbackFrame
+        if expandedFrame.width > 0 {
+            let frame = expanded ? expandedFrame : CGRect(x: headerLeading, y: 0, width: 72, height: 72)
             let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.74) / 2 : 0
             let displayedFrame = frame.insetBy(dx: pausedInset, dy: pausedInset)
             let motionReady = motionCover.isReady(for: player.currentTrack)
@@ -710,6 +746,10 @@ struct NowPlayingView: View {
             .frame(width: displayedFrame.width, height: displayedFrame.height)
             .position(x: displayedFrame.midX, y: displayedFrame.midY)
             .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expanded)
+            // A measurement that lands after the expand starts (panel and
+            // controls switching underneath) still travels to the large
+            // frame instead of snapping or staying at the header size.
+            .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expandedFrame)
             .animation(reducePlayerMotion ? nil : PortraitPageMotion.smooth(duration: 0.48),
                        value: player.isPlaying)
             // The motion cover takes over the page; the still cover comes
@@ -843,9 +883,13 @@ struct NowPlayingView: View {
                 iPadPanelButton("list.bullet", label: "待播清单", selected: iPadPanel == .queue && playlistTrack == nil) {
                     if iPadPanel == .queue && playlistTrack == nil {
                         // Tapping the queue button again unlocks it and
-                        // returns straight to the artwork.
-                        iPadPanel = .lyrics
+                        // returns straight to the artwork. Flip the artwork
+                        // mode first so the panel change is the single step
+                        // that expands the shared cover from the header to
+                        // its full size, never via an intermediate lyrics
+                        // page that can interrupt the expansion.
                         if allowsArtwork { showsSingleColumnLyrics = false }
+                        iPadPanel = .lyrics
                     } else {
                         iPadPanel = .queue
                     }
