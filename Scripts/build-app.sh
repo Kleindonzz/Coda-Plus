@@ -1,6 +1,9 @@
 #!/bin/bash
 # Builds Coda with SwiftPM and wraps the product into a .app bundle.
 # Usage: Scripts/build-app.sh [debug|release]
+# Set CODA_SIGN_IDENTITY to a local certificate (e.g. "Apple Development: …")
+# to sign with a stable identity so Keychain ACLs survive rebuilds; unset
+# falls back to ad-hoc signing (CI releases).
 #
 set -euo pipefail
 
@@ -215,6 +218,14 @@ fi
 cp "$ROOT/LICENSE" "$ROOT/COPYING" "$APP_BUNDLE/Contents/Resources/"
 cp -R "$ROOT/ThirdPartyNotices" "$APP_BUNDLE/Contents/Resources/"
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
-codesign --force --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+if [ -n "${CODA_SIGN_IDENTITY:-}" ]; then
+  # Stable local certificate: the signature identity stays the same across
+  # rebuilds, so the Keychain "Always Allow" grant keeps applying and no
+  # password prompt appears. Fail loudly instead of silently ad-hoc signing.
+  codesign --force --sign "$CODA_SIGN_IDENTITY" "$APP_BUNDLE"
+  echo "Signed with: $CODA_SIGN_IDENTITY"
+else
+  codesign --force --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
 
 echo "Built $APP_BUNDLE ($CONF, $GIT_COMMIT)"
