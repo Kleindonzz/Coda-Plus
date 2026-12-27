@@ -137,6 +137,18 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             // Simultaneous, so header buttons and the panels' own scrolling
             // keep working; the drag only acts when it starts at the top.
             .simultaneousGesture(topDismissDrag(pageHeight: proxy.size.height))
+            .onAppear {
+                // A dismissal keeps the shrunken state for the zoom; the
+                // next presentation must start full-screen again.
+                topDragOffset = 0
+                isDismissing = false
+            }
+            .onChange(of: isPresented) { presented in
+                if presented {
+                    topDragOffset = 0
+                    isDismissing = false
+                }
+            }
         }
         // No system drag-to-dismiss from anywhere on the page (see above).
         // Sheets presented from inside the player opt back in explicitly.
@@ -218,8 +230,15 @@ private struct CapsuleShrinkModifier: ViewModifier {
     func body(content: Content) -> some View {
         let scale = 1 - 0.24 * progress
         content
+            // At rest the clip must not bite: this view sits inside the
+            // safe area, so an exact clip would cut the page's
+            // ignoresSafeArea backdrop at the status bar and home
+            // indicator, leaking the page below at top and bottom.
+            // Expand the clip well past the safe area at rest and pull
+            // it in as the shrink begins.
             .clipShape(RoundedRectangle(
-                cornerRadius: 44 * progress, style: .continuous))
+                cornerRadius: 44 * progress, style: .continuous)
+                .inset(by: -120 * (1 - min(1, progress * 4))))
             .scaleEffect(scale, anchor: anchor)
             // A little follow-through toward the capsule, on top of the
             // anchor shrink, so the page travels with the finger.
