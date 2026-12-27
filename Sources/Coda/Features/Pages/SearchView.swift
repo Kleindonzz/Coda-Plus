@@ -1264,7 +1264,8 @@ private struct SearchResultsView: View {
                 CoverCardBody(
                     coverURL: album.picUrl?.resizedImageURL(384),
                     title: album.name,
-                    subtitle: album.artistName
+                    subtitle: album.artistName,
+                    hoverZoomsArtwork: true
                 )
             }
             .buttonStyle(.cardPress)
@@ -1275,7 +1276,7 @@ private struct SearchResultsView: View {
     private func playlistCards(_ items: some Collection<PlaylistSummary>) -> some View {
         ForEach(Array(items)) { playlist in
             NavigationLink(value: Destination.playlist(playlist.id)) {
-                PlaylistCoverCard(playlist: playlist, badge: merged == nil ? nil : PlatformCatalogStore.shared.provider(ofID: playlist.id))
+                PlaylistCoverCard(playlist: playlist, badge: merged == nil ? nil : PlatformCatalogStore.shared.provider(ofID: playlist.id), hoverZoomsArtwork: true)
             }
             .buttonStyle(.cardPress)
         }
@@ -1298,19 +1299,20 @@ private struct SearchResultsView: View {
 private struct SearchArtistCard: View {
     let artist: ArtistSummary
     @Environment(\.flexibleCardWidth) private var flexibleCardWidth
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
 
     var body: some View {
         VStack(spacing: Theme.Spacing.small) {
-            if flexibleCardWidth {
-                Color.clear
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay { CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256)) }
-                    .clipShape(Circle())
-            } else {
-                CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256))
-                    .frame(width: SearchLayout.artistSize, height: SearchLayout.artistSize)
-                    .clipShape(Circle())
-            }
+            avatar
+                // macOS: pointer over the card gently enlarges just the
+                // avatar (Apple Music style); the name stays put.
+                .scaleEffect(isHovering && !reduceMotion ? 1.04 : 1)
+                .shadow(color: isHovering ? .black.opacity(0.18) : .clear,
+                        radius: isHovering ? 10 : 0,
+                        y: isHovering ? 4 : 0)
+                .zIndex(isHovering ? 1 : 0)
+                .animation(AppAnimation.spring, value: isHovering)
             Text(artist.name)
                 .font(Theme.Typography.body.weight(.medium))
                 .foregroundStyle(.primary)
@@ -1319,6 +1321,23 @@ private struct SearchArtistCard: View {
         .frame(width: flexibleCardWidth ? nil : SearchLayout.artistSize)
         .frame(maxWidth: flexibleCardWidth ? .infinity : nil)
         .contentShape(Rectangle())
+        #if os(macOS)
+        .scrollAwareHover { isHovering = $0 }
+        #endif
+    }
+
+    @ViewBuilder
+    private var avatar: some View {
+        if flexibleCardWidth {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256)) }
+                .clipShape(Circle())
+        } else {
+            CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256))
+                .frame(width: SearchLayout.artistSize, height: SearchLayout.artistSize)
+                .clipShape(Circle())
+        }
     }
 }
 

@@ -316,9 +316,13 @@ struct CoverCardBody: View {
     /// Shown after the badge, in the same capsule.
     var badgeLabel: String?
     var onPlay: (() -> Void)?
+    /// macOS: pointer over the card gently enlarges just the artwork
+    /// (Apple Music style); the title text stays put.
+    var hoverZoomsArtwork = false
 
     @State private var isHovering = false
     @Environment(\.flexibleCardWidth) private var flexibleWidth
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.small) {
@@ -345,6 +349,11 @@ struct CoverCardBody: View {
                 // One bitmap per cover instead of a masked layer stack; the
                 // play control stays outside so it remains a live control.
                 .drawingGroup()
+                .scaleEffect(hoverZoomsArtwork && isHovering && !reduceMotion ? 1.04 : 1)
+                .shadow(color: hoverZoomsArtwork && isHovering ? .black.opacity(0.18) : .clear,
+                        radius: hoverZoomsArtwork && isHovering ? 10 : 0,
+                        y: hoverZoomsArtwork && isHovering ? 4 : 0)
+                .zIndex(isHovering ? 1 : 0)
                 .overlay(alignment: .bottomLeading) {
                     if let onPlay, isHovering {
                         PlayOverlayButton(visible: true, action: onPlay)
@@ -372,7 +381,7 @@ struct CoverCardBody: View {
         .modifier(CoverCardWidth(size: flexibleWidth ? nil : size))
         .contentShape(Rectangle())
         #if os(macOS)
-        .modifier(ConditionalHover(enabled: onPlay != nil) { isHovering = $0 })
+        .modifier(ConditionalHover(enabled: onPlay != nil || hoverZoomsArtwork) { isHovering = $0 })
         #endif
     }
 
