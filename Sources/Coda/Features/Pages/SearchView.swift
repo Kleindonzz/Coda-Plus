@@ -505,10 +505,20 @@ struct SearchView: View {
                                 : Theme.Spacing.small + 48 + AppTabRootTitleHeader.gapBelow)
             }
             .overlay(alignment: .top) { exploreStickyHeader }
+            // Swiping the page up puts the keyboard away with the
+            // finger, instead of leaving it covering the results.
+            .scrollDismissesKeyboard(.interactively)
+            // The sticky 探索/search row is pinned to the top of this
+            // scroll view; keyboard avoidance must not resize the page
+            // under it and shift the row. The keyboard simply covers
+            // the bottom of the content (suggestions sit at the top,
+            // and the swipe above dismisses it).
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         } else {
             ScenePreservingScrollView {
                 exploreScrollContent(includeHeader: true)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         #else
         ScenePreservingScrollView {
