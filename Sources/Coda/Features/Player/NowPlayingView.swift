@@ -2038,12 +2038,12 @@ struct NowPlayingTrackMoreMenu: View {
             }
         } label: { Label("前往歌手", systemImage: "music.mic") }
         sourcePlaylistButton(state)
-        removeFromSourcePlaylistButton(state)
         Divider()
         if let url = track.musicShareURL {
             ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
         }
         TrackDownloadActions(track: track, showsIcons: true)
+        removeFromSourcePlaylistButton(state)
     }
 
     @ViewBuilder
@@ -2052,13 +2052,12 @@ struct NowPlayingTrackMoreMenu: View {
             playbackControls
             Divider()
         }
-        // 前往来源歌单 / 从当前歌单删除 sit above 复制链接, separated from
-        // it by the divider. The divider lives directly in the menu
-        // builder: nested inside a button's conditional it was dropped by
-        // the macOS context menu.
+        // 前往来源歌单 sits above 复制链接, separated from it by the
+        // divider; 从当前歌单删除 sits below 下载 at the end. The divider
+        // lives directly in the menu builder: nested inside a button's
+        // conditional it was dropped by the macOS context menu.
         sourcePlaylistButton(state)
-        removeFromSourcePlaylistButton(state)
-        if state.destination != nil || state.removable != nil {
+        if state.destination != nil {
             Divider()
         }
         Button {
@@ -2084,6 +2083,7 @@ struct NowPlayingTrackMoreMenu: View {
 
         Divider()
         TrackDownloadActions(track: track, showsIcons: true)
+        removeFromSourcePlaylistButton(state)
     }
 
     @ViewBuilder
