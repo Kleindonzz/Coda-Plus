@@ -1360,11 +1360,8 @@ public struct IOSMainWindow: View {
     }
 
     private func popToRoot(_ tab: IOSTab) {
-        switch tab {
-        case .home: homePath = []
-        case .search: searchPath = []
-        case .library: libraryPath = []
-        }
+        // Through the binding, so leaving a detail page fades like any return.
+        binding(for: tab).wrappedValue = []
     }
 
     /// Bottom-bar re-tap on the current tab: pop a pushed page to the
@@ -1406,6 +1403,7 @@ public struct IOSMainWindow: View {
     ) -> some View {
         NavigationStack(path: binding(for: tab)) {
             content()
+                .detailFadeNavigationInstaller()
                 .appDestinations()
         }
         // The title bar goes too; `landscapeBackButton` stands in for its back button.
@@ -1435,11 +1433,13 @@ public struct IOSMainWindow: View {
     }
 
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
-        switch tab {
-        case .home: return $homePath
-        case .search: return $searchPath
-        case .library: return $libraryPath
+        let base: Binding<[Destination]> = switch tab {
+        case .home: $homePath
+        case .search: $searchPath
+        case .library: $libraryPath
         }
+        // Playlist/album/artist detail pages fade in place; see DetailNavigationFade.
+        return base.detailFadeTransition()
     }
 }
 

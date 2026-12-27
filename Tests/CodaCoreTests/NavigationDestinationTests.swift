@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import CodaCore
 
@@ -25,6 +26,27 @@ struct NavigationDestinationTests {
         for item in items {
             #expect(Destination.sidebar(item).sidebarRoot == item)
         }
+    }
+
+    @Test func detailPagesFadeInAndOut() {
+        // Entering a playlist, album or artist page fades, from any page.
+        #expect(Destination.isDetailFadeTransition(from: [], to: [.playlist(7)]))
+        #expect(Destination.isDetailFadeTransition(from: [.search("x")], to: [.search("x"), .album(7)]))
+        #expect(Destination.isDetailFadeTransition(from: [.album(7)], to: [.album(7), .artist(9)]))
+        #expect(Destination.isDetailFadeTransition(from: [], to: [.codaPlaylist(UUID())]))
+        // Returning from one fades back out, including popping to the root.
+        #expect(Destination.isDetailFadeTransition(from: [.playlist(7)], to: []))
+        #expect(Destination.isDetailFadeTransition(from: [.album(7), .artist(9)], to: [.album(7)]))
+        // Same-depth swap of the top page involving a detail fades.
+        #expect(Destination.isDetailFadeTransition(from: [.album(7)], to: [.artist(9)]))
+    }
+
+    @Test func otherNavigationKeepsSliding() {
+        #expect(!Destination.isDetailFadeTransition(from: [], to: [.daily]))
+        #expect(!Destination.isDetailFadeTransition(from: [.daily], to: []))
+        #expect(!Destination.isDetailFadeTransition(from: [.playlist(7)], to: [.playlist(7), .daily]))
+        #expect(!Destination.isDetailFadeTransition(from: [.daily], to: [.collections]))
+        #expect(!Destination.isDetailFadeTransition(from: [.album(7)], to: [.album(7)]))
     }
 
     @Test func pageLinksKeepTheirBackHistory() {

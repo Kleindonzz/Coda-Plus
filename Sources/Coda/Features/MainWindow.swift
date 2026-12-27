@@ -137,11 +137,13 @@ struct MainWindow: View {
     }
 
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
-        switch tab {
-        case .home: return $homePath
-        case .search: return $searchPath
-        case .library: return $libraryPath
+        let base: Binding<[Destination]> = switch tab {
+        case .home: $homePath
+        case .search: $searchPath
+        case .library: $libraryPath
         }
+        // Playlist/album/artist detail pages fade in place; see DetailNavigationFade.
+        return base.detailFadeTransition()
     }
 
     private static func order(of tab: IOSTab) -> Int {
@@ -617,6 +619,7 @@ struct MainWindow: View {
         }
         return NavigationStack(path: path) {
             content()
+                .detailFadeNavigationInstaller()
                 .desktopContentClearance()
                 .legacyIPadContentClearance(geometry: mainColumnGeometry)
                 .nativeIPadWideTopClearance()
@@ -815,11 +818,8 @@ struct MainWindow: View {
     }
 
     private func popToRoot(_ tab: IOSTab) {
-        switch tab {
-        case .home: homePath = []
-        case .search: searchPath = []
-        case .library: libraryPath = []
-        }
+        // Through the binding, so leaving a detail page fades like any return.
+        binding(for: tab).wrappedValue = []
     }
 
     /// Bottom-bar re-tap on the current tab (iOS): pop a pushed page to
