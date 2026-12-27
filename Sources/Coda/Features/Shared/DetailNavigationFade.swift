@@ -73,12 +73,31 @@ extension Binding where Value == [Destination] {
 }
 
 enum DetailFadeTransition {
+    #if os(macOS)
+    /// Until when the navigation stack must not slide. The binding setter
+    /// runs before SwiftUI renders the new stack, but a disabled-animation
+    /// transaction around the assignment alone does not reach the stack's
+    /// own push/pop animation, which is scheduled during that render. The
+    /// stack therefore also carries `DetailFadeStackTransaction`, which
+    /// reads this deadline while rendering and suppresses the slide there;
+    /// the window fade above is the only motion. Time-boxed so animations
+    /// inside the detail page (hover zoom, loading cross-fade) resume as
+    /// soon as the navigation settles.
+    private static var suppressStackSlideUntil: Date?
+
+    static var isSuppressingStackSlide: Bool {
+        guard let until = suppressStackSlideUntil else { return false }
+        return Date() < until
+    }
+    #endif
+
     /// Runs `change` as an in-place cross-fade on macOS: the window fade
     /// starts first so it captures the outgoing page, and the change itself
     /// runs with animations disabled so no slide sneaks in underneath.
     /// Elsewhere the change simply runs, keeping the system animation.
     static func performInPlaceFade(_ change: () -> Void) {
         #if os(macOS)
+        suppressStackSlideUntil = Date().addingTimeInterval(duration + 0.15)
         prepareMacFade()
         var transaction = Transaction()
         transaction.disablesAnimations = true
@@ -110,4 +129,41 @@ enum DetailFadeTransition {
         }
     }
     #endif
+}
+
+/// Suppresses the macOS `NavigationStack` slide while a detail fade is in
+/// flight. Applied to the stack itself so the disabled-animation transaction
+/// is in force during the render that schedules the push/pop, not just
+/// around the path assignment. A tick after each path change re-evaluates
+/// the transaction once the suppression window has passed, so animations
+/// inside the page are not left disabled. Inert on iOS, which keeps the
+/// system slide.
+private struct DetailFadeStackTransaction: ViewModifier {
+    let path: [Destination]
+    @State private var tick = false
+
+    func body(content: Content) -> some View {
+        let _ = tick
+        return content
+            .transaction { transaction in
+                #if os(macOS)
+                if DetailFadeTransition.isSuppressingStackSlide {
+                    transaction.disablesAnimations = true
+                    transaction.animation = nil
+                }
+                #endif
+            }
+            .task(id: path) {
+                try? await Task.sleep(for: .milliseconds(500))
+                tick.toggle()
+            }
+    }
+}
+
+extension View {
+    /// Keeps macOS detail navigation an in-place fade: no whole-page slide
+    /// entering or leaving playlist, album and artist pages.
+    func detailFadeStackTransaction(path: [Destination]) -> some View {
+        modifier(DetailFadeStackTransaction(path: path))
+    }
 }

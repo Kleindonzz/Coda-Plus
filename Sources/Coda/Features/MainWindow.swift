@@ -629,6 +629,7 @@ struct MainWindow: View {
                 .playerContentInset()
                 .appDestinations()
         }
+        .detailFadeStackTransaction(path: path.wrappedValue)
         .environment(\.mainColumnGeometry, mainColumnGeometry)
         .environment(\.musicLibraryContentWidth, width)
         .environment(\.popDestination, popRouters[tab]?.action {

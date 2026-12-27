@@ -48,6 +48,7 @@ struct ArtistDetailView: View {
                     }
                     shelves
                 }
+                .transition(.opacity)
             } else if isLoading {
                 SongCollectionSplitPage {
                     loadingHeader
@@ -61,6 +62,7 @@ struct ArtistDetailView: View {
                                             scrollsHorizontally: true,
                                             showsHorizontalPanel: false)
                 }
+                .transition(.opacity)
             } else {
                 ScenePreservingScrollView {
                     VStack(alignment: .leading, spacing: layout.sectionSpacing) {
