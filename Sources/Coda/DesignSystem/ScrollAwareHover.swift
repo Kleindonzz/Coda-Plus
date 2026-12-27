@@ -77,6 +77,16 @@ private struct ScrollAwareHoverModifier: ViewModifier {
                 action(false)
             }
         }
+        .onDisappear {
+            // Covering or removing the view (navigation push, context menu
+            // opening a destination) does not deliver a hover exit, so the
+            // highlight would still be on when the view reappears with the
+            // pointer elsewhere, and the stale `isActive` would swallow the
+            // next real entry. Reset here so reappearance starts unhovered.
+            guard tracker.isActive else { return }
+            tracker.isActive = false
+            action(false)
+        }
     }
 }
 #endif

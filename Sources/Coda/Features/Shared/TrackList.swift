@@ -295,6 +295,13 @@ struct TrackRow: View {
         }
         #endif
         .contextMenu { contextMenuItems }
+        .onAppear {
+            // Returning from a pushed page (e.g. album) can reappear with a
+            // hover highlight left over from before the push while the
+            // pointer is over a different row; start unhovered and let a
+            // real entry set it again.
+            hoveredTrackID = nil
+        }
         .onChange(of: track.id) { _ in
             hoveredTrackID = nil
             #if os(iOS)
