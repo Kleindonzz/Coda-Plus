@@ -615,14 +615,12 @@ struct SearchView: View {
                 }
                 #endif
                 }
-                #if os(iOS)
                 if showsSearchHistory {
-                    // Keyboard up with nothing new typed: past searches
+                    // Field focused with nothing new typed: past searches
                     // sit directly under the search field, above the
                     // hot keywords and shelves below.
                     searchHistorySection
                 }
-                #endif
                 if isEditingQuery {
                     // While typing, only suggestions are listed — no search
                     // runs until one is picked or Return is pressed.
@@ -678,28 +676,29 @@ struct SearchView: View {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         committedQuery = query
         session.setQuery(query)
-        #if os(iOS)
         if !query.isEmpty {
             searchHistory = SearchHistoryStore().record(query)
         }
-        #endif
     }
 
-    /// History shows while the keyboard is up and no new query is being
-    /// typed; typing swaps it for suggestions, dismissing the keyboard
-    /// (including the scroll-to-dismiss swipe) hides it again.
+    /// History shows while the field is focused and no new query is being
+    /// typed; typing swaps it for suggestions, losing focus (including
+    /// the iOS scroll-to-dismiss swipe) hides it again.
     private var showsSearchHistory: Bool {
-        #if os(iOS)
         searchFocused && !isEditingQuery && !searchHistory.isEmpty
+    }
+
+    private var historyChipHeight: CGFloat {
+        #if os(macOS)
+        32
         #else
-        false
+        44
         #endif
     }
 
-    #if os(iOS)
     /// Past searches as wrapping chips under the search field. Chips,
-    /// not rows: scrolling dismisses the keyboard (and with it this
-    /// section), so all 20 entries must fit above the keyboard at once.
+    /// not rows: on iOS scrolling dismisses the keyboard (and with it
+    /// this section), so all 20 entries must fit above the keyboard.
     private var searchHistorySection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.control) {
             HStack(spacing: Theme.Spacing.control) {
@@ -714,7 +713,7 @@ struct SearchView: View {
                     Label("清除", systemImage: "trash")
                         .font(Theme.Typography.secondary)
                         .foregroundStyle(.secondary)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: historyChipHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.pressable)
@@ -728,7 +727,7 @@ struct SearchView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
+                            .frame(minHeight: historyChipHeight)
                             .frame(maxWidth: 280)
                             .background(.primary.opacity(0.06), in: Capsule())
                             .contentShape(Capsule())
@@ -742,7 +741,11 @@ struct SearchView: View {
                         }
                     }
                     .accessibilityLabel("搜索\(keyword)")
+                    #if os(macOS)
+                    .accessibilityHint("右键可删除这条历史")
+                    #else
                     .accessibilityHint("长按可删除这条历史")
+                    #endif
                 }
             }
         }
@@ -755,7 +758,6 @@ struct SearchView: View {
         .accessibilityIdentifier("searchHistory")
         .accessibilityLabel("搜索历史")
     }
-    #endif
 
     /// Suggestions as a plain list while typing; picking one searches it.
     private var suggestionList: some View {
@@ -1240,7 +1242,6 @@ struct SearchHistoryStore {
     }
 }
 
-#if os(iOS)
 /// Left-aligned wrapping rows for the search-history chips.
 private struct SearchHistoryFlowLayout: Layout {
     var spacing: CGFloat = 8
@@ -1281,7 +1282,6 @@ private struct SearchHistoryFlowLayout: Layout {
         }
     }
 }
-#endif
 
 private enum SearchLayout {
     static let songRows = 5
