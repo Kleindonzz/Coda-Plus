@@ -3,10 +3,15 @@ import SwiftUI
 struct SleepTimerMenu: View {
     @ObservedObject private var player: PlayerService
     @ObservedObject private var sleepTimer: SleepTimer
+    /// Custom capsule popup: close it when an option is chosen.
+    var onAction: (() -> Void)? = nil
+    var showsChevron = false
 
-    init(player: PlayerService) {
+    init(player: PlayerService, onAction: (() -> Void)? = nil, showsChevron: Bool = false) {
         _player = ObservedObject(wrappedValue: player)
         _sleepTimer = ObservedObject(wrappedValue: player.sleepTimer)
+        self.onAction = onAction
+        self.showsChevron = showsChevron
     }
 
     var body: some View {
@@ -19,12 +24,14 @@ struct SleepTimerMenu: View {
 
             ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
                 Button(String(localized: "\(minutes) 分钟")) {
+                    onAction?()
                     sleepTimer.schedule(afterMinutes: minutes)
                 }
                 .disabled(!player.hasCurrentTrack)
             }
 
             Button {
+                onAction?()
                 sleepTimer.scheduleAtEndOfCurrentTrack()
             } label: {
                 Label("当前歌曲结束时停止", systemImage: "music.note")
@@ -34,11 +41,22 @@ struct SleepTimerMenu: View {
             if sleepTimer.state.isActive {
                 Divider()
                 Button("取消睡眠定时", role: .destructive) {
+                    onAction?()
                     sleepTimer.cancel()
                 }
             }
         } label: {
-            Label(menuTitle, systemImage: sleepTimer.state.isActive ? "timer.circle.fill" : "timer")
+            if showsChevron {
+                HStack(spacing: 0) {
+                    Label(menuTitle, systemImage: sleepTimer.state.isActive ? "timer.circle.fill" : "timer")
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            } else {
+                Label(menuTitle, systemImage: sleepTimer.state.isActive ? "timer.circle.fill" : "timer")
+            }
         }
         .disabled(!player.hasCurrentTrack && !sleepTimer.state.isActive)
     }

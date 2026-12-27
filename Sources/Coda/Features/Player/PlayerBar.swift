@@ -92,6 +92,11 @@ struct AdaptiveCapsulePlayerBar: View {
     /// Set by the swipe-to-skip drag so its release does not also tap
     /// through to the player page (see TrackSwipeBarModifier).
     @State private var suppressBarTap = false
+    /// Global frame of the whole capsule, for the long-press popup's
+    /// in-place scaled replica, and its one-presentation-per-touch latch.
+    @State private var capsuleFrame = CGRect.zero
+    @State private var capsuleMenuPresentedForTouch = false
+    @State private var suppressGeneration = 0
     #endif
 
     private var orderActive: Bool {
@@ -176,7 +181,58 @@ struct AdaptiveCapsulePlayerBar: View {
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("widePlayerCapsule")
+        #if os(iOS)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: PlayerCapsuleFrameKey.self,
+                                       value: proxy.frame(in: .global))
+            }
+        }
+        .onPreferenceChange(PlayerCapsuleFrameKey.self) { capsuleFrame = $0 }
+        #endif
     }
+
+    #if os(iOS)
+    /// Long-press on the center display presents the custom capsule
+    /// popup: whole capsule scaled in place over frost, menu above it
+    /// (see PlayerCapsuleMenuPresenter). Sequenced with a zero-distance
+    /// drag so the tap under the same touch stays suppressed until
+    /// shortly after release.
+    private var capsuleLongPressGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                if case .first(true) = value {
+                    presentCapsuleMenu()
+                }
+            }
+            .onEnded { _ in
+                capsuleMenuPresentedForTouch = false
+                suppressGeneration += 1
+                let generation = suppressGeneration
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if suppressGeneration == generation { suppressBarTap = false }
+                }
+            }
+    }
+
+    private func presentCapsuleMenu() {
+        guard !capsuleMenuPresentedForTouch,
+              let track = player.currentTrack,
+              capsuleFrame != .zero else { return }
+        capsuleMenuPresentedForTouch = true
+        suppressBarTap = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        var replica = self
+        replica.transitionNamespace = nil
+        PlayerCapsuleMenuPresenter.shared.present(
+            track: track, sourceFrame: capsuleFrame,
+            replicaDrawsBackground: true
+        ) {
+            AnyView(replica)
+        }
+    }
+    #endif
 
     // MARK: - Left transport cluster (Apple Music style)
 
@@ -307,12 +363,16 @@ struct AdaptiveCapsulePlayerBar: View {
                 .opacity(player.hasCurrentTrack ? 1 : 0.3)
         }
         .frame(height: LandscapeChromeBar.height)
-        // macOS: right-click; iOS: long-press. Same menu as the ellipsis button.
+        #if os(iOS)
+        .simultaneousGesture(capsuleLongPressGesture)
+        #else
+        // macOS: right-click. Same menu as the ellipsis button.
         .contextMenu {
             if let track = player.currentTrack {
                 NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
             }
         }
+        #endif
     }
 
     private var subtitleText: String {

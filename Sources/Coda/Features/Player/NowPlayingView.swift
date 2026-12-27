@@ -1627,6 +1627,15 @@ struct NowPlayingTrackMoreMenu: View {
     /// touching `player` crashed. Explicit values bypass the environment.
     var injectedPlayer: PlayerService? = nil
     var injectedOpenDestination: ((Destination) -> Void)? = nil
+    /// Custom player-capsule popup only: called when a row that should
+    /// close the popup is chosen (the system menu dismisses itself).
+    /// Lyrics timing deliberately does not call it, matching the system
+    /// menu's `menuActionDismissBehavior(.disabled)` there.
+    var onMenuAction: (() -> Void)? = nil
+    /// Renders `standardMenuContents` as rows of the custom capsule popup
+    /// (inset dividers, chevrons on submenus, three-column timing row)
+    /// instead of as system-menu items.
+    var usesCustomPopupStyle = false
 
     private var resolvedPlayer: PlayerService { injectedPlayer ?? player }
     @Environment(\.openDestination) private var environmentOpenDestination
@@ -1726,12 +1735,15 @@ struct NowPlayingTrackMoreMenu: View {
     @ViewBuilder
     private func sourcePlaylistButton(trailingDivider: Bool = false) -> some View {
         if resolvedPlayer.currentTrack?.id == track.id, let playlistID = resolvedPlayer.source.playlistID {
-            Button { openDestination(.playlist(playlistID)) } label: {
+            Button {
+                onMenuAction?()
+                openDestination(.playlist(playlistID))
+            } label: {
                 Label("前往来源歌单", systemImage: "music.note.list")
             }
             .accessibilityIdentifier("goToSourcePlaylist")
             if trailingDivider {
-                Divider()
+                menuDivider
             }
         }
     }
@@ -1780,14 +1792,26 @@ struct NowPlayingTrackMoreMenu: View {
         TrackDownloadActions(track: track, showsIcons: true)
     }
 
+    /// System menus inset their separators; the custom popup's rows are
+    /// full-width, so its dividers carry the inset themselves.
+    @ViewBuilder
+    private var menuDivider: some View {
+        if usesCustomPopupStyle {
+            Divider().padding(.horizontal, 20)
+        } else {
+            Divider()
+        }
+    }
+
     @ViewBuilder
     private var standardMenuContents: some View {
         if showsPlaybackControls {
             playbackControls
-            Divider()
+            menuDivider
         }
         sourcePlaylistButton(trailingDivider: true)
         Button {
+            onMenuAction?()
             Platform.copyToPasteboard(string: track.musicShareURL?.absoluteString ?? "")
             ToastCenter.shared.show(String(localized: "链接已复制"))
             #if os(macOS)
@@ -1798,18 +1822,19 @@ struct NowPlayingTrackMoreMenu: View {
         }
 
         #if os(iOS)
-        Divider()
-        SleepTimerMenu(player: resolvedPlayer)
+        menuDivider
+        SleepTimerMenu(player: resolvedPlayer, onAction: onMenuAction,
+                       showsChevron: usesCustomPopupStyle)
         #endif
 
-        Divider()
-        LyricsSourceMenu()
+        menuDivider
+        LyricsSourceMenu(onAction: onMenuAction, showsChevron: usesCustomPopupStyle)
         if showsLyricsAdjustment {
             lyricsTimingControls
         }
 
-        Divider()
-        TrackDownloadActions(track: track, showsIcons: true)
+        menuDivider
+        TrackDownloadActions(track: track, showsIcons: true, onAction: onMenuAction)
     }
 
     @ViewBuilder
@@ -1846,7 +1871,9 @@ struct NowPlayingTrackMoreMenu: View {
     @ViewBuilder
     private var lyricsTimingControls: some View {
         #if os(iOS)
-        if #available(iOS 16.4, *) {
+        if usesCustomPopupStyle {
+            customLyricsTimingRow
+        } else if #available(iOS 16.4, *) {
             lyricsTimingButtons.menuActionDismissBehavior(.disabled)
         } else {
             lyricsTimingButtons
@@ -1921,6 +1948,49 @@ struct NowPlayingTrackMoreMenu: View {
         .disabled(resolvedPlayer.lyrics?.isEmpty != false || resolvedPlayer.currentTrack?.id != track.id)
     }
 
+    /// The popup's timing row: three equal columns like the system
+    /// menu's ControlGroup, staying open for repeated taps.
+    private var customLyricsTimingRow: some View {
+        HStack(spacing: 0) {
+            customTimingButton("-0.2s", image: "LyricsTimingEarlier",
+                               accessibility: "歌词快了，延后零点二秒") {
+                resolvedPlayer.adjustLyricsTiming(by: -2)
+            }
+            customTimingButton("还原", image: "LyricsTimingReset",
+                               accessibility: "还原歌词时间") {
+                resolvedPlayer.setLyricsTiming(steps: 0)
+            }
+            customTimingButton("+0.2s", image: "LyricsTimingLater",
+                               accessibility: "歌词慢了，提前零点二秒") {
+                resolvedPlayer.adjustLyricsTiming(by: 2)
+            }
+        }
+        .padding(.horizontal, 8)
+        .disabled(resolvedPlayer.lyrics?.isEmpty != false || resolvedPlayer.currentTrack?.id != track.id)
+    }
+
+    private func customTimingButton(_ title: String, image: String,
+                                    accessibility: String,
+                                    action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(image)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(Theme.accent)
+                Text(title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibility)
+    }
+
     private func lyricsTimingLabel(_ title: String, image: String) -> some View {
         Label {
             Text(title)
@@ -1947,13 +2017,17 @@ struct NowPlayingTrackMoreMenuContents: View {
     @Environment(\.openDestination) private var environmentOpenDestination
     let track: Track
     var usesPortraitStyle = true
+    var onMenuAction: (() -> Void)? = nil
+    var usesCustomPopupStyle = false
 
     var body: some View {
         NowPlayingTrackMoreMenu(
             track: track,
             usesPortraitStyle: usesPortraitStyle,
             injectedPlayer: player,
-            injectedOpenDestination: { environmentOpenDestination($0) }
+            injectedOpenDestination: { environmentOpenDestination($0) },
+            onMenuAction: onMenuAction,
+            usesCustomPopupStyle: usesCustomPopupStyle
         ).menuContents
     }
 }
@@ -2157,6 +2231,8 @@ struct NowPlayingScrubber: View {
 private struct LyricsSourceMenu: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var plugins = PluginManager.shared
+    var onAction: (() -> Void)? = nil
+    var showsChevron = false
 
     private var selectedSourceTitle: String {
         let mode = LyricsSource.saved(for: player.currentTrack?.id ?? 0)
@@ -2176,6 +2252,7 @@ private struct LyricsSourceMenu: View {
         Menu {
             ForEach(sources) { source in
                 Button {
+                    onAction?()
                     Task { await player.selectLyricsSource(source) }
                 } label: {
                     if source == player.lyricsSource {
@@ -2191,7 +2268,17 @@ private struct LyricsSourceMenu: View {
                 Text(selectedSourceTitle)
             }
         } label: {
-            Label(player.lyricsSourceLoading ? "歌词来源（加载中…）" : "歌词来源", systemImage: "quote.bubble")
+            if showsChevron {
+                HStack(spacing: 0) {
+                    Label(player.lyricsSourceLoading ? "歌词来源（加载中…）" : "歌词来源", systemImage: "quote.bubble")
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            } else {
+                Label(player.lyricsSourceLoading ? "歌词来源（加载中…）" : "歌词来源", systemImage: "quote.bubble")
+            }
         }
         .disabled(player.currentTrack == nil)
         .accessibilityIdentifier("lyricsSourceMenu")
