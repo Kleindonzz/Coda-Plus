@@ -8,6 +8,26 @@ struct AppPageBackgroundKey: PreferenceKey {
     }
 }
 
+/// A page asking the shared navigation chrome to hide its bar entirely
+/// (the 探索 tab root, whose sticky title/search row replaces the bar).
+/// This has to travel up as a preference: `AppNavigationBarBackground`
+/// wraps every page from outside and sets the bar's toolbar visibility
+/// there, and that outer setting wins over a `.toolbar(.hidden)` the
+/// page applies to itself — the bar kept occupying its 44pt row and the
+/// 探索 row sat a full bar height below the status bar.
+struct AppNavigationBarHiddenKey: PreferenceKey {
+    static var defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+extension View {
+    func appNavigationBarHidden(_ hidden: Bool) -> some View {
+        preference(key: AppNavigationBarHiddenKey.self, value: hidden)
+    }
+}
+
 private struct AppMainTitleBoundsKey: PreferenceKey {
     static var defaultValue: Anchor<CGRect>?
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
@@ -202,6 +222,7 @@ private struct AppRootNavigationTitle: ViewModifier {
 private struct AppNavigationBarBackground: ViewModifier {
     @State private var mainTitleHidden: Bool?
     @State private var pageBackground: Color?
+    @State private var navigationBarHidden = false
     var phoneLayout = PhonePageLayout()
     @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
     #if os(macOS)
@@ -211,14 +232,16 @@ private struct AppNavigationBarBackground: ViewModifier {
         titleTracking(content)
             #if os(iOS)
             .toolbarRole(.navigationStack)
-            // Automatic, not visible: this modifier wraps every page from
-            // outside, and a forced `.visible` here overrode the 探索 tab
-            // root's own `.hidden` (its sticky 探索/search row replaces the
-            // bar). The bar then still occupied its 44pt row, so the row
-            // sat 44pt below the other tab roots' titles instead of on
-            // their line. Automatic shows the bar everywhere a page does
-            // not hide it itself; landscape still hides it outright.
-            .toolbar(phoneLayout.isEnabled && !phoneLandscapeChrome ? .automatic : .hidden, for: .navigationBar)
+            // This modifier wraps every page from outside, so its toolbar
+            // visibility wins over anything the page sets on itself: a
+            // forced `.visible` (and later `.automatic`) here overrode the
+            // 探索 tab root's own `.hidden`, the bar kept occupying its
+            // 44pt row, and the sticky 探索/search row sat a full bar
+            // height below the status bar. The page therefore asks via
+            // `AppNavigationBarHiddenKey` and the hiding happens here;
+            // landscape hides the bar outright as before.
+            .toolbar(phoneLayout.isEnabled && !phoneLandscapeChrome && !navigationBarHidden
+                     ? .automatic : .hidden, for: .navigationBar)
             .compatNavigationBarBackgroundHidden(phoneLayout.isEnabled && !phoneLandscapeChrome)
             .modifier(PhoneNavigationGlass(backgroundColor: pageBackground))
             #else
@@ -254,7 +277,10 @@ private struct AppNavigationBarBackground: ViewModifier {
                 }
             }
             .onPreferenceChange(AppMainTitleHiddenKey.self) { mainTitleHidden = $0 }
-            // A retained parent page must not consume a pushed page's title.
+            .onPreferenceChange(AppNavigationBarHiddenKey.self) { navigationBarHidden = $0 }
+            // A retained parent page must not consume a pushed page's title,
+            // nor inherit its bar-hiding request (or vice versa).
+            .transformPreference(AppNavigationBarHiddenKey.self) { $0 = false }
             .transformPreference(AppMainTitleBoundsKey.self) { $0 = nil }
             .transformPreference(AppTabRootTitleBoundsKey.self) { $0 = nil }
             .transformPreference(AppMainTitleHiddenKey.self) { $0 = nil }

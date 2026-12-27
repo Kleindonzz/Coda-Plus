@@ -607,7 +607,14 @@ struct SearchView: View {
                     // While typing, only suggestions are listed — no search
                     // runs until one is picked or Return is pressed.
                     suggestionList
-                } else if MusicProviderContext.shared.current.supports(.searchSuggestions) {
+                } else if MusicProviderContext.shared.current.supports(.searchSuggestions),
+                          includeHeader || !searchKeywords.isEmpty {
+                    // On the phone the sticky 探索/search row is pinned
+                    // above this content with a 12pt gap; an empty chips
+                    // row (invisible placeholder chip plus the stack's
+                    // section spacing on both sides) pushed 排行榜 and
+                    // everything below it ~70pt further down. Collapse
+                    // it until keywords actually arrive.
                     keywordChips
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("searchKeywordChips")
@@ -1096,9 +1103,17 @@ private struct ExploreRootNavigationBarHidden: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if hidden {
-            content.toolbar(.hidden, for: .navigationBar)
-        } else {
+            // The preference is what actually hides the bar: the shared
+            // navigation chrome wraps this page from outside and its
+            // toolbar visibility overrides the `.hidden` below, which is
+            // kept only so the first frame starts hidden too. Without
+            // the preference the bar kept its 44pt row and the whole
+            // page (sticky row and content) sat a bar height too low.
             content
+                .toolbar(.hidden, for: .navigationBar)
+                .appNavigationBarHidden(true)
+        } else {
+            content.appNavigationBarHidden(false)
         }
     }
 }
