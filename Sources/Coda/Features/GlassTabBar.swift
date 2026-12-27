@@ -410,13 +410,14 @@ struct IOSMiniPlayerBar: View {
         }
         .contentShape(Rectangle())
         // Shift cover + title right a touch; transport buttons stay put.
-        .padding(.leading, presentation.isInline ? 4 : presentation == .safariCapsule ? 2 : 6)
+        // Safari capsule: cover + title sit 10pt further right.
+        .padding(.leading, presentation.isInline ? 4 : presentation == .safariCapsule ? 12 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var artworkSize: CGFloat {
-        // Safari capsule: smaller cover, the room goes to the text.
-        presentation.isInline ? 27 : presentation == .safariCapsule ? 30 : 36
+        // Safari capsule: larger 38pt cover inside the taller capsule.
+        presentation.isInline ? 27 : presentation == .safariCapsule ? 38 : 36
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol; the taller
