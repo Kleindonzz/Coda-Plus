@@ -71,12 +71,14 @@ import Testing
     }
 
     @Test func historyIsBounded() throws {
-        var records: [RecentSongPlayRecord] = []
+        var records: [PlaybackHistoryEntry] = []
         for id in 1...(LocalPlaybackHistory.limit + 5) {
-            records = LocalPlaybackHistory.inserting(.init(song: try netease(id), playedAt: .now), into: records)
+            records = LocalPlaybackHistory.inserting(
+                .init(track: try netease(id), playedAt: .now, source: nil, context: nil),
+                into: records)
         }
         #expect(records.count == LocalPlaybackHistory.limit)
-        #expect(records.first?.song.id == LocalPlaybackHistory.limit + 5)
+        #expect(records.first?.track.id == LocalPlaybackHistory.limit + 5)
     }
 
     @Test func onlyAudiblePlaysAreRecordedOnce() async throws {
