@@ -335,6 +335,8 @@ struct SearchView: View {
     /// a suggestion tap or Return commits the query and starts the search.
     @State private var committedQuery: String = ""
     @State private var searchKeywords: [String] = []
+    /// Past committed searches, newest first (see `SearchHistoryStore`).
+    @State private var searchHistory: [String] = []
     @FocusState private var searchFocused: Bool
     @Binding private var focusRequested: Bool
     #if os(iOS)
@@ -359,6 +361,7 @@ struct SearchView: View {
         _session = StateObject(wrappedValue: SearchSession(query: query))
         _searchText = State(initialValue: query)
         _committedQuery = State(initialValue: query)
+        _searchHistory = State(initialValue: SearchHistoryStore().load())
     }
 
     var body: some View {
@@ -612,11 +615,20 @@ struct SearchView: View {
                 }
                 #endif
                 }
+                #if os(iOS)
+                if showsSearchHistory {
+                    // Keyboard up with nothing new typed: past searches
+                    // sit directly under the search field, above the
+                    // hot keywords and shelves below.
+                    searchHistorySection
+                }
+                #endif
                 if isEditingQuery {
                     // While typing, only suggestions are listed — no search
                     // runs until one is picked or Return is pressed.
                     suggestionList
-                } else if MusicProviderContext.shared.current.supports(.searchSuggestions),
+                } else if !showsSearchHistory,
+                          MusicProviderContext.shared.current.supports(.searchSuggestions),
                           includeHeader || !searchKeywords.isEmpty {
                     // On the phone the sticky 探索/search row is pinned
                     // above this content with a 12pt gap; an empty chips
@@ -647,6 +659,7 @@ struct SearchView: View {
                 PlayerClearanceSpacer()
             }
             .padding(.top, includeHeader ? 0 : Theme.Spacing.component)
+            .animation(.easeOut(duration: 0.2), value: showsSearchHistory)
             .modifier(ExploreTitleLift(enabled: includeHeader))
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -665,7 +678,84 @@ struct SearchView: View {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         committedQuery = query
         session.setQuery(query)
+        #if os(iOS)
+        if !query.isEmpty {
+            searchHistory = SearchHistoryStore().record(query)
+        }
+        #endif
     }
+
+    /// History shows while the keyboard is up and no new query is being
+    /// typed; typing swaps it for suggestions, dismissing the keyboard
+    /// (including the scroll-to-dismiss swipe) hides it again.
+    private var showsSearchHistory: Bool {
+        #if os(iOS)
+        searchFocused && !isEditingQuery && !searchHistory.isEmpty
+        #else
+        false
+        #endif
+    }
+
+    #if os(iOS)
+    /// Past searches as wrapping chips under the search field. Chips,
+    /// not rows: scrolling dismisses the keyboard (and with it this
+    /// section), so all 20 entries must fit above the keyboard at once.
+    private var searchHistorySection: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.control) {
+            HStack(spacing: Theme.Spacing.control) {
+                Label("搜索历史", systemImage: "clock")
+                    .font(Theme.Typography.secondary.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button {
+                    SearchHistoryStore().clear()
+                    searchHistory = []
+                } label: {
+                    Label("清除", systemImage: "trash")
+                        .font(Theme.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("清除搜索历史")
+            }
+            SearchHistoryFlowLayout(spacing: Theme.Spacing.small) {
+                ForEach(searchHistory, id: \.self) { keyword in
+                    Button { applyKeyword(keyword) } label: {
+                        Text(keyword)
+                            .font(Theme.Typography.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .frame(maxWidth: 280)
+                            .background(.primary.opacity(0.06), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.pressable)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            searchHistory = SearchHistoryStore().remove(keyword)
+                        } label: {
+                            Label("删除这条历史", systemImage: "trash")
+                        }
+                    }
+                    .accessibilityLabel("搜索\(keyword)")
+                    .accessibilityHint("长按可删除这条历史")
+                }
+            }
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+        // The shelves below expand upward on iOS 16 and would swallow
+        // taps on the last chip row; stay above them (see AGENTS.md).
+        .aboveHorizontalScroller()
+        .transition(.opacity.combined(with: .move(edge: .top)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("searchHistory")
+        .accessibilityLabel("搜索历史")
+    }
+    #endif
 
     /// Suggestions as a plain list while typing; picking one searches it.
     private var suggestionList: some View {
@@ -1095,6 +1185,103 @@ private struct SearchArtistCard: View {
         .contentShape(Rectangle())
     }
 }
+
+/// Persisted 探索 search history: newest first, de-duplicated
+/// (case-insensitively, keeping the newest spelling), capped at 20.
+struct SearchHistoryStore {
+    static let limit = 20
+    static let defaultsKey = "explore.searchHistory"
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func load() -> [String] {
+        Self.sanitized(defaults.stringArray(forKey: Self.defaultsKey) ?? [])
+    }
+
+    @discardableResult
+    func record(_ query: String) -> [String] {
+        save(Self.inserting(query, into: load()))
+    }
+
+    @discardableResult
+    func remove(_ query: String) -> [String] {
+        save(load().filter { $0.lowercased() != query.lowercased() })
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: Self.defaultsKey)
+    }
+
+    private func save(_ entries: [String]) -> [String] {
+        defaults.set(entries, forKey: Self.defaultsKey)
+        return entries
+    }
+
+    static func inserting(_ query: String, into entries: [String]) -> [String] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return sanitized(entries) }
+        return sanitized([query] + entries.filter { $0.lowercased() != query.lowercased() })
+    }
+
+    static func sanitized(_ entries: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for entry in entries {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
+            result.append(trimmed)
+            if result.count == limit { break }
+        }
+        return result
+    }
+}
+
+#if os(iOS)
+/// Left-aligned wrapping rows for the search-history chips.
+private struct SearchHistoryFlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : max(0, x - spacing),
+                      height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+#endif
 
 private enum SearchLayout {
     static let songRows = 5
