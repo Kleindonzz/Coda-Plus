@@ -1768,7 +1768,6 @@ struct NowPlayingTrackMoreMenu: View {
         SleepTimerMenu(player: resolvedPlayer)
         #endif
         Divider()
-        sourcePlaylistButton()
         if track.album.id != 0 {
             let album = track.album
             Button { openDestination(.album(album.id)) } label: {
@@ -1780,6 +1779,7 @@ struct NowPlayingTrackMoreMenu: View {
                 Button(artist.name) { openDestination(.artist(artist.id)) }
             }
         } label: { Label("前往歌手", systemImage: "music.mic") }
+        sourcePlaylistButton()
         Divider()
         if let url = track.musicShareURL {
             ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
