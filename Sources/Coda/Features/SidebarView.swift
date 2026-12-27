@@ -1006,11 +1006,11 @@ struct AccountSwitcherGlassPill: View {
     }
 
     #if os(macOS)
-    /// One chip per platform/account, in account-management order: platform
-    /// mark and name, the account nickname (or 未登录) and its login-validity
-    /// dot. Tapping a chip enables/disables it, as the popover rows did.
+    /// One compact chip per platform/account, in account-management order:
+    /// platform mark, name and (when signed in) its login-validity dot only —
+    /// no nickname. Tapping a chip enables/disables it, as the popover rows did.
     private var platformChips: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             ForEach(AccountCardEntry.all) { entry in
                 switch entry {
                 case .account(let item):
@@ -1031,37 +1031,25 @@ struct AccountSwitcherGlassPill: View {
     private func platformChip(_ identity: AccountCardIdentity, isOn: Bool,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                PlatformMark(provider: identity.provider, size: 18)
+            HStack(spacing: 4) {
+                PlatformMark(provider: identity.provider, size: 14)
                     .accessibilityHidden(true)
                 Text(identity.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
-                if identity.isGuest {
-                    Text("未登录")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
+                if !identity.isGuest {
                     AccountValidityBadge(status: identity.validity)
-                    if !identity.nickname.isEmpty {
-                        Text(identity.nickname)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .frame(maxWidth: 80, alignment: .leading)
-                    }
                 }
                 if isOn {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(Theme.accent)
                 }
             }
             .foregroundStyle(.primary)
             .opacity(isOn ? 1 : 0.55)
-            .padding(.horizontal, 12)
-            .frame(height: height)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
             .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
             .contentShape(Capsule())
         }
