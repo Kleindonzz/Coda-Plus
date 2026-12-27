@@ -216,13 +216,14 @@ private struct GeneralSettingsPage: View {
                 Text("在屏幕上悬浮显示当前歌词，可拖动调整位置")
             }
             Section {
+                Toggle("系统歌曲播放通知栏", isOn: $settings.systemNowPlayingEnabled)
                 Toggle("底栏歌词", isOn: $settings.showBottomBarLyrics)
                 Toggle("相似推荐续播", isOn: $settings.similarAutoPlayEnabled)
                 autoPlayPicker
             } header: {
                 Text("播放")
             } footer: {
-                Text(autoPlayFooter)
+                Text("开启后，系统通知中心与控制中心会显示正在播放的歌曲封面、歌名和歌手，并提供上一首、播放/暂停、下一首按钮。\n\(autoPlayFooter)")
             }
             Section {
                 Toggle("动态封面", isOn: $settings.motionCoverEnabled)
