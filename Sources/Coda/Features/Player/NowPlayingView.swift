@@ -1725,6 +1725,11 @@ struct NowPlayingTrackMoreMenu: View {
     private var sourcePlaylistDestination: Destination? {
         if let playlistID = resolvedPlayer.source.playlistID { return .playlist(playlistID) }
         if let codaID = resolvedPlayer.source.codaPlaylistID { return .codaPlaylist(codaID) }
+        if case .daily = resolvedPlayer.source { return .daily }
+        if let aggregate = resolvedPlayer.source.aggregatePage,
+           let page = AggregatePage(provider: aggregate.provider, playSourcePage: aggregate.page) {
+            return .aggregate(page)
+        }
         return nil
     }
 
@@ -1742,7 +1747,6 @@ struct NowPlayingTrackMoreMenu: View {
         }
     }
 
-    #if os(macOS)
     /// Deleting is offered only for playlists the user can edit: their own
     /// created platform playlists (liked list excluded, matching
     /// `createdPlaylists`) and local Coda playlists. Uses the shared
@@ -1758,7 +1762,9 @@ struct NowPlayingTrackMoreMenu: View {
     }
 
     private func removeFromSourcePlaylist() {
+        #if os(macOS)
         showsMorePopover = false
+        #endif
         let trackID = track.id
         if let codaID = resolvedPlayer.source.codaPlaylistID {
             let removed = CodaPlaylistStore.shared.remove(trackIDs: [trackID], from: codaID)
@@ -1779,7 +1785,18 @@ struct NowPlayingTrackMoreMenu: View {
             }
         }
     }
-    #endif
+
+    @ViewBuilder
+    private func removeFromSourcePlaylistButton() -> some View {
+        if canRemoveFromSourcePlaylist {
+            Button(role: .destructive) {
+                removeFromSourcePlaylist()
+            } label: {
+                Label("从当前歌单删除", systemImage: "trash")
+            }
+            .accessibilityIdentifier("removeFromSourcePlaylist")
+        }
+    }
 
     /// Also used as the iOS player bar's long-press context menu.
     @ViewBuilder
@@ -1818,6 +1835,7 @@ struct NowPlayingTrackMoreMenu: View {
             }
         } label: { Label("前往歌手", systemImage: "music.mic") }
         sourcePlaylistButton()
+        removeFromSourcePlaylistButton()
         Divider()
         if let url = track.musicShareURL {
             ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
@@ -1847,16 +1865,7 @@ struct NowPlayingTrackMoreMenu: View {
         } label: {
             Label("复制链接", systemImage: "link")
         }
-        #if os(macOS)
-        if canRemoveFromSourcePlaylist {
-            Button(role: .destructive) {
-                removeFromSourcePlaylist()
-            } label: {
-                Label("从当前歌单删除", systemImage: "trash")
-            }
-            .accessibilityIdentifier("removeFromSourcePlaylist")
-        }
-        #endif
+        removeFromSourcePlaylistButton()
 
         #if os(iOS)
         Divider()

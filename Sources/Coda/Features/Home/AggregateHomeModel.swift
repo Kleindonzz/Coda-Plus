@@ -233,6 +233,20 @@ struct AggregateFeature: Identifiable, Equatable {
         }
     }
 
+    /// The queue source for the card's songs, so the player menus can offer
+    /// 前往来源歌单 even for recommended lists without a playlist id.
+    var playSource: PlaySource {
+        switch action {
+        case .open(.playlist(let id)), .open(.radarPlaylist(let id)): return .playlist(id)
+        case .open(.aggregate(let page)): return page.playSource
+        case .open(.daily): return .daily
+        case .open(.album(let id)): return .album(id)
+        case .open(.artist(let id)): return .artist(id)
+        case .open(.codaPlaylist(let id)): return .codaPlaylist(id)
+        default: return .none
+        }
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.provider == rhs.provider && lhs.coverURL == rhs.coverURL
             && lhs.headline == rhs.headline && lhs.caption == rhs.caption && lhs.detail == rhs.detail

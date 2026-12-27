@@ -201,7 +201,7 @@ private struct AggregateFeatureCard: View, Equatable {
         case .qishuiScene: player.playQishuiScene(.defaultRecommendation)
         case .open:
             if !feature.tracks.isEmpty {
-                player.play(tracks: feature.tracks, source: feature.playlistID.map { .playlist($0) } ?? .none)
+                player.play(tracks: feature.tracks, source: feature.playSource)
             } else if let id = feature.playlistID {
                 player.play(context: .playlist(id: id, name: feature.headline))
             }
@@ -393,7 +393,7 @@ private struct AggregateSectionView: View, Equatable {
             AggregateSectionHeader(provider: provider, title: title) { openDestination(.aggregate(page)) }
             MusicTrackPanel(tracks: tracks, scrollsHorizontally: true,
                             horizontalRowLimit: 3, horizontalInset: Theme.Layout.trackListInset,
-                            showsHorizontalPanel: false, showsRowSeparators: false)
+                            showsHorizontalPanel: false, source: page.playSource, showsRowSeparators: false)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -456,6 +456,28 @@ enum AggregatePage: Hashable {
         case .discovery(let provider, let slot): return provider.homeTitle(for: slot)
         case .albums: return String(localized: "新碟上架")
         case .artists: return String(localized: "推荐歌手")
+        }
+    }
+
+    /// Recorded as the queue's source so the player menus can offer
+    /// 前往来源歌单 back to this recommended list.
+    var playSource: PlaySource {
+        switch self {
+        case .daily(let provider): return .aggregate(provider: provider, page: "daily")
+        case .liked(let provider): return .aggregate(provider: provider, page: "liked")
+        case .discovery(let provider, let slot):
+            return .aggregate(provider: provider, page: "discovery:\(slot.rawValue)")
+        case .albums, .artists: return .none
+        }
+    }
+
+    init?(provider: MusicProvider, playSourcePage page: String) {
+        switch page {
+        case "daily": self = .daily(provider)
+        case "liked": self = .liked(provider)
+        default:
+            guard page.hasPrefix("discovery:") else { return nil }
+            self = .discovery(provider, HomeDiscoverySlot(String(page.dropFirst("discovery:".count))))
         }
     }
 }
@@ -598,6 +620,7 @@ private struct AggregateSongsPage: View {
             } else {
                 MusicTrackPanel(
                     tracks: displayed,
+                    source: page.playSource,
                     showsLikeButton: true,
                     recommendationContext: isDaily && page.provider.supports(.recommendationFeedback) ? .daily : nil,
                     onRecommendationReduced: { home?.replaceDaily($0, with: $1) }
@@ -605,7 +628,7 @@ private struct AggregateSongsPage: View {
             }
         }
         .loadingCrossfade(isLoading)
-        .phoneCoverFlow(title: page.title, tracks: tracks, isLoading: isLoading && error == nil, cover: nil, source: .none, context: nil)
+        .phoneCoverFlow(title: page.title, tracks: tracks, isLoading: isLoading && error == nil, cover: nil, source: page.playSource, context: nil)
         .modifier(DetailArtworkBackground(artworkURL: tracks.first?.album.picUrl))
         .musicLibraryNavigationTitle(page.title, enabled: true)
         #if os(iOS)
@@ -629,7 +652,7 @@ private struct AggregateSongsPage: View {
             PlaylistPrimaryActions(
                 isSaved: false, canSave: false, canPlay: !displayed.isEmpty, isSaving: false,
                 onToggleSaved: {},
-                onPlayAll: { player.play(tracks: displayed, source: .none) },
+                onPlayAll: { player.play(tracks: displayed, source: page.playSource) },
                 showsSaveButton: false
             ) {
                 Menu {

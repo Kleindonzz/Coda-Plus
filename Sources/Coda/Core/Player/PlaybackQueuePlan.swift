@@ -7,6 +7,9 @@ enum PlaySource: Codable, Equatable {
     case album(Int)
     case artist(Int)
     case daily
+    /// A recommended song list on the aggregated home page (daily, liked
+    /// suggestions, a discovery slot); `page` names which one.
+    case aggregate(provider: MusicProvider, page: String)
     case cloud
     case none
     case qishuiFeed(QishuiFeedState, playlistID: Int?)
@@ -31,6 +34,11 @@ enum PlaySource: Codable, Equatable {
         case .qishuiFeed(_, let playlistID): return playlistID
         default: return nil
         }
+    }
+
+    var aggregatePage: (provider: MusicProvider, page: String)? {
+        if case .aggregate(let provider, let page) = self { return (provider, page) }
+        return nil
     }
 
     var qishuiFeed: QishuiFeedState? {
