@@ -416,8 +416,8 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var artworkSize: CGFloat {
-        // Safari capsule: larger 38pt cover inside the taller capsule.
-        presentation.isInline ? 27 : presentation == .safariCapsule ? 38 : 36
+        // Safari capsule: 44pt cover, near the 60pt capsule's max.
+        presentation.isInline ? 27 : presentation == .safariCapsule ? 44 : 36
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol; the taller
