@@ -21,6 +21,13 @@ struct IOSInlinePlaybackQueueView: View {
     /// The bottom capsule pops up from below when the queue opens, then
     /// stays fixed while the list scrolls underneath it.
     @State private var capsulePresented = false
+    /// Distance from this panel to the window's leading/trailing edges.
+    /// The list is widened by these amounts so its scroll indicator sits
+    /// at the window's trailing edge instead of overlapping the rows,
+    /// while row insets grow by the same amounts to keep the row boxes
+    /// exactly where they were.
+    @State private var edgeGutterLeading: CGFloat = 0
+    @State private var edgeGutterTrailing: CGFloat = 0
 
     /// Scroll anchor for the current-song row.
     private static let currentRowID = "inlineQueueCurrent"
@@ -89,10 +96,14 @@ struct IOSInlinePlaybackQueueView: View {
                             .font(Theme.Typography.body)
                             .foregroundStyle(.white.opacity(0.55))
                             .frame(maxWidth: .infinity, minHeight: 140)
+                            .listRowInsets(EdgeInsets(top: 0, leading: rowLeadingInset,
+                                                      bottom: 0, trailing: rowTrailingInset))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                     }
                     PlaybackHandoffList()
+                        .listRowInsets(EdgeInsets(top: 0, leading: rowLeadingInset,
+                                                  bottom: 0, trailing: rowTrailingInset))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
@@ -121,10 +132,21 @@ struct IOSInlinePlaybackQueueView: View {
                     scrollToCurrent(proxy, animated: true)
                 }
             }
+            // Widen the list to the window edges so the scroll indicator
+            // hugs the trailing edge; row insets absorb the widening.
+            .padding(.leading, -edgeGutterLeading)
+            .padding(.trailing, -edgeGutterTrailing)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, flushPanelEdges ? 0 : Theme.Layout.trackListInset)
         .padding(.top, flushPanelEdges ? 0 : Theme.Spacing.component)
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { updateEdgeGutters(frame: geo.frame(in: .global)) }
+                    .onChange(of: geo.frame(in: .global)) { updateEdgeGutters(frame: $0) }
+            }
+        }
         #if os(iOS)
         // Fixed playback capsule at the queue's bottom bar: it pops up
         // from below as the panel opens and stays put while the list
@@ -150,6 +172,32 @@ struct IOSInlinePlaybackQueueView: View {
         }
         #endif
         .accessibilityIdentifier("inlinePlaybackQueue")
+    }
+
+    /// Row-box insets inside the widened list: the box keeps its
+    /// original position, clear of the scroll indicator at the edge.
+    private var rowLeadingInset: CGFloat {
+        flushPanelEdges ? edgeGutterLeading : Theme.Spacing.small
+    }
+
+    private var rowTrailingInset: CGFloat {
+        // Keep a minimum gutter so the indicator never overlaps the box
+        // even before the edge measurement lands (or on macOS).
+        flushPanelEdges ? max(edgeGutterTrailing, Theme.Spacing.control)
+                        : Theme.Spacing.small
+    }
+
+    private func updateEdgeGutters(frame: CGRect) {
+        #if os(iOS)
+        guard flushPanelEdges else { return }
+        let windowWidth = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first?.bounds.width ?? UIScreen.main.bounds.width
+        let leading = min(max(frame.minX, 0), 96)
+        let trailing = min(max(windowWidth - frame.maxX, 0), 96)
+        if abs(leading - edgeGutterLeading) > 0.5 { edgeGutterLeading = leading }
+        if abs(trailing - edgeGutterTrailing) > 0.5 { edgeGutterTrailing = trailing }
+        #endif
     }
 
     private var subtitle: String {
@@ -179,14 +227,15 @@ struct IOSInlinePlaybackQueueView: View {
         Text(text)
             .font(Theme.Typography.secondary.weight(.semibold))
             .foregroundStyle(.white.opacity(0.45))
-            .listRowInsets(EdgeInsets(top: 10, leading: flushPanelEdges ? 0 : 8,
-                                      bottom: 2, trailing: flushPanelEdges ? 0 : 8))
+            .listRowInsets(EdgeInsets(top: 10, leading: rowLeadingInset,
+                                      bottom: 2, trailing: rowTrailingInset))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
     }
 
     private func queueRowStyle(kind: InlineQueueRowKind) -> InlineQueueRowStyle {
-        InlineQueueRowStyle(kind: kind, flushPanelEdges: flushPanelEdges)
+        InlineQueueRowStyle(kind: kind, leadingInset: rowLeadingInset,
+                            trailingInset: rowTrailingInset)
     }
 
     /// Keep a distinct identity per occurrence, including duplicate songs,
@@ -234,6 +283,10 @@ struct IOSInlinePlaybackQueueView: View {
                     PlayingIndicator(animating: player.isPlaying, color: .white)
                 }
             }
+            // Inset the cover and titles inside the translucent row box
+            // so the box visibly wraps them instead of touching the cover.
+            .padding(.horizontal, Theme.Spacing.control)
+            .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -296,24 +349,35 @@ private enum InlineQueueRowKind {
 /// keeps a translucent fill over the player's backdrop.
 private struct InlineQueueRowStyle: ViewModifier {
     let kind: InlineQueueRowKind
-    let flushPanelEdges: Bool
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
 
     func body(content: Content) -> some View {
         content
-            .listRowInsets(EdgeInsets(top: 7, leading: flushPanelEdges ? 0 : 8,
-                                      bottom: 7, trailing: flushPanelEdges ? 0 : 8))
+            .listRowInsets(EdgeInsets(top: 2, leading: leadingInset,
+                                      bottom: 2, trailing: trailingInset))
             .listRowSeparator(.hidden)
             .listRowBackground(background)
     }
 
     @ViewBuilder
     private var background: some View {
+        // listRowBackground fills the whole cell and ignores
+        // listRowInsets, so the box carries the horizontal insets
+        // itself; the content insets above then place the cover and
+        // titles inside it.
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         switch kind {
         case .history:
-            shape.fill(Color.white.opacity(0.04)).padding(.vertical, 2)
+            shape.fill(Color.white.opacity(0.04))
+                .padding(.leading, leadingInset)
+                .padding(.trailing, trailingInset)
+                .padding(.vertical, 2)
         case .current, .upcoming:
-            shape.fill(Color.white.opacity(0.08)).padding(.vertical, 2)
+            shape.fill(Color.white.opacity(0.08))
+                .padding(.leading, leadingInset)
+                .padding(.trailing, trailingInset)
+                .padding(.vertical, 2)
         }
     }
 }
