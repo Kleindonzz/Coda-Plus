@@ -387,6 +387,11 @@ struct QueueTrackContextMenuItems: View {
     let isCurrent: Bool
     var upcomingIndex: Int?
     let onOpenDestination: (Destination) -> Void
+    /// Exact play action for rows outside the upcoming list (history);
+    /// nil keeps the upcoming/first-occurrence behaviour.
+    var onPlay: (() -> Void)? = nil
+    /// History rows are already played, so they offer no queue removal.
+    var showsRemove: Bool = true
 
     private var player: PlayerService { .shared }
 
@@ -396,7 +401,8 @@ struct QueueTrackContextMenuItems: View {
                 .disabled(true)
         } else {
             Button("播放") {
-                if let upcomingIndex { player.jumpToUpcoming(at: upcomingIndex, matching: track.id) }
+                if let onPlay { onPlay() }
+                else if let upcomingIndex { player.jumpToUpcoming(at: upcomingIndex, matching: track.id) }
                 else { player.jumpTo(track) }
             }
             Button("下一首播放") { player.addToPlayNext(track) }
@@ -424,7 +430,7 @@ struct QueueTrackContextMenuItems: View {
             }
             ShareLink(item: url) { Text("分享") }
         }
-        if !isCurrent {
+        if !isCurrent, showsRemove {
             Divider()
             Button("从播放队列移除", role: .destructive) {
                 if let upcomingIndex { player.removeUpcoming(at: upcomingIndex, matching: track.id) }

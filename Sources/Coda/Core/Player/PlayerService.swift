@@ -1572,6 +1572,16 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// Jump back to a song already played in this queue. The row carries
+    /// its queue index, so a repeated song selects the occurrence tapped.
+    /// Songs queued with "play next" stay queued after it.
+    func jumpToHistory(at index: Int, matching trackID: Int) {
+        guard activeQueue.indices.contains(index), index < currentIndex,
+              activeQueue[index].id == trackID else { return }
+        currentIndex = index
+        startPlaying(activeQueue[index])
+    }
+
     func removeFromUpcoming(_ track: Track) {
         if let idx = playNextList.firstIndex(where: { $0.id == track.id }) {
             playNextList.remove(at: idx)
