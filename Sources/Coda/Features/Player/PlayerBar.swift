@@ -199,7 +199,7 @@ struct AdaptiveCapsulePlayerBar: View {
     /// drag so the tap under the same touch stays suppressed until
     /// shortly after release.
     private var capsuleLongPressGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+        LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
             .sequenced(before: DragGesture(minimumDistance: 0))
             .onChanged { value in
                 if case .first(true) = value {

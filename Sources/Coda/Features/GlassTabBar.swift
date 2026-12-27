@@ -453,8 +453,10 @@ private struct PlayerCapsuleMenuOverlay: View {
                 Color(.systemBackground).opacity(0.94)
             } else {
                 ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    Color.black.opacity(0.06)
+                    // Light frost only: keep the page behind clearly
+                    // readable, just slightly blurred.
+                    Rectangle().fill(.ultraThinMaterial).opacity(0.4)
+                    Color.black.opacity(0.02)
                 }
             }
         }
@@ -697,7 +699,7 @@ struct IOSMiniPlayerBar: View {
     /// the tap under that same touch (open player / play-pause / skip)
     /// stays suppressed until shortly after it lifts.
     private var capsuleLongPressGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+        LongPressGesture(minimumDuration: 0.5, maximumDistance: 12)
             .sequenced(before: DragGesture(minimumDistance: 0))
             .onChanged { value in
                 if case .first(true) = value {
