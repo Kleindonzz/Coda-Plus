@@ -55,6 +55,10 @@ struct NowPlayingView: View {
     #if os(iOS)
     // Restore the last explicit lyric/artwork choice across presentations and launches.
     @AppStorage("player.singleColumnLyricsVisible") private var showsSingleColumnLyrics = true
+    /// The queue panel stays locked across presentations: dismissing the
+    /// player and reopening it returns to the queue, and only tapping the
+    /// queue button again (or choosing another panel) unlocks it.
+    @AppStorage("player.queuePanelLocked") private var queuePanelLocked = false
     @State private var loadedArtwork = CachedImageState()
     @State private var loadedArtworkColors: ArtworkColors = .fallback
     @StateObject private var motionCover = MotionCoverModel()
@@ -160,8 +164,15 @@ struct NowPlayingView: View {
         }
         #endif
         #if os(iOS)
+        .onAppear { restoreLockedQueuePanel() }
         .onChange(of: player.showNowPlaying) { presented in
-            if presented { closeRequested = false }
+            if presented {
+                closeRequested = false
+                restoreLockedQueuePanel()
+            }
+        }
+        .onChange(of: iPadPanel) { panel in
+            queuePanelLocked = panel == .queue
         }
         #endif
         .onChange(of: player.currentTrack?.id) { _ in
@@ -200,6 +211,16 @@ struct NowPlayingView: View {
         player.showNowPlaying = false
         #endif
     }
+
+    #if os(iOS)
+    /// Reopening the player lands back on the queue while it is locked,
+    /// instead of resetting to the artwork or lyrics.
+    private func restoreLockedQueuePanel() {
+        guard queuePanelLocked else { return }
+        playlistTrack = nil
+        iPadPanel = .queue
+    }
+    #endif
 
     private func openTrackDestination(_ destination: Destination) {
         #if os(iOS)
@@ -819,7 +840,14 @@ struct NowPlayingView: View {
                 }
                 .disabled(player.currentTrack == nil)
                 iPadPanelButton("list.bullet", label: "待播清单", selected: iPadPanel == .queue && playlistTrack == nil) {
-                    iPadPanel = iPadPanel == .queue && playlistTrack == nil ? .lyrics : .queue
+                    if iPadPanel == .queue && playlistTrack == nil {
+                        // Tapping the queue button again unlocks it and
+                        // returns straight to the artwork.
+                        iPadPanel = .lyrics
+                        if allowsArtwork { showsSingleColumnLyrics = false }
+                    } else {
+                        iPadPanel = .queue
+                    }
                     playlistTrack = nil
                 }
                 iPadPanelButton("quote.bubble", label: "歌词",
