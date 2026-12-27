@@ -33,8 +33,7 @@ final class TabRootScrollRegistry {
     }
 
     private var scrollViews: [IOSTab: WeakScrollView] = [:]
-    private var refreshActions: [IOSTab: (token: UUID, action: () async -> Void)] = [:]
-    private var refreshingTabs: Set<IOSTab> = []
+    private var refreshActions: [IOSTab: (token: UUID, action: () -> Void)] = [:]
 
     func register(tab: IOSTab, scrollView: UIScrollView) {
         scrollViews[tab] = WeakScrollView(scrollView)
@@ -44,7 +43,7 @@ final class TabRootScrollRegistry {
         if scrollViews[tab]?.value === scrollView { scrollViews[tab] = nil }
     }
 
-    func setRefresh(tab: IOSTab, token: UUID, action: (() async -> Void)?) {
+    func setRefresh(tab: IOSTab, token: UUID, action: (() -> Void)?) {
         if let action {
             refreshActions[tab] = (token, action)
         } else if refreshActions[tab]?.token == token {
@@ -68,87 +67,6 @@ final class TabRootScrollRegistry {
         return true
     }
 
-    /// Pull-to-refresh feedback for a refresh re-tap, matching a manual
-    /// pull: the page slides down past the top and stays there with the
-    /// refresh indicator spinning while the refresh runs, then springs
-    /// back only once the refresh has finished — not after a fixed delay.
-    private func performRefresh(tab: IOSTab, action: @escaping () async -> Void) async {
-        guard !refreshingTabs.contains(tab) else { return }
-        refreshingTabs.insert(tab)
-        defer { refreshingTabs.remove(tab) }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-
-        guard let scroll = scrollViews[tab]?.value, scroll.window != nil,
-              !scroll.isTracking, !scroll.isDragging else {
-            await action()
-            return
-        }
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let top = CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top)
-        let pulled = CGPoint(x: top.x, y: top.y - 64)
-
-        // The pages' `.refreshable` already installs a refresh control;
-        // spin that one so the indicator matches a manual pull. Programmatic
-        // `beginRefreshing` does not fire the refresh action itself.
-        let indicator: UIRefreshControl
-        if let existing = scroll.refreshControl {
-            indicator = existing
-        } else {
-            indicator = UIRefreshControl()
-            scroll.refreshControl = indicator
-        }
-        indicator.beginRefreshing()
-
-        // Slide down and hold. The refresh runs concurrently; the bounce
-        // back waits for both the slide and the refresh to finish, so a
-        // fast refresh still reads as a pull and a slow one holds the
-        // page down with the indicator until it completes.
-        async let slide: Void = withCheckedContinuation { continuation in
-            if reduceMotion {
-                scroll.contentOffset = pulled
-                continuation.resume()
-            } else {
-                UIView.animate(
-                    withDuration: 0.28, delay: 0,
-                    options: [.curveEaseOut, .allowUserInteraction]
-                ) {
-                    scroll.contentOffset = pulled
-                } completion: { _ in
-                    continuation.resume()
-                }
-            }
-        }
-        // Safety cap: a hung refresh must not leave the page pulled down
-        // forever; after this the page returns while work continues.
-        let workTask = Task { @MainActor in await action() }
-        async let work: Void = withTaskGroup(of: Void.self) { group in
-            group.addTask { await workTask.value }
-            group.addTask { try? await Task.sleep(nanoseconds: 20_000_000_000) }
-            await group.next()
-            group.cancelAll()
-        }
-        await slide
-        await work
-
-        indicator.endRefreshing()
-        // Only spring back if the page is still held near the pulled
-        // position; if the user grabbed it and scrolled away meanwhile,
-        // leave their scroll position alone.
-        guard scroll.window != nil, !scroll.isTracking, !scroll.isDragging,
-              scroll.contentOffset.y <= top.y + 1 else { return }
-        if reduceMotion {
-            scroll.contentOffset = top
-        } else {
-            UIView.animate(
-                withDuration: 0.55, delay: 0,
-                usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4,
-                options: [.allowUserInteraction]
-            ) {
-                scroll.contentOffset = top
-            }
-        }
-    }
-
     /// The shared re-tap behavior. A pushed page pops to the root first
     /// (the long-standing tab re-tap); at the root, scroll to the top,
     /// or refresh when already there. 探索 has no refresh: its top
@@ -158,8 +76,8 @@ final class TabRootScrollRegistry {
         if isAtTop(tab: tab) == false {
             scrollToTop(tab: tab)
         } else if tab != .search, let refresh = refreshActions[tab] {
-            let action = refresh.action
-            Task { @MainActor in await performRefresh(tab: tab, action: action) }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            refresh.action()
         } else {
             scrollToTop(tab: tab)
         }
@@ -168,7 +86,7 @@ final class TabRootScrollRegistry {
 
 private struct TabRootRefreshModifier: ViewModifier {
     let tab: IOSTab
-    let action: () async -> Void
+    let action: () -> Void
     @State private var token = UUID()
 
     func body(content: Content) -> some View {
@@ -181,7 +99,7 @@ private struct TabRootRefreshModifier: ViewModifier {
 extension View {
     /// Registers this tab root's forced refresh for a bottom-bar re-tap
     /// while already at the top (see `TabRootScrollRegistry`).
-    func tabRootRefresh(_ tab: IOSTab, action: @escaping () async -> Void) -> some View {
+    func tabRootRefresh(_ tab: IOSTab, action: @escaping () -> Void) -> some View {
         modifier(TabRootRefreshModifier(tab: tab, action: action))
     }
 }
@@ -420,324 +338,6 @@ struct LegacyTabSurface: ViewModifier {
     }
 }
 
-#if os(iOS)
-/// Long-press menu for the iOS player capsule, presented by
-/// `PlayerCapsuleMenuPresentation` at the window root instead of the
-/// system context menu: the system preview lifts and repositions the
-/// capsule to make room for its menu, while here the capsule stays
-/// exactly where it is, scaled up around its own center, with a frosted
-/// layer under both it and the popup. One shared presenter, like
-/// `AddToPlaylistPresenter`, so every capsule form presents the same way.
-@MainActor
-final class PlayerCapsuleMenuPresenter: ObservableObject {
-    static let shared = PlayerCapsuleMenuPresenter()
-
-    struct Item: Identifiable {
-        let id = UUID()
-        let track: Track
-        /// The capsule's frame in global coordinates at long-press time;
-        /// the replica is drawn over it, center unmoved.
-        let sourceFrame: CGRect
-        /// Builds the capsule replica (mini player or adaptive capsule)
-        /// without its zoom source; hit testing is disabled on it.
-        let replica: () -> AnyView
-        /// Whether the replica draws its own glass; accessory forms rely
-        /// on the system tab bar's, so the overlay adds a material.
-        let replicaDrawsBackground: Bool
-    }
-
-    @Published var item: Item?
-
-    func present(track: Track, sourceFrame: CGRect,
-                 replicaDrawsBackground: Bool,
-                 replica: @escaping () -> AnyView) {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-            item = Item(track: track, sourceFrame: sourceFrame,
-                        replica: replica,
-                        replicaDrawsBackground: replicaDrawsBackground)
-        }
-    }
-
-    func dismiss() {
-        guard item != nil else { return }
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-            item = nil
-        }
-    }
-}
-
-/// Mounted once on the iOS window root; draws the frost, the scaled
-/// capsule replica and the popup above every page (below modal covers).
-struct PlayerCapsuleMenuPresentation: ViewModifier {
-    @ObservedObject private var presenter = PlayerCapsuleMenuPresenter.shared
-    @Environment(\.scenePhase) private var scenePhase
-
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                if let item = presenter.item {
-                    PlayerCapsuleMenuOverlay(item: item) { presenter.dismiss() }
-                        .transition(.opacity)
-                }
-            }
-            .onChange(of: scenePhase) { phase in
-                if phase != .active { presenter.dismiss() }
-            }
-    }
-}
-
-private struct PlayerCapsuleMenuOverlay: View {
-    let item: PlayerCapsuleMenuPresenter.Item
-    let dismiss: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    /// Measured menu height, so the popup hugs its rows instead of
-    /// stretching between the spacers; capped by the room above the
-    /// capsule, beyond which the rows scroll.
-    @State private var popupContentHeight: CGFloat = 0
-
-    var body: some View {
-        GeometryReader { geo in
-            let origin = geo.frame(in: .global).origin
-            let source = item.sourceFrame.offsetBy(dx: -origin.x, dy: -origin.y)
-            let popupWidth = min(300, geo.size.width - 32)
-            // Keep the popup on screen horizontally; its bottom sits just
-            // above the scaled capsule, which itself does not move.
-            let popupCenterX = min(max(source.midX, popupWidth / 2 + 16),
-                                   geo.size.width - popupWidth / 2 - 16)
-            let scaledTop = source.midY - source.height * 1.05 / 2
-            let bottomGap = max(geo.size.height - (scaledTop - 12), 0)
-
-            ZStack {
-                backdrop
-
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    popup(width: popupWidth, maxHeight: max(240, scaledTop - 28))
-                        .offset(x: popupCenterX - geo.size.width / 2)
-                    Spacer().frame(height: bottomGap)
-                }
-
-                capsuleReplica(source: source)
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            // Rotation / resize invalidates the captured capsule frame.
-            .onChange(of: geo.size) { _ in dismiss() }
-        }
-        .ignoresSafeArea()
-    }
-
-    /// Frosted layer under capsule and popup alike; tapping it closes.
-    private var backdrop: some View {
-        Group {
-            if reduceTransparency {
-                Color(.systemBackground).opacity(0.94)
-            } else {
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial).opacity(0.4)
-                    Color.black.opacity(0.20)
-                }
-            }
-        }
-        .ignoresSafeArea()
-        .contentShape(Rectangle())
-        .onTapGesture { dismiss() }
-        .accessibilityLabel("关闭菜单")
-        .accessibilityAddTraits(.isButton)
-        .transition(.opacity)
-    }
-
-    /// The capsule again, sharp above the frost, scaled 1.05 around its
-    /// own center and not shifted up. The entry/exit transition scales
-    /// by 1/1.05 so it grows from, and settles back to, the real
-    /// capsule's size in place.
-    private func capsuleReplica(source: CGRect) -> some View {
-        item.replica()
-            .frame(width: source.width, height: source.height)
-            .background {
-                if !item.replicaDrawsBackground {
-                    Capsule().fill(.regularMaterial)
-                }
-            }
-            .scaleEffect(reduceMotion ? 1 : 1.05)
-            .position(x: source.midX, y: source.midY)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .transition(reduceMotion
-                        ? .opacity
-                        : .scale(scale: 1 / 1.05)
-                            .combined(with: .opacity))
-    }
-
-    private func popup(width: CGFloat, maxHeight: CGFloat) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                NowPlayingTrackMoreMenuContents(
-                    track: item.track,
-                    usesPortraitStyle: false,
-                    onMenuAction: dismiss,
-                    usesCustomPopupStyle: true
-                )
-            }
-            .padding(.vertical, 6)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: PlayerCapsulePopupHeightKey.self,
-                                           value: proxy.size.height)
-                }
-            }
-        }
-        .onPreferenceChange(PlayerCapsulePopupHeightKey.self) {
-            popupContentHeight = $0
-        }
-        .frame(width: width,
-               height: min(popupContentHeight > 0 ? popupContentHeight : 380,
-                           maxHeight))
-        .buttonStyle(PlayerCapsuleMenuRowStyle())
-        .labelStyle(PlayerCapsuleMenuLabelStyle())
-        .font(.system(size: 17))
-        .foregroundStyle(.primary)
-        .tint(Theme.accent)
-        .modifier(FloatingGlassSurface(
-            shape: RoundedRectangle(cornerRadius: 28, style: .continuous)))
-        .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        // Taps on the popup's empty areas must not fall to the backdrop.
-        .onTapGesture {}
-        .transition(reduceMotion
-                    ? .opacity
-                    : .scale(scale: 0.96, anchor: .bottom)
-                        .combined(with: .opacity))
-    }
-}
-
-/// Full-width menu row, like the system menu's: 52pt tall, pressed state
-/// shaded, disabled rows dimmed.
-private struct PlayerCapsuleMenuRowStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Row(configuration: configuration)
-    }
-
-    private struct Row: View {
-        let configuration: ButtonStyleConfiguration
-        @Environment(\.isEnabled) private var isEnabled
-
-        var body: some View {
-            configuration.label
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .frame(minHeight: 52)
-                .contentShape(Rectangle())
-                .background(configuration.isPressed
-                            ? Color.primary.opacity(0.08) : Color.clear)
-                .opacity(isEnabled ? 1 : 0.4)
-        }
-    }
-}
-
-/// Accent icon column + primary title, matching the system menu rows.
-private struct PlayerCapsuleMenuLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 14) {
-            configuration.icon
-                .font(.system(size: 19))
-                .frame(width: 24)
-                .foregroundStyle(Theme.accent)
-            configuration.title
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-        }
-    }
-}
-
-private struct PlayerCapsulePopupHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-
-/// Long press for the player capsule: holding for 0.45s presents the
-/// menu popup over frost via `onPresent`. Releasing early presents
-/// nothing; a deliberate hold released early also swallows the tap
-/// underneath, while a quick tap stays a tap. Moving past the
-/// threshold hands the touch to the swipe-to-skip drag.
-struct CapsuleLongPressModifier: ViewModifier {
-    @Binding var suppressTap: Bool
-    let onPresent: () -> Void
-
-    @State private var presentedForTouch = false
-    @State private var cancelledByMovement = false
-    @State private var pressStart: Date?
-    @State private var presentTask: Task<Void, Never>?
-    @State private var suppressGeneration = 0
-
-    func body(content: Content) -> some View {
-        content.simultaneousGesture(pressGesture)
-    }
-
-    private var pressGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if pressStart == nil {
-                    pressStart = value.time
-                    cancelledByMovement = false
-                    presentedForTouch = false
-                    presentTask?.cancel()
-                    presentTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 450_000_000)
-                        guard !Task.isCancelled, pressStart != nil,
-                              !cancelledByMovement, !presentedForTouch
-                        else { return }
-                        presentedForTouch = true
-                        suppressTap = true
-                        onPresent()
-                    }
-                }
-                if !presentedForTouch, !cancelledByMovement,
-                   hypot(value.translation.width,
-                         value.translation.height) > 12 {
-                    cancelledByMovement = true
-                    presentTask?.cancel()
-                }
-            }
-            .onEnded { value in
-                presentTask?.cancel()
-                presentTask = nil
-                let held = pressStart.map { value.time.timeIntervalSince($0) } ?? 0
-                let wasPresented = presentedForTouch
-                pressStart = nil
-                presentedForTouch = false
-                cancelledByMovement = false
-                // Quick tap stays a tap; releasing a deliberate hold
-                // (or the touch that opened the menu) must not also
-                // fire the button underneath.
-                if wasPresented || held >= 0.25 {
-                    suppressTap = true
-                    suppressGeneration += 1
-                    let generation = suppressGeneration
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 300_000_000)
-                        if suppressGeneration == generation {
-                            suppressTap = false
-                        }
-                    }
-                }
-            }
-    }
-}
-
-/// Reports the capsule's global frame for the long-press popup replica.
-struct PlayerCapsuleFrameKey: PreferenceKey {
-    static let defaultValue = CGRect.zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if next != .zero { value = next }
-    }
-}
-#endif
-
 /// Renders mini-player content inside either a system-owned tab accessory or
 /// the material-backed compatibility overlay used before iOS 26.
 ///
@@ -751,9 +351,9 @@ struct IOSMiniPlayerBar: View {
         case legacyOverlay
         case compactOverlay
         /// The Safari bottom bar's center capsule: cover, title, artist and
-        /// a compact play-pause / next cluster (no previous button; the
-        /// horizontal swipe still skips both ways), 探索 the swipe up
-        /// (`onSwipeUp`), the player page a tap.
+        /// a compact previous / play-pause / next cluster. Skipping is
+        /// also the horizontal swipe, 探索 the swipe up (`onSwipeUp`), the
+        /// player page a tap.
         case safariCapsule
 
         var isInline: Bool { self == .inlineAccessory || self == .compactOverlay }
@@ -761,9 +361,6 @@ struct IOSMiniPlayerBar: View {
             self == .legacyOverlay || self == .compactOverlay || self == .safariCapsule
         }
         var showsSkipButtons: Bool { !isInline }
-        /// Safari capsule drops the previous button; play/next sit left
-        /// of the capsule's trailing edge with clear space after them.
-        var showsPreviousButton: Bool { showsSkipButtons && self != .safariCapsule }
     }
 
     @EnvironmentObject private var player: PlayerService
@@ -773,11 +370,6 @@ struct IOSMiniPlayerBar: View {
     /// Generation guard for clearing `suppressBarTap` after a swipe up,
     /// as in TrackSwipeBarModifier.
     @State private var suppressGeneration = 0
-    #if os(iOS)
-    /// Global frame of the capsule surface, for the long-press popup's
-    /// in-place scaled replica.
-    @State private var capsuleFrame = CGRect.zero
-    #endif
     let presentation: Presentation
     /// Safari capsule only: a swipe up on the capsule opens 探索.
     var onSwipeUp: (() -> Void)? = nil
@@ -820,54 +412,24 @@ struct IOSMiniPlayerBar: View {
                 content
             }
         }
-        #if os(iOS)
-        // Long press presents the custom popup over frost, capsule
-        // scaled around its center in place (see
-        // CapsuleLongPressModifier / PlayerCapsuleMenuPresenter).
-        // The system context menu lifted and shifted the capsule.
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: PlayerCapsuleFrameKey.self,
-                                       value: proxy.frame(in: .global))
-            }
-        }
-        .onPreferenceChange(PlayerCapsuleFrameKey.self) { capsuleFrame = $0 }
-        .modifier(CapsuleLongPressModifier(
-            suppressTap: $suppressBarTap
-        ) { presentCapsuleMenu() })
-        .accessibilityAction(named: "更多操作") { presentCapsuleMenu(fromTouch: false) }
-        #else
-        // macOS: right-click menu on the whole capsule.
+        // macOS: right-click; iOS: long-press. The menu hangs on the whole
+        // capsule, not just the cover/title button: iOS lifts the menu's
+        // source view as its preview, so a button-only source previewed
+        // the cover and title alone, shifted out of the glass capsule
+        // that stayed behind. Whole-capsule source previews the capsule
+        // in place, cover, title and controls together.
         .contextMenu {
             if let track = player.currentTrack {
                 NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
             }
         }
-        #endif
     }
-
-    #if os(iOS)
-    private func presentCapsuleMenu(fromTouch: Bool = true) {
-        guard let track = player.currentTrack,
-              capsuleFrame != .zero else { return }
-        if fromTouch { suppressBarTap = true }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let presentation = presentation
-        let ink = ink
-        PlayerCapsuleMenuPresenter.shared.present(
-            track: track, sourceFrame: capsuleFrame,
-            replicaDrawsBackground: presentation.drawsBackground
-        ) {
-            AnyView(IOSMiniPlayerBar(presentation: presentation, ink: ink))
-        }
-    }
-    #endif
 
     // Cover, type, control sizes and spacing follow MeloX's iOS mini player.
     private var content: some View {
         // Safari capsule sits between the two circles, so its transport
         // cluster and spacing run tighter to leave the title room.
-        HStack(spacing: presentation.isInline ? 8 : presentation == .safariCapsule ? 4 : 10) {
+        HStack(spacing: presentation.isInline ? 8 : presentation == .safariCapsule ? 2 : 10) {
             Button(action: openNowPlayingFromTap) {
                 trackSummary
             }
@@ -875,29 +437,24 @@ struct IOSMiniPlayerBar: View {
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 
-            if presentation.showsPreviousButton {
+            if presentation.showsSkipButtons {
                 PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipIconSize,
                                       width: skipControlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlHeight, disabled: player.isFMMode,
-                                      action: { guard !suppressBarTap else { return }; player.previous() })
+                                      action: player.previous)
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
 
             PlayerPlayPauseButton(isPlaying: player.isPlaying, isLoading: player.showsPlaybackLoading,
                                   size: controlIconSize, width: controlSize, tint: ink ?? PlayerControlAppearance.barTint,
-                                  height: controlHeight,
-                                  action: { guard !suppressBarTap else { return }; player.togglePlayPause() })
+                                  height: controlHeight, action: player.togglePlayPause)
 
             if presentation.showsSkipButtons {
                 PlayerTransportButton(icon: "forward.fill", label: "下一首", size: skipIconSize,
-                                      width: skipControlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlHeight,
-                                      action: { guard !suppressBarTap else { return }; player.next() })
+                                      width: skipControlSize, tint: ink ?? PlayerControlAppearance.barTint, height: controlHeight, action: player.next)
                     .transition(presentation.drawsBackground ? .identity : .opacity)
             }
         }
-        .padding(.leading, presentation.isInline || presentation == .safariCapsule ? 8 : 12)
-        // Safari capsule: play/next end well short of the trailing edge.
-        .padding(.trailing, presentation == .safariCapsule ? 22
-                 : presentation.isInline ? 8 : 12)
+        .padding(.horizontal, presentation.isInline || presentation == .safariCapsule ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
         .frame(maxWidth: .infinity)
         // The Safari capsule is the bottom row's main surface: give its
@@ -953,11 +510,9 @@ struct IOSMiniPlayerBar: View {
         }
         .contentShape(Rectangle())
         // Shift cover + title right a touch; transport buttons stay put.
-        // Safari capsule shifts further (16pt on top of the content's
-        // 8pt leading padding) so the cover clears the capsule's left
-        // edge with real whitespace.
-        .padding(.leading, presentation.isInline ? 4
-                 : presentation == .safariCapsule ? 16 : 6)
+        // Safari capsule keeps a smaller shift now that previous/next
+        // share the capsule, so the title is not squeezed.
+        .padding(.leading, presentation.isInline ? 4 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -967,13 +522,13 @@ struct IOSMiniPlayerBar: View {
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol. The Safari
-    /// capsule's play/pause narrows to 34pt so next fits beside it
-    /// without squeezing the title; height stays 40pt for the tap.
+    /// capsule's play/pause narrows to 34pt so previous/next fit beside
+    /// it without squeezing the title; height stays 40pt for the tap.
     private var controlSize: CGFloat { presentation == .safariCapsule ? 34 : 36 }
     private var controlIconSize: CGFloat { 20 }
     private var controlHeight: CGFloat { presentation == .safariCapsule ? 40 : 36 }
-    /// Skip buttons: full-size elsewhere; the Safari capsule's next is
-    /// compact (26pt wide, 15pt symbol, same 40pt-tall hit area).
+    /// Previous/next: full-size elsewhere, compact in the Safari capsule
+    /// (26pt wide, 15pt symbol, same 40pt-tall hit area as play/pause).
     private var skipControlSize: CGFloat { presentation == .safariCapsule ? 26 : controlSize }
     private var skipIconSize: CGFloat { presentation == .safariCapsule ? 15 : controlIconSize }
 

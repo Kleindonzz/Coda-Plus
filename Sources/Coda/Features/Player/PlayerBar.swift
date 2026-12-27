@@ -92,9 +92,6 @@ struct AdaptiveCapsulePlayerBar: View {
     /// Set by the swipe-to-skip drag so its release does not also tap
     /// through to the player page (see TrackSwipeBarModifier).
     @State private var suppressBarTap = false
-    /// Global frame of the whole capsule, for the long-press popup's
-    /// in-place scaled replica, and its one-presentation-per-touch latch.
-    @State private var capsuleFrame = CGRect.zero
     #endif
 
     private var orderActive: Bool {
@@ -179,35 +176,7 @@ struct AdaptiveCapsulePlayerBar: View {
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("widePlayerCapsule")
-        #if os(iOS)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: PlayerCapsuleFrameKey.self,
-                                       value: proxy.frame(in: .global))
-            }
-        }
-        .onPreferenceChange(PlayerCapsuleFrameKey.self) { capsuleFrame = $0 }
-        #endif
     }
-
-    #if os(iOS)
-    /// Long press on the center display presents the custom popup
-    /// over frost (see CapsuleLongPressModifier).
-    private func presentCapsuleMenu() {
-        guard let track = player.currentTrack,
-              capsuleFrame != .zero else { return }
-        suppressBarTap = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        var replica = self
-        replica.transitionNamespace = nil
-        PlayerCapsuleMenuPresenter.shared.present(
-            track: track, sourceFrame: capsuleFrame,
-            replicaDrawsBackground: true
-        ) {
-            AnyView(replica)
-        }
-    }
-    #endif
 
     // MARK: - Left transport cluster (Apple Music style)
 
@@ -338,18 +307,12 @@ struct AdaptiveCapsulePlayerBar: View {
                 .opacity(player.hasCurrentTrack ? 1 : 0.3)
         }
         .frame(height: LandscapeChromeBar.height)
-        #if os(iOS)
-        .modifier(CapsuleLongPressModifier(
-            suppressTap: $suppressBarTap
-        ) { presentCapsuleMenu() })
-        #else
-        // macOS: right-click. Same menu as the ellipsis button.
+        // macOS: right-click; iOS: long-press. Same menu as the ellipsis button.
         .contextMenu {
             if let track = player.currentTrack {
                 NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
             }
         }
-        #endif
     }
 
     private var subtitleText: String {

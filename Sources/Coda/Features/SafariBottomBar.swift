@@ -4,12 +4,12 @@ import SwiftUI
 /// The Safari-style bottom bar for iPhone portrait, chosen in Settings
 /// （底栏样式） in place of the scroll-collapsing tab bar:
 ///
-///     [推荐]  [ cover  title / artist   play next      ]  [音乐库]
+///     [推荐]  [ cover  title / artist   prev play next ]  [音乐库]
 ///
 /// The circles go to 推荐 / 音乐库 (tapping the current one pops it to its
 /// root, as re-tapping a tab does). The center capsule is the mini player:
-/// tap opens the player page, swipe left/right skips tracks (next also
-/// has a button; previous is swipe-only), and swipe up opens 探索 — the one tab with no circle of
+/// tap opens the player page, swipe left/right (or the prev/next buttons)
+/// skips tracks, and swipe up opens 探索 — the one tab with no circle of
 /// its own. It never collapses
 /// on scroll; landscape keeps `LandscapeChromeBar` and iPad its own chrome.
 struct SafariBottomBar: View {
