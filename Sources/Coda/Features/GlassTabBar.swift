@@ -33,7 +33,8 @@ final class TabRootScrollRegistry {
     }
 
     private var scrollViews: [IOSTab: WeakScrollView] = [:]
-    private var refreshActions: [IOSTab: (token: UUID, action: () -> Void)] = [:]
+    private var refreshActions: [IOSTab: (token: UUID, action: () async -> Void)] = [:]
+    private var refreshingTabs: Set<IOSTab> = []
 
     func register(tab: IOSTab, scrollView: UIScrollView) {
         scrollViews[tab] = WeakScrollView(scrollView)
@@ -43,7 +44,7 @@ final class TabRootScrollRegistry {
         if scrollViews[tab]?.value === scrollView { scrollViews[tab] = nil }
     }
 
-    func setRefresh(tab: IOSTab, token: UUID, action: (() -> Void)?) {
+    func setRefresh(tab: IOSTab, token: UUID, action: (() async -> Void)?) {
         if let action {
             refreshActions[tab] = (token, action)
         } else if refreshActions[tab]?.token == token {
@@ -76,17 +77,80 @@ final class TabRootScrollRegistry {
         if isAtTop(tab: tab) == false {
             scrollToTop(tab: tab)
         } else if tab != .search, let refresh = refreshActions[tab] {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            refresh.action()
+            performRefresh(tab: tab, action: refresh.action)
         } else {
             scrollToTop(tab: tab)
+        }
+    }
+
+    /// Second tap while already at the top, pull-to-refresh style: the
+    /// page slides down and holds there with the refresh indicator
+    /// spinning while the forced refresh runs; only when the refresh
+    /// finishes does it spring back to the top.
+    private func performRefresh(tab: IOSTab, action: @escaping () async -> Void) {
+        guard !refreshingTabs.contains(tab) else { return }
+        refreshingTabs.insert(tab)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task { @MainActor in
+            defer { refreshingTabs.remove(tab) }
+            guard let scroll = scrollViews[tab]?.value, scroll.window != nil else {
+                await action()
+                return
+            }
+            let topY = -scroll.adjustedContentInset.top
+            let pulledY = topY - 64
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            // Reuse the page's own refresh control (from `.refreshable`)
+            // so the indicator matches a manual pull; create a temporary
+            // one only when the page has none.
+            let existingControl = scroll.refreshControl
+            let control = existingControl ?? UIRefreshControl()
+            if existingControl == nil { scroll.refreshControl = control }
+            control.beginRefreshing()
+            // Refresh runs concurrently with the slide-down.
+            let refreshTask = Task { await action() }
+            if reduceMotion {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: pulledY), animated: false)
+            } else {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: pulledY), animated: false)
+                    } completion: { _ in continuation.resume() }
+                }
+            }
+            // Hold the pulled-down state until the refresh succeeds /
+            // finishes. 20s safety cap: the page returns even if the
+            // refresh hangs; the refresh itself keeps running.
+            _ = await withTaskGroup(of: Bool.self) { group in
+                group.addTask { await refreshTask.value; return true }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 20_000_000_000)
+                    return false
+                }
+                let first = await group.next() ?? true
+                group.cancelAll()
+                return first
+            }
+            control.endRefreshing()
+            if existingControl == nil { scroll.refreshControl = nil }
+            // Don't fight the user if they grabbed the page meanwhile.
+            guard scroll.window != nil, !scroll.isTracking, !scroll.isDragging else { return }
+            if reduceMotion {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: topY), animated: false)
+            } else {
+                UIView.animate(withDuration: 0.55, delay: 0,
+                               usingSpringWithDamping: 0.72, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction]) {
+                    scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: topY), animated: false)
+                }
+            }
         }
     }
 }
 
 private struct TabRootRefreshModifier: ViewModifier {
     let tab: IOSTab
-    let action: () -> Void
+    let action: () async -> Void
     @State private var token = UUID()
 
     func body(content: Content) -> some View {
@@ -99,7 +163,7 @@ private struct TabRootRefreshModifier: ViewModifier {
 extension View {
     /// Registers this tab root's forced refresh for a bottom-bar re-tap
     /// while already at the top (see `TabRootScrollRegistry`).
-    func tabRootRefresh(_ tab: IOSTab, action: @escaping () -> Void) -> some View {
+    func tabRootRefresh(_ tab: IOSTab, action: @escaping () async -> Void) -> some View {
         modifier(TabRootRefreshModifier(tab: tab, action: action))
     }
 }

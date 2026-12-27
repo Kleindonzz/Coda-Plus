@@ -25,11 +25,9 @@ struct LibraryView: View {
         // Bottom 音乐库 re-tap while already at the top: the same forced
         // refresh the panel would run, bypassing its freshness gate.
         .tabRootRefresh(.library) {
-            Task {
-                async let saved: Void = AggregateCollections.shared.refresh(force: true)
-                await refresh(force: true)
-                await saved
-            }
+            async let saved: Void = AggregateCollections.shared.refresh(force: true)
+            await refresh(force: true)
+            await saved
         }
         #endif
         .toolbar {
