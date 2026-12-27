@@ -19,9 +19,16 @@ extension View {
 import AppKit
 import QuartzCore
 
-/// Lets a plain mouse wheel scroll a horizontal shelf sideways while the
-/// pointer hovers over it, and keeps the mouse's side (tilt/thumb) wheel
-/// working over shelves. Trackpad gestures are identified by their
+/// Lets the mouse drag a horizontal shelf sideways (press and pull, with
+/// momentum on release), lets a plain mouse wheel scroll it sideways
+/// while the pointer hovers over it, and keeps the mouse's side
+/// (tilt/thumb) wheel working over shelves. A press on a shelf is held
+/// back until it proves itself: released within a few points it is
+/// replayed as an ordinary click on the card, and only once the drag
+/// crosses the threshold does the shelf take over, so the card under
+/// the pointer never activates (or sticks in its pressed state) after
+/// a drag-scroll.
+/// Trackpad gestures are identified by their
 /// phase/momentum lifecycle, not by `hasPreciseScrollingDeltas`: smooth
 /// wheel mice (free-spin wheels, vendor drivers, scroll utilities) also
 /// send precise deltas, but without phases, and a precise-only gate
@@ -73,10 +80,38 @@ private final class HorizontalWheelRouter {
     private let probes = NSHashTable<HorizontalWheelProbe.Probe>.weakObjects()
     private var monitor: Any?
 
+    /// A press on a shelf that may still become a drag-scroll. The
+    /// mouse-down is held back (consumed) while the outcome is unknown:
+    /// a click replays it on release, a drag never delivers it, so the
+    /// card neither activates nor sticks pressed after drag-scrolling.
+    /// `dragging` flips once the pointer crosses the threshold.
+    private struct DragState {
+        let shelf: NSScrollView
+        weak var window: NSWindow?
+        let startLocation: NSPoint
+        let startOffsetX: CGFloat
+        let range: ClosedRange<CGFloat>
+        var dragging = false
+        /// (timestamp, clip offset) samples for release velocity.
+        var samples: [(time: TimeInterval, offsetX: CGFloat)] = []
+    }
+
+    /// Set while replaying a held-back press, in case the synthetic
+    /// mouse-down passes through this monitor again.
+    private var replayingPress = false
+
+    private var drag: DragState?
+    private var inertiaTimer: Timer?
+    private weak var inertiaShelf: NSScrollView?
+    private var inertiaRange: ClosedRange<CGFloat> = 0...0
+    private var inertiaVelocity: CGFloat = 0
+
     func register(_ probe: HorizontalWheelProbe.Probe) {
         probes.add(probe)
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+        monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.scrollWheel, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        ) { event in
             MainActor.assumeIsolated { HorizontalWheelRouter.shared.handle(event) }
         }
     }
@@ -85,9 +120,160 @@ private final class HorizontalWheelRouter {
         probes.remove(probe)
     }
 
-    /// Returns the event to let it scroll as usual, or nil once the step
-    /// has been spent scrolling a shelf sideways.
+    /// Returns the event to let it dispatch as usual, or nil once it has
+    /// been spent scrolling a shelf sideways.
     private func handle(_ event: NSEvent) -> NSEvent? {
+        switch event.type {
+        case .leftMouseDown: return handleMouseDown(event)
+        case .leftMouseDragged: return handleMouseDragged(event)
+        case .leftMouseUp: return handleMouseUp(event)
+        default: return handleScrollWheel(event)
+        }
+    }
+
+    // MARK: Drag to scroll
+
+    /// Holds back a press on a shelf until click-vs-drag is decided.
+    /// Presses anywhere else (including chrome over the shelf, via
+    /// `shelf(under:)`'s exposure check) dispatch untouched.
+    private func handleMouseDown(_ event: NSEvent) -> NSEvent? {
+        if replayingPress { return event }
+        if drag?.dragging == true { NSCursor.pop() }
+        drag = nil
+        guard event.clickCount == 1,
+              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              let window = event.window,
+              let shelf = shelf(under: event.locationInWindow, in: window),
+              let range = scrollableRange(of: shelf)
+        else { return event }
+        // Text fields and sliders inside a shelf keep their own drags.
+        if let hit = window.contentView?.hitTest(event.locationInWindow) {
+            var view: NSView? = hit
+            while let current = view {
+                if current is NSTextField || current is NSTextView || current is NSSlider {
+                    return event
+                }
+                if current === shelf { break }
+                view = current.superview
+            }
+        }
+        // Grabbing a shelf stops its momentum, like touching a
+        // scrolling list on iOS.
+        if inertiaShelf === shelf { stopInertia() }
+        drag = DragState(shelf: shelf, window: window, startLocation: event.locationInWindow,
+                         startOffsetX: shelf.contentView.bounds.origin.x, range: range)
+        return nil
+    }
+
+    /// Delivers the held-back press at its original location; the real
+    /// mouse-up (or the rest of a mostly-vertical drag) then dispatches
+    /// normally, so a click fires exactly as if nothing intervened and
+    /// a release outside the card still cancels it.
+    private func replayPress(_ state: DragState) {
+        guard let window = state.window,
+              let down = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: state.startLocation, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)
+        else { return }
+        replayingPress = true
+        window.sendEvent(down)
+        replayingPress = false
+    }
+
+    private func handleMouseDragged(_ event: NSEvent) -> NSEvent? {
+        guard var state = drag else { return event }
+        let dx = event.locationInWindow.x - state.startLocation.x
+        let dy = event.locationInWindow.y - state.startLocation.y
+        if !state.dragging {
+            // Mostly-vertical drags are not shelf drags; hand the press
+            // back so the gesture stays with whatever the card does.
+            if abs(dy) > 24, abs(dx) <= 6 {
+                drag = nil
+                replayPress(state)
+                return event
+            }
+            // Still undecided: swallow the jitter.
+            guard abs(dx) > 6 else { return nil }
+            state.dragging = true
+            NSCursor.closedHand.push()
+        }
+        // Content follows the pointer: pulling left reveals the end.
+        let targetX = min(max(state.startOffsetX - dx, state.range.lowerBound),
+                          state.range.upperBound)
+        let clip = state.shelf.contentView
+        if abs(clip.bounds.origin.x - targetX) > 0.1 {
+            clip.setBoundsOrigin(NSPoint(x: targetX, y: clip.bounds.origin.y))
+            state.shelf.reflectScrolledClipView(clip)
+            ScrollActivity.noteScrollEvent()
+        }
+        state.samples.append((event.timestamp, targetX))
+        state.samples.removeAll { event.timestamp - $0.time > 0.12 }
+        drag = state
+        return nil
+    }
+
+    private func handleMouseUp(_ event: NSEvent) -> NSEvent? {
+        guard let state = drag else { return event }
+        drag = nil
+        // A press that never crossed the threshold is a click: replay
+        // the held-back down, then let this up dispatch onto the card.
+        // A drag's up is swallowed; the card never saw the press.
+        guard state.dragging else {
+            replayPress(state)
+            return event
+        }
+        NSCursor.pop()
+        startInertia(state, releasedAt: event.timestamp)
+        return nil
+    }
+
+    /// Momentum after a flick: exponential decay, clamped at the ends.
+    private func startInertia(_ state: DragState, releasedAt: TimeInterval) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let first = state.samples.first, let last = state.samples.last,
+              releasedAt - last.time < 0.08, last.time > first.time
+        else { return }
+        let velocity = (last.offsetX - first.offsetX) / CGFloat(last.time - first.time)
+        guard abs(velocity) > 60 else { return }
+        stopInertia()
+        inertiaShelf = state.shelf
+        inertiaRange = state.range
+        inertiaVelocity = velocity
+        var lastTick = ProcessInfo.processInfo.systemUptime
+        inertiaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let shelf = self.inertiaShelf else { self.stopInertia(); return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let dt = min(now - lastTick, 0.05)
+                lastTick = now
+                let clip = shelf.contentView
+                let targetX = min(max(clip.bounds.origin.x + self.inertiaVelocity * CGFloat(dt),
+                                      self.inertiaRange.lowerBound),
+                                  self.inertiaRange.upperBound)
+                let hitEnd = targetX == self.inertiaRange.lowerBound
+                    || targetX == self.inertiaRange.upperBound
+                clip.setBoundsOrigin(NSPoint(x: targetX, y: clip.bounds.origin.y))
+                shelf.reflectScrolledClipView(clip)
+                ScrollActivity.noteScrollEvent()
+                self.inertiaVelocity *= pow(0.95, CGFloat(dt * 60))
+                if hitEnd || abs(self.inertiaVelocity) < 20 { self.stopInertia() }
+            }
+        }
+    }
+
+    private func stopInertia() {
+        inertiaTimer?.invalidate()
+        inertiaTimer = nil
+        inertiaShelf = nil
+        inertiaVelocity = 0
+    }
+
+    // MARK: Wheel
+
+    private func handleScrollWheel(_ event: NSEvent) -> NSEvent? {
         // Command/Option/Control belong to zoom/shortcut handling
         // downstream. Shift is fine: AppKit has already turned it into a
         // horizontal delta, which the side-wheel path below handles.
@@ -203,6 +389,7 @@ private final class HorizontalWheelRouter {
         // toward the shelf's end (offset grows).
         let step = pixelStep(for: event.scrollingDeltaX, event: event, shelf: shelf)
         guard canMove(from: before, by: -step, in: range) else { return false }
+        if inertiaShelf === shelf { stopInertia() }
         ScrollActivity.noteScrollEvent()
         shelf.scrollWheel(with: event)
         if abs(clip.bounds.origin.x - before) <= 0.5 {
@@ -225,6 +412,7 @@ private final class HorizontalWheelRouter {
         // same direction it would move the page down.
         let step = pixelStep(for: event.scrollingDeltaY, event: event, shelf: shelf)
         guard canMove(from: before, by: -step, in: range) else { return false }
+        if inertiaShelf === shelf { stopInertia() }
         ScrollActivity.noteScrollEvent()
         if let synthetic = syntheticHorizontalEvent(deltaXPixels: step, like: event) {
             shelf.scrollWheel(with: synthetic)
