@@ -953,7 +953,8 @@ struct NowPlayingView: View {
                         .transition(.opacity)
                 }
             case .queue:
-                IOSInlinePlaybackQueueView(onOpenDestination: openTrackDestination)
+                IOSInlinePlaybackQueueView(onOpenDestination: openTrackDestination,
+                                           onTapCapsule: closeQueuePanel)
                     .transition(.opacity)
             case .lyrics:
                 lyricsPanelContent
@@ -1181,6 +1182,18 @@ struct NowPlayingView: View {
         playlistTrack = playlistTrack == nil ? player.currentTrack : nil
     }
 
+    /// The queue's fixed bottom capsule: tapping it leaves the queue
+    /// (unlocking it) and returns to the artwork page, like tapping the
+    /// queue button again. Flip the artwork mode first so the cover
+    /// expands in a single step, never via the lyrics page.
+    private func closeQueuePanel() {
+        #if os(iOS)
+        showsSingleColumnLyrics = false
+        #endif
+        playlistTrack = nil
+        iPadPanel = .lyrics
+    }
+
     private var iPadLyricsAnnotationButtons: some View {
         VStack(spacing: Theme.Spacing.small) {
             lyricsAnnotationButtonContents
@@ -1378,11 +1391,7 @@ struct NowPlayingView: View {
     }
 
     #if os(iOS)
-    private var canGoPreviousTrack: Bool {
-        PlaybackAdvancePlan.previousIndex(
-            queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
-            isFM: player.isFMMode, repeatMode: player.repeatMode) != nil
-    }
+    private var canGoPreviousTrack: Bool { player.canGoPrevious }
 
     /// Landscape artwork: swipe left/right to skip; tapping it does
     /// nothing and a downward drag on it does not close the player.

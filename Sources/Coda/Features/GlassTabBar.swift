@@ -419,11 +419,19 @@ struct IOSMiniPlayerBar: View {
         /// right for previous). Skipping is also the horizontal swipe,
         /// 探索 the swipe up (`onSwipeUp`), the player page a tap.
         case safariCapsule
+        /// Fixed at the bottom of the queue panel, over the player's
+        /// backdrop: the Safari capsule's size and cover, with the full
+        /// previous / play-pause / next cluster. A tap returns to the
+        /// artwork page (`onTapOverride`) instead of opening the player.
+        case queueCapsule
 
         var isInline: Bool { self == .inlineAccessory || self == .compactOverlay }
         var drawsBackground: Bool {
-            self == .legacyOverlay || self == .compactOverlay || self == .safariCapsule
+            self == .legacyOverlay || self == .compactOverlay
+                || self == .safariCapsule || self == .queueCapsule
         }
+        /// The full-height capsules with the large cover.
+        var isTallCapsule: Bool { self == .safariCapsule || self == .queueCapsule }
         var showsSkipButtons: Bool { !isInline }
     }
 
@@ -441,6 +449,9 @@ struct IOSMiniPlayerBar: View {
     var transitionNamespace: Namespace.ID? = nil
     /// Type and control color; nil follows the surrounding color scheme.
     var ink: Color? = nil
+    /// Replaces the tap-to-open-player action (the queue capsule is
+    /// already inside the player; its tap returns to the artwork).
+    var onTapOverride: (() -> Void)? = nil
 
     var body: some View {
         #if os(iOS)
@@ -493,13 +504,13 @@ struct IOSMiniPlayerBar: View {
     private var content: some View {
         // Safari capsule sits between the two circles, so its transport
         // cluster and spacing run tighter to leave the title room.
-        HStack(spacing: presentation.isInline ? 8 : presentation == .safariCapsule ? 2 : 10) {
+        HStack(spacing: presentation.isInline ? 8 : presentation.isTallCapsule ? 2 : 10) {
             Button(action: openNowPlayingFromTap) {
                 trackSummary
             }
             .buttonStyle(.plain)
             .accessibilityLabel(nowPlayingAccessibilityLabel)
-            .accessibilityHint("打开正在播放")
+            .accessibilityHint(onTapOverride == nil ? "打开正在播放" : "返回播放页")
 
             if presentation.showsSkipButtons && presentation != .safariCapsule {
                 PlayerTransportButton(icon: "backward.fill", label: "上一首", size: skipIconSize,
@@ -520,26 +531,24 @@ struct IOSMiniPlayerBar: View {
         }
         // Safari capsule: extra trailing room so play/next sit left of
         // the capsule's right edge instead of hugging it.
-        .padding(.leading, presentation.isInline || presentation == .safariCapsule ? 8 : 12)
-        .padding(.trailing, presentation == .safariCapsule ? 22 : presentation.isInline ? 8 : 12)
+        .padding(.leading, presentation.isInline || presentation.isTallCapsule ? 8 : 12)
+        .padding(.trailing, presentation == .safariCapsule ? 22 : presentation == .queueCapsule ? 16 : presentation.isInline ? 8 : 12)
         .padding(.vertical, presentation.isInline ? 3 : 6)
         .frame(maxWidth: .infinity)
         // The Safari capsule is the bottom row's main surface: give its
         // glass the full capsule height, not just the content's.
-        .frame(height: presentation == .safariCapsule
+        .frame(height: presentation.isTallCapsule
                ? Theme.Layout.FloatingChrome.safariCapsuleHeight : nil)
         #if os(iOS)
         // Swipe left/right on the bar to skip tracks; tap and long-press
         // menu are unaffected (see TrackSwipeBarModifier).
         .modifier(TrackSwipeBarModifier(
             isEnabled: player.hasCurrentTrack,
-            canGoPrevious: PlaybackAdvancePlan.previousIndex(
-                queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
-                isFM: player.isFMMode, repeatMode: player.repeatMode) != nil,
+            canGoPrevious: player.canGoPrevious,
             suppressTap: $suppressBarTap,
             // Safari capsule: the swipe only skips; cover and text stay
             // put instead of following the finger.
-            followsFinger: presentation != .safariCapsule,
+            followsFinger: !presentation.isTallCapsule,
             onPrevious: player.previous,
             onNext: player.next
         ))
@@ -547,7 +556,7 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var trackSummary: some View {
-        HStack(spacing: presentation.isInline || presentation == .safariCapsule ? 8 : 10) {
+        HStack(spacing: presentation.isInline || presentation.isTallCapsule ? 8 : 10) {
             CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128))
                 .frame(
                     width: artworkSize,
@@ -579,25 +588,25 @@ struct IOSMiniPlayerBar: View {
         // Shift cover + title right; transport buttons stay put. The
         // Safari capsule shifts further (16 + the content's 8 leading
         // padding = 24pt total) so the cover clears the left edge.
-        .padding(.leading, presentation.isInline ? 4 : presentation == .safariCapsule ? 16 : 6)
+        .padding(.leading, presentation.isInline ? 4 : presentation.isTallCapsule ? 16 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var artworkSize: CGFloat {
         // Safari capsule: 44pt cover, near the 60pt capsule's max.
-        presentation.isInline ? 27 : presentation == .safariCapsule ? 44 : 36
+        presentation.isInline ? 27 : presentation.isTallCapsule ? 44 : 36
     }
 
     /// 36pt hit area with a `.title3`-sized (20pt) symbol. The Safari
     /// capsule's play/pause narrows to 34pt so next fits beside
     /// it without squeezing the title; height stays 40pt for the tap.
-    private var controlSize: CGFloat { presentation == .safariCapsule ? 34 : 36 }
+    private var controlSize: CGFloat { presentation.isTallCapsule ? 34 : 36 }
     private var controlIconSize: CGFloat { 20 }
-    private var controlHeight: CGFloat { presentation == .safariCapsule ? 40 : 36 }
+    private var controlHeight: CGFloat { presentation.isTallCapsule ? 40 : 36 }
     /// Previous/next: full-size elsewhere, compact in the Safari capsule
     /// (26pt wide, 15pt symbol, same 40pt-tall hit area as play/pause).
-    private var skipControlSize: CGFloat { presentation == .safariCapsule ? 26 : controlSize }
-    private var skipIconSize: CGFloat { presentation == .safariCapsule ? 15 : controlIconSize }
+    private var skipControlSize: CGFloat { presentation.isTallCapsule ? 26 : controlSize }
+    private var skipIconSize: CGFloat { presentation.isTallCapsule ? 15 : controlIconSize }
 
     private var nowPlayingAccessibilityLabel: String {
         let title = player.currentTrack?.name ?? String(localized: "正在播放")
@@ -659,7 +668,11 @@ struct IOSMiniPlayerBar: View {
             return
         }
         #endif
-        showNowPlaying()
+        if let onTapOverride {
+            onTapOverride()
+        } else {
+            showNowPlaying()
+        }
     }
 
     private func showNowPlaying() {

@@ -151,9 +151,7 @@ struct AdaptiveCapsulePlayerBar: View {
             // tap and long-press menu are unaffected.
             .modifier(TrackSwipeBarModifier(
                 isEnabled: player.hasCurrentTrack,
-                canGoPrevious: PlaybackAdvancePlan.previousIndex(
-                    queueCount: player.activeQueue.count, currentIndex: player.currentIndex,
-                    isFM: player.isFMMode, repeatMode: player.repeatMode) != nil,
+                canGoPrevious: player.canGoPrevious,
                 excludedBottomStrip: 12,
                 barHeight: LandscapeChromeBar.height,
                 suppressTap: $suppressBarTap,

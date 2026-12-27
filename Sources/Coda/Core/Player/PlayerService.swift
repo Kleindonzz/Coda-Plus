@@ -162,6 +162,7 @@ final class PlayerService: ObservableObject {
     /// advance into the recommendations the moment they land.
     private var similarRefillAdvancePending = false
     private var similarRefillAttempts: [Int: Int] = [:]
+    private var historySwitchGeneration = 0
     private let qishuiContinuation = QishuiQueueContinuation()
     private var qishuiFeedDrained = false
     @Published private var isLoadingQishuiFeed = false
@@ -273,6 +274,22 @@ final class PlayerService: ObservableObject {
     /// named one. Recorded with each history entry so the queue can switch
     /// back to that playlist later.
     @Published private(set) var currentContext: PlayContext?
+    #if os(iOS)
+    /// Walking back through the cross-playlist playback history with the
+    /// previous button: the entries still to visit (newest first) and the
+    /// song the walk last landed on. A snapshot, because landing on a
+    /// history song records it as the newest play — reading the live
+    /// history again would bounce straight back to the song just left.
+    /// Any other track change makes the expected song mismatch and the
+    /// next previous press starts a fresh walk from the live history.
+    private var historyPreviousRemaining: [PlaybackHistoryEntry] = []
+    private var historyPreviousExpectedTrackID: Int?
+    /// A history switch still resolving its playlist: rapid previous
+    /// presses keep walking the snapshot instead of rebuilding it from
+    /// the not-yet-changed current song and landing on the same entry.
+    private var historyPreviousInFlightTrackID: Int?
+    private var historyPreviousLoadPendingTrackID: Int?
+    #endif
     @Published private(set) var lyrics: ParsedLyrics? {
         didSet {
             lyricsRevision &+= 1
@@ -319,6 +336,26 @@ final class PlayerService: ObservableObject {
     }
 
     var hasCurrentTrack: Bool { currentTrack != nil }
+
+    /// Whether previous has somewhere to go: the queue's previous song,
+    /// or (iOS) an earlier song in the cross-playlist playback history.
+    var canGoPrevious: Bool {
+        guard !isFMMode, let currentTrack else { return false }
+        if PlaybackAdvancePlan.previousIndex(
+            queueCount: activeQueue.count, currentIndex: currentIndex,
+            isFM: isFMMode, repeatMode: repeatMode) != nil { return true }
+        #if os(iOS)
+        guard source.qishuiFeed == nil else { return false }
+        if historyPreviousExpectedTrackID == currentTrack.id,
+           historyPreviousRemaining.contains(where: { $0.track.id != currentTrack.id }) {
+            return true
+        }
+        return LocalPlaybackHistory.shared.entries.contains { $0.track.id != currentTrack.id }
+        #else
+        _ = currentTrack
+        return false
+        #endif
+    }
 
     // MARK: - Engine
 
@@ -784,12 +821,114 @@ final class PlayerService: ObservableObject {
 
     func previous() {
         RunLog.info(.playback, "上一首（当前 \(currentTrack?.id ?? 0)）")
+        #if os(iOS)
+        // Previous means the song played before this one, across
+        // playlists — not merely the queue slot before it, which is a
+        // different song (or nothing, at a playlist's first song) after
+        // switching lists. FM and Qishui feeds keep their own order.
+        if !isFMMode, source.qishuiFeed == nil, currentTrack != nil {
+            if LocalPlaybackHistory.shared.isLoaded {
+                previousFromHistory()
+            } else {
+                // Restored session, history not read yet: load it, then
+                // go back — unless the song changed in the meantime.
+                let trackID = currentTrack?.id
+                guard historyPreviousLoadPendingTrackID != trackID else { return }
+                historyPreviousLoadPendingTrackID = trackID
+                Task { @MainActor [weak self] in
+                    await LocalPlaybackHistory.shared.load()
+                    guard let self else { return }
+                    self.historyPreviousLoadPendingTrackID = nil
+                    guard self.currentTrack?.id == trackID,
+                          !self.isFMMode, self.source.qishuiFeed == nil else { return }
+                    self.previousFromHistory()
+                }
+            }
+            return
+        }
+        #endif
+        previousInQueue()
+    }
+
+    private func previousInQueue(repeatMode: RepeatMode? = nil) {
         guard let idx = PlaybackAdvancePlan.previousIndex(
             queueCount: activeQueue.count, currentIndex: currentIndex,
-            isFM: isFMMode, repeatMode: repeatMode) else { return }
+            isFM: isFMMode, repeatMode: repeatMode ?? self.repeatMode) else { return }
         currentIndex = idx
         startPlaying(activeQueue[idx])
     }
+
+    #if os(iOS)
+    /// One step back through the playback history (see
+    /// `historyPreviousRemaining`). With no history to walk — cleared,
+    /// or a first-ever play — the queue's previous song is the fallback,
+    /// including the repeat-all wrap.
+    private func previousFromHistory() {
+        guard let current = currentTrack else { return }
+        if historyPreviousExpectedTrackID == current.id
+            || historyPreviousInFlightTrackID != nil {
+            // The song the walk last landed (or is landing) on; while a
+            // switch is still resolving, `current` is the song before it.
+            let landingID = historyPreviousExpectedTrackID ?? current.id
+            while let entry = historyPreviousRemaining.first {
+                historyPreviousRemaining.removeFirst()
+                // The same song from another list is not a step back.
+                guard entry.track.id != landingID else { continue }
+                historyPreviousExpectedTrackID = entry.track.id
+                playHistoryPrevious(entry)
+                return
+            }
+            // History exhausted: keep walking this playlist backwards,
+            // but never wrap around to its end.
+            historyPreviousExpectedTrackID = nil
+            historyPreviousInFlightTrackID = nil
+            previousInQueue(repeatMode: .off)
+            return
+        }
+        var entries = LocalPlaybackHistory.shared.entries
+        // Drop the current song's own latest entry at the head. When the
+        // current song has not been recorded yet (previous pressed within
+        // the first moments), the head is already the previous song.
+        while entries.first?.track.id == current.id { entries.removeFirst() }
+        guard let entry = entries.first else {
+            historyPreviousRemaining = []
+            historyPreviousExpectedTrackID = nil
+            historyPreviousInFlightTrackID = nil
+            previousInQueue()
+            return
+        }
+        historyPreviousRemaining = Array(entries.dropFirst())
+        historyPreviousExpectedTrackID = entry.track.id
+        playHistoryPrevious(entry)
+    }
+
+    private func playHistoryPrevious(_ entry: PlaybackHistoryEntry) {
+        // Played from this same list: jump within the queue so the
+        // upcoming songs (and play-next inserts) stay as they are.
+        let sameList = entry.source == source
+            || (entry.source == nil && entry.context != nil && entry.context == currentContext)
+        if sameList {
+            let occurrences = activeQueue.indices.filter { activeQueue[$0].id == entry.track.id }
+            // `<=`: while a play-next insert is playing, the queue index
+            // still points at the song it interrupted — the history entry.
+            if let idx = occurrences.last(where: { $0 <= currentIndex })
+                ?? occurrences.first(where: { $0 > currentIndex }) {
+                historyPreviousInFlightTrackID = nil
+                currentIndex = idx
+                startPlaying(activeQueue[idx])
+                return
+            }
+        }
+        // Another playlist (or a list no longer in the queue): switch to
+        // the list that song was played from, starting at that song.
+        historyPreviousInFlightTrackID = entry.track.id
+        switchToHistory(entry) { [weak self] in
+            if self?.historyPreviousInFlightTrackID == entry.track.id {
+                self?.historyPreviousInFlightTrackID = nil
+            }
+        }
+    }
+    #endif
 
     // MARK: - Autoplay
 
@@ -1601,10 +1740,18 @@ final class PlayerService: ObservableObject {
     /// a history song was played from, starting at that song. Lists that
     /// can no longer be reloaded (deleted playlist, ad-hoc play) fall back
     /// to the song alone rather than leaving the old queue in place.
-    func switchToHistory(_ entry: PlaybackHistoryEntry) {
+    func switchToHistory(_ entry: PlaybackHistoryEntry,
+                         onFinished: (() -> Void)? = nil) {
+        // Only the latest switch applies: rapid previous presses (or
+        // history taps) must not let a slower earlier resolve land last.
+        historySwitchGeneration += 1
+        let generation = historySwitchGeneration
         Task {
+            defer { onFinished?() }
             do {
-                if let resolved = try await resolveHistory(entry), !resolved.tracks.isEmpty {
+                let resolved = try await resolveHistory(entry)
+                guard generation == historySwitchGeneration else { return }
+                if let resolved, !resolved.tracks.isEmpty {
                     var tracks = resolved.tracks
                     if !tracks.contains(where: { $0.id == entry.track.id }) {
                         tracks.insert(entry.track, at: 0)

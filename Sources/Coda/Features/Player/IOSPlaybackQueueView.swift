@@ -11,10 +11,16 @@ import SwiftUI
 /// switching to the playlist it was played from.
 struct IOSInlinePlaybackQueueView: View {
     var onOpenDestination: (Destination) -> Void = { _ in }
+    /// Tapping the fixed bottom capsule returns to the artwork page.
+    var onTapCapsule: (() -> Void)? = nil
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var history = LocalPlaybackHistory.shared
     @Environment(\.nowPlayingFlushPanelEdges) private var flushPanelEdges
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rows: [InlineQueueItem] = []
+    /// The bottom capsule pops up from below when the queue opens, then
+    /// stays fixed while the list scrolls underneath it.
+    @State private var capsulePresented = false
 
     /// Scroll anchor for the current-song row.
     private static let currentRowID = "inlineQueueCurrent"
@@ -119,6 +125,30 @@ struct IOSInlinePlaybackQueueView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, flushPanelEdges ? 0 : Theme.Layout.trackListInset)
         .padding(.top, flushPanelEdges ? 0 : Theme.Spacing.component)
+        #if os(iOS)
+        // Fixed playback capsule at the queue's bottom bar: it pops up
+        // from below as the panel opens and stays put while the list
+        // scrolls; the inset keeps the last rows clear of it.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if capsulePresented {
+                IOSMiniPlayerBar(presentation: .queueCapsule, ink: .white,
+                                 onTapOverride: onTapCapsule)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                    .transition(reduceMotion
+                        ? .opacity
+                        : .move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityIdentifier("queueBottomCapsule")
+            }
+        }
+        .onAppear {
+            guard !capsulePresented else { return }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2)
+                          : .spring(response: 0.45, dampingFraction: 0.82)) {
+                capsulePresented = true
+            }
+        }
+        #endif
         .accessibilityIdentifier("inlinePlaybackQueue")
     }
 
