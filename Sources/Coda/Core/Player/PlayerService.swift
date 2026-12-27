@@ -154,6 +154,14 @@ final class PlayerService: ObservableObject {
     }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
+    /// Similar-song refill （相似推荐续播）: the seed song a fetch is running
+    /// for, and how many fetches each seed has spent (a failed proactive
+    /// fetch may retry once when the song actually ends).
+    private var similarRefillSeedID: Int?
+    /// The current song ended while its refill was still fetching:
+    /// advance into the recommendations the moment they land.
+    private var similarRefillAdvancePending = false
+    private var similarRefillAttempts: [Int: Int] = [:]
     private let qishuiContinuation = QishuiQueueContinuation()
     private var qishuiFeedDrained = false
     @Published private var isLoadingQishuiFeed = false
@@ -1556,12 +1564,14 @@ final class PlayerService: ObservableObject {
         } else {
             currentIndex = queue.firstIndex(where: { $0.id == current.id }) ?? 0
         }
+        refillSimilarIfNeeded()
     }
 
     func cycleRepeatMode() {
         guard !isFMMode else { return }
         repeatMode = repeatMode.next
         RunLog.info(.playback, "循环模式：\(repeatMode.rawValue)")
+        refillSimilarIfNeeded()
     }
 
     /// Jump to a track in the upcoming list (queue panel click).
@@ -1655,6 +1665,7 @@ final class PlayerService: ObservableObject {
     func removeFromUpcoming(_ track: Track) {
         if let idx = playNextList.firstIndex(where: { $0.id == track.id }) {
             playNextList.remove(at: idx)
+            refillSimilarIfNeeded()
             return
         }
         if let idx = queue.firstIndex(where: { $0.id == track.id }), idx != currentIndex || shuffleEnabled {
@@ -1663,6 +1674,7 @@ final class PlayerService: ObservableObject {
         if let idx = shuffledQueue.firstIndex(where: { $0.id == track.id }) {
             shuffledQueue.remove(at: idx)
         }
+        refillSimilarIfNeeded()
     }
 
     /// Queue rows carry their occurrence, so a repeated song selects the row
@@ -1689,6 +1701,7 @@ final class PlayerService: ObservableObject {
         case .queue(let offset): removeQueueRow(at: offset, trackID: selected.track.id)
         case .fm: return
         }
+        refillSimilarIfNeeded()
     }
 
     /// Match the displayed snapshot so a drag cannot edit a different row if
@@ -1834,7 +1847,14 @@ final class PlayerService: ObservableObject {
         case .loadMoreQishui(let feed):
             loadMoreQishui(feed, userInitiated: userInitiated)
         case .endOfQueue:
-            if userInitiated {
+            if refillSimilarIfNeeded(advanceWhenReady: !userInitiated) {
+                // Similar recommendations are on their way; they land in
+                // the queue and playback continues into them. A manual
+                // next only refills the list, it does not skip ahead.
+                if userInitiated {
+                    ToastCenter.shared.show(String(localized: "正在添加相似推荐"))
+                }
+            } else if userInitiated {
                 ToastCenter.shared.show(String(localized: "已经是最后一首了"))
             } else {
                 isPlaying = false
@@ -1966,6 +1986,75 @@ final class PlayerService: ObservableObject {
         Task {
             await loadLyrics(for: track, generation: generation)
         }
+        refillSimilarIfNeeded()
+    }
+
+    // MARK: - Similar-song refill
+
+    /// Whether the queue has nothing after the current song (and no
+    /// endless feed or repeat mode will supply a next song on its own).
+    private var queueHasNoNext: Bool {
+        playNextList.isEmpty && currentIndex >= activeQueue.count - 1
+    }
+
+    /// 相似推荐续播： with no next song queued, append recommendations
+    /// similar to the current song so the queue — and playback — carries
+    /// on. Runs ahead of time when the last song starts, so the upcoming
+    /// list already shows the recommendations; `advanceWhenReady` is the
+    /// end-of-queue fallback for when that fetch had not landed (or had
+    /// failed) by the time the song finished. Returns whether a refill
+    /// is under way. Respects the 相似推荐续播 setting; FM and Qishui
+    /// feeds are endless already, and repeat modes supply their own next.
+    @discardableResult
+    private func refillSimilarIfNeeded(advanceWhenReady: Bool = false) -> Bool {
+        guard SettingsManager.shared.similarAutoPlayEnabled,
+              let seed = currentTrack, !isFMMode, source.qishuiFeed == nil,
+              repeatMode == .off, !usesOfflineQueue, queueHasNoNext else { return false }
+        if similarRefillSeedID == seed.id {
+            if advanceWhenReady { similarRefillAdvancePending = true }
+            return true
+        }
+        guard similarRefillSeedID == nil,
+              (similarRefillAttempts[seed.id] ?? 0) < 2 else { return false }
+        similarRefillAttempts[seed.id, default: 0] += 1
+        similarRefillSeedID = seed.id
+        let queueCount = activeQueue.count
+        Task { [weak self] in
+            let fetched = try? await MusicLibrary.similarSongs(id: seed.id, limit: 30)
+            guard let self else { return }
+            self.similarRefillSeedID = nil
+            let shouldAdvance = advanceWhenReady || self.similarRefillAdvancePending
+            self.similarRefillAdvancePending = false
+            // The listener moved on, queued something themselves, or
+            // turned the setting off while the fetch ran: leave the
+            // queue as they left it.
+            guard SettingsManager.shared.similarAutoPlayEnabled,
+                  self.currentTrack?.id == seed.id, self.queueHasNoNext,
+                  self.activeQueue.count == queueCount else {
+                if shouldAdvance, self.currentTrack?.id == seed.id { self.stopAtQueueEnd() }
+                return
+            }
+            let known = Set(self.queue.map(\.id) + self.playNextList.map(\.id) + [seed.id])
+            var seen = known
+            let fresh = (fetched ?? []).filter { seen.insert($0.id).inserted }
+            guard !fresh.isEmpty else {
+                RunLog.info(.playback, "相似推荐续播：\(PlaybackDiagnostics.name(seed)) 无可用推荐")
+                if shouldAdvance { self.stopAtQueueEnd() }
+                return
+            }
+            let batch = Array(fresh.prefix(20))
+            self.queue.append(contentsOf: batch)
+            if self.shuffleEnabled { self.shuffledQueue.append(contentsOf: batch) }
+            RunLog.info(.playback, "相似推荐续播：为 \(PlaybackDiagnostics.name(seed)) 添加 \(batch.count) 首")
+            self.persistState()
+            if shouldAdvance { self.advanceToNext(userInitiated: false) }
+        }
+        return true
+    }
+
+    private func stopAtQueueEnd() {
+        isPlaying = false
+        NowPlayingManager.shared.updateElapsed(progress, rate: 0)
     }
 
     /// Downloads first, then the song cache, then every enabled source at

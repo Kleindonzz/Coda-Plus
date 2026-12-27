@@ -309,6 +309,7 @@ final class SettingsManager: ObservableObject {
         static let desktopLyrics = "settings.showDesktopLyrics"
         static let bottomBarLyrics = "settings.showBottomBarLyrics"
         static let autoPlayMode = "settings.autoPlayMode"
+        static let similarAutoPlay = "settings.similarAutoPlay"
         static let automix = "settings.automixEnabled"
         /// Removed with the old macOS AutoMix stack, deleted at launch.
         static let legacyAutoMixKeys = [
@@ -535,6 +536,13 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("自动播放", oldValue, autoPlayMode); UserDefaults.standard.set(autoPlayMode.rawValue, forKey: Keys.autoPlayMode) }
     }
 
+    /// When the queue runs out of upcoming songs, append similar-song
+    /// recommendations based on the current song so playback continues.
+    /// On until chosen otherwise; FM and Qishui feeds already never end.
+    @Published var similarAutoPlayEnabled: Bool {
+        didSet { RunLog.setting("相似推荐续播", oldValue, similarAutoPlayEnabled); UserDefaults.standard.set(similarAutoPlayEnabled, forKey: Keys.similarAutoPlay) }
+    }
+
     /// The AutoMix master switch (MeloX AutoMix, both platforms). Opt-in:
     /// AutoMix analyzes the upcoming track's audio, which costs CPU and,
     /// for streamed tracks, an extra download.
@@ -655,6 +663,7 @@ final class SettingsManager: ObservableObject {
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         showBottomBarLyrics = defaults.bool(forKey: Keys.bottomBarLyrics)
         autoPlayMode = defaults.string(forKey: Keys.autoPlayMode).flatMap(AutoPlayMode.init) ?? .off
+        similarAutoPlayEnabled = defaults.object(forKey: Keys.similarAutoPlay) as? Bool ?? true
         automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
         Keys.legacyAutoMixKeys.forEach(defaults.removeObject(forKey:))
         motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)

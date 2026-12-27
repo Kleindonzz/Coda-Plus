@@ -217,6 +217,7 @@ private struct GeneralSettingsPage: View {
             }
             Section {
                 Toggle("底栏歌词", isOn: $settings.showBottomBarLyrics)
+                Toggle("相似推荐续播", isOn: $settings.similarAutoPlayEnabled)
                 autoPlayPicker
             } header: {
                 Text("播放")
@@ -258,6 +259,7 @@ private struct GeneralSettingsPage: View {
             }
             Section {
                 toggle("底栏歌词", detail: "在底部播放条的歌手名位置显示当前歌词行", isOn: $settings.showBottomBarLyrics)
+                toggle("相似推荐续播", detail: "待播清单没有下一首时，自动添加与当前歌曲相似的推荐继续播放", isOn: $settings.similarAutoPlayEnabled)
                 autoPlayPicker
             } header: {
                 Text("播放")
