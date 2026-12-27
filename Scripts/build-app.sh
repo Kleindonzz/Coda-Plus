@@ -1,6 +1,24 @@
 #!/bin/bash
 # Builds Coda with SwiftPM and wraps the product into a .app bundle.
 # Usage: Scripts/build-app.sh [debug|release]
+#
+# Signing: by default the bundle is ad-hoc signed, so every rebuild gets a
+# new code identity and macOS Keychain asks for the login password again on
+# each launch (plugins appear logged out until authorized). To keep a stable
+# identity across rebuilds, sign with a fixed certificate:
+#
+#   CODA_SIGN_IDENTITY="Coda Dev" Scripts/build-app.sh release
+#
+# Create a self-signed code-signing certificate once:
+#   1. Open Keychain Access （钥匙串访问）.
+#   2. Menu: Keychain Access > Certificate Assistant （证书助理） >
+#      Create a Certificate… （创建证书…).
+#   3. Name: Coda Dev; Identity Type: Self Signed Root （自签名根证书）;
+#      Certificate Type: Code Signing （代码签名）. Create it in the login
+#      keychain.
+# An "Apple Development: …" identity from Xcode works too. The first launch
+# after switching identities still asks once; later rebuilds signed with the
+# same identity no longer prompt.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -214,6 +232,25 @@ fi
 cp "$ROOT/LICENSE" "$ROOT/COPYING" "$APP_BUNDLE/Contents/Resources/"
 cp -R "$ROOT/ThirdPartyNotices" "$APP_BUNDLE/Contents/Resources/"
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
-codesign --force --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+if [ -n "${CODA_SIGN_IDENTITY:-}" ]; then
+  # Fixed identity: stable designated requirement across rebuilds, so the
+  # Keychain ACL granted once keeps applying. Fail loudly instead of
+  # silently falling back to ad-hoc (which would re-trigger the prompt).
+  if ! security find-identity -v -p codesigning | grep -Fq "\"$CODA_SIGN_IDENTITY\""; then
+    echo "ERROR: signing identity \"$CODA_SIGN_IDENTITY\" not found. Available identities:" >&2
+    security find-identity -v -p codesigning >&2 || true
+    echo "Create one via Keychain Access > Certificate Assistant > Create a Certificate (Code Signing), see header of this script." >&2
+    exit 1
+  fi
+  # Sign nested code first, then the bundle (no --deep: it re-signs nested
+  # code with the outer entitlements and is deprecated).
+  codesign --force --sign "$CODA_SIGN_IDENTITY" \
+    "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+  codesign --force --sign "$CODA_SIGN_IDENTITY" "$APP_BUNDLE"
+  codesign --verify --strict "$APP_BUNDLE"
+  echo "Signed with fixed identity: $CODA_SIGN_IDENTITY"
+else
+  codesign --force --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
 
 echo "Built $APP_BUNDLE ($CONF, $GIT_COMMIT)"
