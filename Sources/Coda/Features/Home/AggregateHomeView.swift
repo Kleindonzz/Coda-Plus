@@ -64,11 +64,9 @@ struct AggregateHomeView: View {
         // Bottom 推荐 re-tap while already at the top: the same forced
         // refresh the panel would run, bypassing its freshness gate.
         .tabRootRefresh(.home) {
-            Task {
-                async let library: Void = mode.refresh(force: true)
-                await model.load(force: true)
-                await library
-            }
+            async let library: Void = mode.refresh(force: true)
+            await model.load(force: true)
+            await library
         }
         #endif
     }
