@@ -1051,7 +1051,8 @@ public struct IOSMainWindow: View {
                             // Like the portrait tab bar, the tab stays marked on pages pushed below it.
                             LandscapeChromeBar(current: coverFlowShortcut(path: binding(for: selectedTab).wrappedValue) ?? .tab(selectedTab),
                                                transitionNamespace: nowPlayingTransition,
-                                               onSelect: selectLandscapeShortcut)
+                                               onSelect: selectLandscapeShortcut,
+                                               onCollapsedHomeTap: { if selectedTab == .home { handleReselect(.home) } })
                                 .frame(maxHeight: .infinity, alignment: .bottom)
                             landscapeBackButton
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1109,13 +1110,14 @@ public struct IOSMainWindow: View {
                     selection: selectedTab,
                     transitionNamespace: nowPlayingTransition,
                     onSelect: { tabSelection.wrappedValue = $0 },
-                    onReselect: popToRoot
+                    onReselect: handleReselect
                 )
                 .zIndex(5)
             } else if !isPhoneLandscape {
                 ChromeCollapseGate { state in
                     if state.isCollapsed {
-                        CollapsedChromeBar(transitionNamespace: nowPlayingTransition)
+                        CollapsedChromeBar(transitionNamespace: nowPlayingTransition,
+                                               onHomeTap: { if selectedTab == .home { handleReselect(.home) } })
                             .zIndex(5)
                     }
                 }
@@ -1142,7 +1144,8 @@ public struct IOSMainWindow: View {
             .contentMargins(.bottom, isPhoneLandscape ? LandscapeChromeBar.height : 0)
             .background(ChromeCollapseGate { state in
                 NativeTabBarVisibility(hidesBar: isPhoneLandscape || usesSafariBottomBar
-                                       || state.isCollapsed)
+                                       || state.isCollapsed,
+                                       onReselect: handleNativeReselect)
             })
     }
 
@@ -1195,7 +1198,7 @@ public struct IOSMainWindow: View {
             if !isPhoneLandscape && !usesSafariBottomBar {
                 ChromeCollapseGate { state in
                     if !state.isCollapsed {
-                        GlassTabBar(items: IOSTab.barItems, selection: tabSelection, onReselect: popToRoot)
+                        GlassTabBar(items: IOSTab.barItems, selection: tabSelection, onReselect: handleReselect)
                             .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
                             .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
                             .padding(.bottom, Theme.Layout.FloatingChrome.bottomMargin)
@@ -1339,7 +1342,12 @@ public struct IOSMainWindow: View {
     private func applyShortcut(_ shortcut: LandscapeShortcut) {
         switch shortcut {
         case .tab(let tab):
-            if tab == .library || selectedTab == tab { popToRoot(tab) }
+            if selectedTab == tab {
+                // Re-tap: pop, scroll to top, or refresh at the top.
+                handleReselect(tab)
+            } else if tab == .library {
+                popToRoot(tab)
+            }
             selectedTab = tab
         case .library(let destination):
             if destination == .cloud && !account.hasAuthCookie {
@@ -1357,6 +1365,25 @@ public struct IOSMainWindow: View {
         case .search: searchPath = []
         case .library: libraryPath = []
         }
+    }
+
+    /// Bottom-bar re-tap on the current tab: pop a pushed page to the
+    /// root, else scroll the root to the top, or refresh it when already
+    /// there （推荐 / 音乐库； 探索 only scrolls).
+    private func handleReselect(_ tab: IOSTab) {
+        TabRootScrollRegistry.shared.handleReselect(
+            tab: tab, pathIsEmpty: binding(for: tab).wrappedValue.isEmpty
+        ) { popToRoot(tab) }
+    }
+
+    /// The iOS 26 native bar reports no re-tap to SwiftUI, so a passive
+    /// tap recognizer on the `UITabBar` forwards it (see
+    /// `NativeTabBarVisibility`). A pushed page is left to the system's
+    /// own pop; only at the root do we scroll to the top / refresh,
+    /// judged from the state at the moment of the tap.
+    private func handleNativeReselect(_ tab: IOSTab) {
+        guard binding(for: tab).wrappedValue.isEmpty else { return }
+        handleReselect(tab)
     }
 
     private func openDestination(_ destination: Destination) {
@@ -1678,17 +1705,60 @@ private struct NowPlayingLoginPresenter: ViewModifier {
 @available(iOS 26.0, *)
 private struct NativeTabBarVisibility: UIViewRepresentable {
     let hidesBar: Bool
+    var onReselect: ((IOSTab) -> Void)? = nil
 
     func makeUIView(context: Context) -> Probe { Probe() }
 
     func updateUIView(_ probe: Probe, context: Context) {
         probe.hidesBar = hidesBar
+        probe.onReselect = onReselect
         probe.apply()
     }
 
-    final class Probe: UIView {
+    final class Probe: UIView, UIGestureRecognizerDelegate {
         var hidesBar = false
+        var onReselect: ((IOSTab) -> Void)?
         private let glassSync = TabAccessoryGlassSync()
+        private weak var observedTabBar: UITabBar?
+        private weak var tabs: UITabBarController?
+        private lazy var reselectTap: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tabBarTapped(_:)))
+            // Passive: the system's own tab handling (switch, pop to
+            // root, scroll to top) must proceed exactly as before.
+            tap.cancelsTouchesInView = false
+            tap.delaysTouchesBegan = false
+            tap.delaysTouchesEnded = false
+            tap.delegate = self
+            return tap
+        }()
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        /// A tap on the already-selected item is a re-tap; SwiftUI's
+        /// `TabView` selection binding never fires for it, so forward it
+        /// for the scroll-to-top / refresh behavior.
+        @objc private func tabBarTapped(_ tap: UITapGestureRecognizer) {
+            guard let tabs, let tabBar = observedTabBar, !tabs.isTabBarHidden else { return }
+            let controls = tabBar.subviews
+                .filter { $0 is UIControl && !$0.isHidden }
+                .sorted { $0.frame.minX < $1.frame.minX }
+            guard controls.count == 3 else { return }
+            let x = tap.location(in: tabBar).x
+            let index = controls.firstIndex { $0.frame.contains(CGPoint(x: x, y: $0.frame.midY)) }
+                ?? controls.indices.min {
+                    abs(controls[$0].frame.midX - x) < abs(controls[$1].frame.midX - x)
+                }
+            guard let index, index == tabs.selectedIndex else { return }
+            let tab: IOSTab = switch index {
+            case 0: .home
+            case 1: .search
+            default: .library
+            }
+            onReselect?(tab)
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -1711,6 +1781,12 @@ private struct NativeTabBarVisibility: UIViewRepresentable {
             // of hard-cutting. Re-assertions only fire when the state
             // actually differs, so the 0.4s sync never replays it.
             if tabs.isTabBarHidden != hidesBar { tabs.setTabBarHidden(hidesBar, animated: true) }
+            self.tabs = tabs
+            if observedTabBar !== tabs.tabBar {
+                observedTabBar?.removeGestureRecognizer(reselectTap)
+                observedTabBar = tabs.tabBar
+                tabs.tabBar.addGestureRecognizer(reselectTap)
+            }
             return tabs
         }
 

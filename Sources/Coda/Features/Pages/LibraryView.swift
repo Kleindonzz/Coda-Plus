@@ -21,6 +21,17 @@ struct LibraryView: View {
             await refresh(force: force)
             await saved
         }
+        #if os(iOS)
+        // Bottom 音乐库 re-tap while already at the top: the same forced
+        // refresh the panel would run, bypassing its freshness gate.
+        .tabRootRefresh(.library) {
+            Task {
+                async let saved: Void = AggregateCollections.shared.refresh(force: true)
+                await refresh(force: true)
+                await saved
+            }
+        }
+        #endif
         .toolbar {
             if isPhone {
                 ToolbarItem(placement: .primaryAction) {
@@ -68,7 +79,7 @@ struct LibraryView: View {
     private var libraryPage: some View {
         let entries = LibraryAccountEntry.enabled
         return ProfileDetailPage(artworkBackdropURL: isPhone ? nil : entries.first?.avatarURL,
-                                 usesArtworkBackdrop: !isPhone) {
+                                 usesArtworkBackdrop: !isPhone, tabRoot: .library) {
             // Its own stack, so the title can lift it on phone/compact; same spacing as the page's.
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                 // The section spacing, then the account header's top padding.

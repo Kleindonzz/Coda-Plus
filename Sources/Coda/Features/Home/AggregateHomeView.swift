@@ -19,7 +19,7 @@ struct AggregateHomeView: View {
     var body: some View {
         let slots = model.featureSlots
         let featured = Set(slots.compactMap { $0.feature?.playlistID })
-        ScenePreservingScrollView {
+        ScenePreservingScrollView(tabRoot: .home) {
             // The title stays outside the lazy stack: once unloaded it could no
             // longer report that it has scrolled away.
             VStack(alignment: .leading, spacing: HomeLayout.sectionSpacing) {
@@ -60,6 +60,17 @@ struct AggregateHomeView: View {
             await model.load(force: force)
             await library
         }
+        #if os(iOS)
+        // Bottom 推荐 re-tap while already at the top: the same forced
+        // refresh the panel would run, bypassing its freshness gate.
+        .tabRootRefresh(.home) {
+            Task {
+                async let library: Void = mode.refresh(force: true)
+                await model.load(force: true)
+                await library
+            }
+        }
+        #endif
     }
 
     private var emptyPage: some View {

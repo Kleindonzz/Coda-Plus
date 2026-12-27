@@ -14,19 +14,23 @@ struct ProfileDetailLayout: DynamicProperty {
 struct ProfileDetailPage<Content: View>: View {
     var artworkBackdropURL: String?
     var usesArtworkBackdrop: Bool
+    /// Set only for the 音乐库 tab root, for bottom-bar re-tap scroll-to-top.
+    var tabRoot: IOSTab? = nil
     @ViewBuilder var content: () -> Content
     private var layout = ProfileDetailLayout()
     @Environment(\.colorScheme) private var colorScheme
 
     init(artworkBackdropURL: String? = nil, usesArtworkBackdrop: Bool = false,
+         tabRoot: IOSTab? = nil,
          @ViewBuilder content: @escaping () -> Content) {
         self.artworkBackdropURL = artworkBackdropURL
         self.usesArtworkBackdrop = usesArtworkBackdrop
+        self.tabRoot = tabRoot
         self.content = content
     }
 
     var body: some View {
-        ScenePreservingScrollView() {
+        ScenePreservingScrollView(tabRoot: tabRoot) {
             VStack(alignment: .leading, spacing: layout.sectionSpacing) {
                 content()
             }

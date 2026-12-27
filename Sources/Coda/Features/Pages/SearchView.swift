@@ -491,7 +491,7 @@ struct SearchView: View {
             // 探索 title and search share one pinned row: same height,
             // side by side, and the row stays at the top while the page
             // scrolls under it instead of scrolling away.
-            ScenePreservingScrollView {
+            ScenePreservingScrollView(tabRoot: pushedDestination == nil ? .search : nil) {
                 exploreScrollContent(includeHeader: false)
                     // Root portrait hides the bar, so the scroll view
                     // starts 44pt higher: pad by the bar row plus the
@@ -517,7 +517,7 @@ struct SearchView: View {
             // and the swipe above dismisses it).
             .ignoresSafeArea(.keyboard, edges: .bottom)
         } else {
-            ScenePreservingScrollView {
+            ScenePreservingScrollView(tabRoot: pushedDestination == nil ? .search : nil) {
                 exploreScrollContent(includeHeader: true)
             }
             .scrollDismissesKeyboard(.immediately)
@@ -549,16 +549,25 @@ struct SearchView: View {
     /// and field text sized to match, content scrolls underneath.
     private var exploreStickyHeader: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.control) {
-            Text("探索")
-                .font(Theme.Typography.pageTitle)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .accessibilityAddTraits(.isHeader)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 16)
-                .frame(height: 48)
-                .modifier(FloatingGlassSurface(shape: Capsule(), interactive: false))
-                .contentShape(Capsule())
+            // Tapping 探索 scrolls the page back to the top, like
+            // re-tapping a bottom tab. The whole capsule is the target.
+            Button {
+                searchFocused = false
+                TabRootScrollRegistry.shared.scrollToTop(tab: .search)
+            } label: {
+                Text("探索")
+                    .font(Theme.Typography.pageTitle)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityHint("回到页面顶部")
             glassSearchField
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)

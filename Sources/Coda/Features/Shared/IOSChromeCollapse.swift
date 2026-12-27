@@ -187,6 +187,9 @@ struct TopGradientFrost: View {
 /// reverse — the player rises back over the returning tab bar.
 struct CollapsedChromeBar: View {
     var transitionNamespace: Namespace.ID? = nil
+    /// Extra work for the 推荐 circle beyond expanding the bar (scroll
+    /// the current tab root to its top when already on 推荐）.
+    var onHomeTap: (() -> Void)? = nil
     @Environment(\.iosChromeCollapse) private var state
 
     /// How far the expanded mini player floats above this row.
@@ -203,6 +206,7 @@ struct CollapsedChromeBar: View {
                 iconSize: 21
             ) {
                 state.expand()
+                onHomeTap?()
             }
             .accessibilityHint("恢复完整导航栏")
             .transition(.scale(scale: 0.55).combined(with: .opacity))

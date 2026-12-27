@@ -6,6 +6,10 @@ struct ScenePreservingScrollView<Content: View>: View {
     var axes: Axis.Set = .vertical
     var showsIndicators = true
     var isPrimaryContent = true
+    /// Set on a tab root's primary scroll view （推荐 / 探索 / 音乐库） so a
+    /// bottom-bar re-tap can scroll it to the top (iOS; see
+    /// `TabRootScrollRegistry`).
+    var tabRoot: IOSTab? = nil
     @ViewBuilder var content: () -> Content
     @Environment(\.compactWindowLayout) private var compactWindowLayout
     @Environment(\.mainColumnGeometry) private var mainColumnGeometry
@@ -81,11 +85,13 @@ struct ScenePreservingScrollView<Content: View>: View {
     }
 
     init(_ axes: Axis.Set = .vertical, showsIndicators: Bool = true, isPrimaryContent: Bool = true,
+         tabRoot: IOSTab? = nil,
          file: StaticString = #fileID, line: UInt = #line,
          @ViewBuilder content: @escaping () -> Content) {
         self.axes = axes
         self.showsIndicators = showsIndicators
         self.isPrimaryContent = isPrimaryContent
+        self.tabRoot = tabRoot
         self.content = content
         #if os(iOS)
         _position = StateObject(wrappedValue: SceneScrollPosition(label: "\(file):\(line)"))
@@ -99,6 +105,7 @@ struct ScenePreservingScrollView<Content: View>: View {
                 .background(SceneScrollProbe(position: position,
                     store: axes.contains(.vertical) ? scrollStore : nil, page: scrollPage,
                     isPrimaryContent: isPrimaryContent && axes == .vertical,
+                    tabRoot: axes == .vertical ? tabRoot : nil,
                     allowsChromeOverflow: allowsChromeOverflow,
                     chromeCollapse: isPrimaryContent && axes == .vertical ? chromeCollapse : nil,
                     topFrostProgress: isPrimaryContent && axes == .vertical ? $topFrostProgress : nil))
@@ -336,6 +343,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     let store: SceneScrollPositionStore?
     let page: SceneScrollPositionStore.Page?
     let isPrimaryContent: Bool
+    var tabRoot: IOSTab? = nil
     var searchesDescendants = false
     var allowsChromeOverflow = false
     var chromeCollapse: IOSChromeCollapseState? = nil
@@ -347,6 +355,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
         probe.isUserInteractionEnabled = false
         probe.position = position
         probe.isPrimaryContent = isPrimaryContent
+        probe.tabRoot = tabRoot
         probe.searchesDescendants = searchesDescendants
         probe.allowsChromeOverflow = allowsChromeOverflow
         probe.chromeCollapse = chromeCollapse
@@ -357,6 +366,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     func updateUIView(_ view: Probe, context: Context) {
         position?.configure(store: store, page: page)
         view.isPrimaryContent = isPrimaryContent
+        view.tabRoot = tabRoot
         view.searchesDescendants = searchesDescendants
         view.allowsChromeOverflow = allowsChromeOverflow
         view.chromeCollapse = chromeCollapse
@@ -366,6 +376,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: Probe, coordinator: Void) {
+        view.unregisterTabRootScrollView()
         view.unregisterPrimaryScrollView()
         view.restoreClipping()
         view.stopCollapseReporting()
@@ -374,6 +385,8 @@ private struct SceneScrollProbe: UIViewRepresentable {
     final class Probe: UIView {
         var position: SceneScrollPosition?
         var isPrimaryContent = false
+        var tabRoot: IOSTab?
+        private weak var tabRootScrollView: UIScrollView?
         var searchesDescendants = false
         var allowsChromeOverflow = false
         var chromeCollapse: IOSChromeCollapseState?
@@ -421,9 +434,29 @@ private struct SceneScrollProbe: UIViewRepresentable {
         private weak var registeredScrollView: UIScrollView?
         private var registrationScheduled = false
 
+        /// Hand this root page's scroll view to the re-tap registry.
+        /// Re-asserted on every connect: SwiftUI can replace the scroll
+        /// view under a retained page.
+        private func registerTabRootScrollView(_ scroll: UIScrollView) {
+            guard let tabRoot else { return }
+            tabRootScrollView = scroll
+            MainActor.assumeIsolated {
+                TabRootScrollRegistry.shared.register(tab: tabRoot, scrollView: scroll)
+            }
+        }
+
+        func unregisterTabRootScrollView() {
+            guard let tabRoot, let scroll = tabRootScrollView else { return }
+            tabRootScrollView = nil
+            MainActor.assumeIsolated {
+                TabRootScrollRegistry.shared.unregister(tab: tabRoot, scrollView: scroll)
+            }
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil {
+                unregisterTabRootScrollView()
                 unregisterPrimaryScrollView()
                 restoreClipping()
             }
@@ -445,6 +478,7 @@ private struct SceneScrollProbe: UIViewRepresentable {
                 if let scroll = view as? UIScrollView {
                     hideTopScrollEdgeEffect(scroll)
                     position?.attach(scroll)
+                    registerTabRootScrollView(scroll)
                     registerPrimaryScrollView(scroll)
                     reportCollapse(from: scroll)
                     return

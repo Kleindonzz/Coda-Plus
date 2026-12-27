@@ -498,7 +498,8 @@ struct MainWindow: View {
             horizontalInset: 20,
             verticalBottomInset: bottomInset,
             maxWidth: WindowLayout.landscapeBarMaxWidth,
-            onSelect: selectLandscapeShortcut
+            onSelect: selectLandscapeShortcut,
+            onCollapsedHomeTap: { if selectedTab == .home { handleReselect(.home) } }
         )
     }
 
@@ -655,7 +656,8 @@ struct MainWindow: View {
         #if os(iOS)
         ChromeCollapseGate { state in
             if state.isCollapsed {
-                CollapsedChromeBar(transitionNamespace: compactPlayerNamespace)
+                CollapsedChromeBar(transitionNamespace: compactPlayerNamespace,
+                                   onHomeTap: { if selectedTab == .home { handleReselect(.home) } })
                     .frame(height: compactBottomChromeHeight, alignment: .bottom)
             } else {
                 expandedCompactBottomChrome
@@ -679,7 +681,7 @@ struct MainWindow: View {
                 .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
                 .modifier(NowPlayingZoomSourceReporter())
             #endif
-            GlassTabBar(items: IOSTab.barItems, selection: compactTabSelection, onReselect: popToRoot)
+            GlassTabBar(items: IOSTab.barItems, selection: compactTabSelection, onReselect: handleReselect)
                 .frame(height: Theme.Layout.FloatingChrome.tabBarHeight)
                 .padding(.horizontal, Theme.Layout.FloatingChrome.horizontalMargin)
                 .transition(.chromeTabBarMorph)
@@ -747,7 +749,12 @@ struct MainWindow: View {
     private func applyShortcut(_ shortcut: LandscapeShortcut) {
         switch shortcut {
         case .tab(let tab):
-            if tab == .library || selectedTab == tab { popToRoot(tab) }
+            if selectedTab == tab {
+                // Re-tap: pop, scroll to top, or refresh at the top.
+                handleReselect(tab)
+            } else if tab == .library {
+                popToRoot(tab)
+            }
             selectedTab = tab
             if tab == .search { searchFocusRequested = true }
         case .library(let destination):
@@ -813,6 +820,19 @@ struct MainWindow: View {
         case .search: searchPath = []
         case .library: libraryPath = []
         }
+    }
+
+    /// Bottom-bar re-tap on the current tab (iOS): pop a pushed page to
+    /// the root, else scroll the root to the top, or refresh it when
+    /// already there. macOS keeps the plain pop-to-root.
+    private func handleReselect(_ tab: IOSTab) {
+        #if os(iOS)
+        TabRootScrollRegistry.shared.handleReselect(
+            tab: tab, pathIsEmpty: binding(for: tab).wrappedValue.isEmpty
+        ) { popToRoot(tab) }
+        #else
+        popToRoot(tab)
+        #endif
     }
 
     /// Pops a NavigationStack destination without triggering the underlying UIKit pop

@@ -14,6 +14,97 @@ extension IOSTab {
     ]
 }
 
+#if os(iOS)
+/// Re-tapping the current bottom tab （推荐 / 音乐库）: first tap scrolls
+/// the tab root back to the top, a tap while already at the top refreshes
+/// it. The root pages register their primary scroll view (through
+/// `ScenePreservingScrollView(tabRoot:)`) and their forced-refresh action
+/// (through `tabRootRefresh`) here; every bottom-bar form — Safari
+/// circles, the glass tab bar, the iOS 26 native bar, the landscape
+/// capsules and the collapsed 推荐 circle — funnels its re-tap into
+/// `handleReselect` so the behavior is the same in all of them.
+@MainActor
+final class TabRootScrollRegistry {
+    static let shared = TabRootScrollRegistry()
+
+    private final class WeakScrollView {
+        weak var value: UIScrollView?
+        init(_ value: UIScrollView) { self.value = value }
+    }
+
+    private var scrollViews: [IOSTab: WeakScrollView] = [:]
+    private var refreshActions: [IOSTab: (token: UUID, action: () -> Void)] = [:]
+
+    func register(tab: IOSTab, scrollView: UIScrollView) {
+        scrollViews[tab] = WeakScrollView(scrollView)
+    }
+
+    func unregister(tab: IOSTab, scrollView: UIScrollView) {
+        if scrollViews[tab]?.value === scrollView { scrollViews[tab] = nil }
+    }
+
+    func setRefresh(tab: IOSTab, token: UUID, action: (() -> Void)?) {
+        if let action {
+            refreshActions[tab] = (token, action)
+        } else if refreshActions[tab]?.token == token {
+            refreshActions[tab] = nil
+        }
+    }
+
+    /// Whether the tab root rests at its top. Nil when no scroll view is
+    /// registered (page not mounted), so callers can fall back.
+    func isAtTop(tab: IOSTab) -> Bool? {
+        guard let scroll = scrollViews[tab]?.value, scroll.window != nil else { return nil }
+        return scroll.contentOffset.y + scroll.adjustedContentInset.top <= 1
+    }
+
+    @discardableResult
+    func scrollToTop(tab: IOSTab) -> Bool {
+        guard let scroll = scrollViews[tab]?.value, scroll.window != nil else { return false }
+        let top = CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top)
+        guard scroll.contentOffset != top else { return true }
+        scroll.setContentOffset(top, animated: !UIAccessibility.isReduceMotionEnabled)
+        return true
+    }
+
+    /// The shared re-tap behavior. A pushed page pops to the root first
+    /// (the long-standing tab re-tap); at the root, scroll to the top,
+    /// or refresh when already there. 探索 has no refresh: its top
+    /// 探索 capsule and a bottom re-tap both just scroll to the top.
+    func handleReselect(tab: IOSTab, pathIsEmpty: Bool, popToRoot: () -> Void) {
+        guard pathIsEmpty else { return popToRoot() }
+        if isAtTop(tab: tab) == false {
+            scrollToTop(tab: tab)
+        } else if tab != .search, let refresh = refreshActions[tab] {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            refresh.action()
+        } else {
+            scrollToTop(tab: tab)
+        }
+    }
+}
+
+private struct TabRootRefreshModifier: ViewModifier {
+    let tab: IOSTab
+    let action: () -> Void
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { TabRootScrollRegistry.shared.setRefresh(tab: tab, token: token, action: action) }
+            .onDisappear { TabRootScrollRegistry.shared.setRefresh(tab: tab, token: token, action: nil) }
+    }
+}
+
+extension View {
+    /// Registers this tab root's forced refresh for a bottom-bar re-tap
+    /// while already at the top (see `TabRootScrollRegistry`).
+    func tabRootRefresh(_ tab: IOSTab, action: @escaping () -> Void) -> some View {
+        modifier(TabRootRefreshModifier(tab: tab, action: action))
+    }
+}
+#endif
+
 private struct CompactWindowLayoutKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -599,6 +690,9 @@ struct LandscapeChromeBar: View {
     /// Optional width cap for very wide desktop/iPad screens, centered horizontally.
     var maxWidth: CGFloat? = nil
     let onSelect: (LandscapeShortcut) -> Void
+    /// Extra work for the collapsed 推荐 circle beyond expanding the bar
+    /// (scroll the current tab root to its top when already on 推荐）.
+    var onCollapsedHomeTap: (() -> Void)? = nil
 
     /// The item just chosen, marked at once. The page itself may follow later and
     /// without animation: a Cover Flow row (every shortcut on the right) changes the
@@ -642,6 +736,7 @@ struct LandscapeChromeBar: View {
                         FloatingGlassCircleButton(systemImage: "house", label: "推荐",
                                                   diameter: Self.height, iconSize: 21) {
                             expand()
+                            onCollapsedHomeTap?()
                         }
                         .accessibilityHint("恢复完整导航栏")
                         .transition(.scale(scale: 0.55).combined(with: .opacity))
