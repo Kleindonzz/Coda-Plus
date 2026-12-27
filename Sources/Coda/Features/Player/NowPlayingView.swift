@@ -1720,13 +1720,19 @@ struct NowPlayingTrackMoreMenu: View {
 
     /// Only the playing song has a source playlist; this menu is also the
     /// player bar's, where no destination handler is passed in.
+    /// `trailingDivider` puts the separator under this row only when the
+    /// row itself shows, so menus without a source playlist do not start
+    /// with a stray divider above 复制链接.
     @ViewBuilder
-    private var sourcePlaylistButton: some View {
+    private func sourcePlaylistButton(trailingDivider: Bool = false) -> some View {
         if resolvedPlayer.currentTrack?.id == track.id, let playlistID = resolvedPlayer.source.playlistID {
             Button { openDestination(.playlist(playlistID)) } label: {
                 Label("前往来源歌单", systemImage: "music.note.list")
             }
             .accessibilityIdentifier("goToSourcePlaylist")
+            if trailingDivider {
+                Divider()
+            }
         }
     }
 
@@ -1755,7 +1761,7 @@ struct NowPlayingTrackMoreMenu: View {
         SleepTimerMenu(player: resolvedPlayer)
         #endif
         Divider()
-        sourcePlaylistButton
+        sourcePlaylistButton()
         if track.album.id != 0 {
             let album = track.album
             Button { openDestination(.album(album.id)) } label: {
@@ -1780,7 +1786,7 @@ struct NowPlayingTrackMoreMenu: View {
             playbackControls
             Divider()
         }
-        sourcePlaylistButton
+        sourcePlaylistButton(trailingDivider: true)
         Button {
             Platform.copyToPasteboard(string: track.musicShareURL?.absoluteString ?? "")
             ToastCenter.shared.show(String(localized: "链接已复制"))

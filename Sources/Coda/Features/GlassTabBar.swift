@@ -398,18 +398,30 @@ struct IOSMiniPlayerBar: View {
         #endif
     }
 
-    @ViewBuilder
     private var playerBarSurface: some View {
-        if presentation.drawsBackground {
-            // The zoom source wraps the glass, so the surface travels with the content. Keep
-            // this out of a GlassEffectContainer: that lifts the glass into the container's
-            // own views, and the zoom then flies a bare bar on an opaque white backing.
-            content
-                .blocksTouchPassThrough(in: Capsule())
-                .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true, isZoomSource: transitionNamespace != nil))
-                .modifier(MiniPlayerZoomSource(namespace: transitionNamespace))
-        } else {
-            content
+        Group {
+            if presentation.drawsBackground {
+                // The zoom source wraps the glass, so the surface travels with the content. Keep
+                // this out of a GlassEffectContainer: that lifts the glass into the container's
+                // own views, and the zoom then flies a bare bar on an opaque white backing.
+                content
+                    .blocksTouchPassThrough(in: Capsule())
+                    .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true, isZoomSource: transitionNamespace != nil))
+                    .modifier(MiniPlayerZoomSource(namespace: transitionNamespace))
+            } else {
+                content
+            }
+        }
+        // macOS: right-click; iOS: long-press. The menu hangs on the whole
+        // capsule, not just the cover/title button: iOS lifts the menu's
+        // source view as its preview, so a button-only source previewed
+        // the cover and title alone, shifted out of the glass capsule
+        // that stayed behind. Whole-capsule source previews the capsule
+        // in place, cover, title and controls together.
+        .contextMenu {
+            if let track = player.currentTrack {
+                NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
+            }
         }
     }
 
@@ -422,12 +434,6 @@ struct IOSMiniPlayerBar: View {
                 trackSummary
             }
             .buttonStyle(.plain)
-            // macOS: right-click; iOS: long-press.
-            .contextMenu {
-                if let track = player.currentTrack {
-                    NowPlayingTrackMoreMenuContents(track: track, usesPortraitStyle: false)
-                }
-            }
             .accessibilityLabel(nowPlayingAccessibilityLabel)
             .accessibilityHint("打开正在播放")
 
