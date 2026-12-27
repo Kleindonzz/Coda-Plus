@@ -340,6 +340,18 @@ struct SearchView: View {
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
     @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
+    @Environment(\.pushedDestination) private var pushedDestination
+    /// Phone portrait tab root: the 探索/search row sits where the
+    /// navigation bar would be, so the bar itself is hidden (below) and
+    /// the row lives in the page's own bounds. Lifting the row into the
+    /// bar with an offset left it outside the scroll view's frame, where
+    /// hit testing never reached it and the transparent system bar sat
+    /// above it — taps on the search capsule did nothing and no keyboard
+    /// appeared. A pushed search page keeps its bar (and back button)
+    /// and puts the row below it instead.
+    private var hidesNavigationBarForHeader: Bool {
+        phoneLayout.isEnabled && !phoneLandscapeChrome && pushedDestination == nil
+    }
     #endif
 
     init(query: String, focusRequested: Binding<Bool> = .constant(false)) {
@@ -351,6 +363,14 @@ struct SearchView: View {
 
     var body: some View {
         searchPage
+        #if os(iOS)
+        // See `hidesNavigationBarForHeader`: without this the sticky
+        // header row would have to be offset up into the bar's bounds,
+        // where taps never reach the search field. Only applied when
+        // hiding, so landscape/pushed pages keep the visibility the
+        // shared navigation chrome sets.
+        .modifier(ExploreRootNavigationBarHidden(hidden: hidesNavigationBarForHeader))
+        #endif
         .onSubmit(of: .search) {
             commitSearch(searchText)
             #if os(iOS)
@@ -435,6 +455,12 @@ struct SearchView: View {
         .padding(.trailing, searchText.isEmpty ? 16 : 4)
         .frame(height: 48)
         .modifier(SearchFieldSurface(glass: glass))
+        #if os(iOS)
+        // The whole capsule focuses, not just the text field's own
+        // intrinsic height in its middle: tapping the magnifier or the
+        // capsule's padding must raise the keyboard too.
+        .onTapGesture { if glass { searchFocused = true } }
+        #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("iPadSearchBar")
         .task(id: focusRequested) {
@@ -467,10 +493,16 @@ struct SearchView: View {
             // scrolls under it instead of scrolling away.
             ScenePreservingScrollView {
                 exploreScrollContent(includeHeader: false)
-                    // Header lifted into the bar row (below): content starts
-                    // 12pt under it, the same gap other tab roots keep
-                    // under their titles. Landscape keeps the full inset.
-                    .padding(.top, phoneLandscapeChrome ? 64 : 8)
+                    // Root portrait hides the bar, so the scroll view
+                    // starts 44pt higher: pad by the bar row plus the
+                    // header's top gap to keep content at the same
+                    // absolute position as before. A pushed page keeps
+                    // its bar and needs room for the whole header row
+                    // under it. Landscape keeps the full inset.
+                    .padding(.top, phoneLandscapeChrome ? 64
+                             : hidesNavigationBarForHeader
+                                ? Theme.Spacing.small + AppTabRootTitleHeader.barOverlap + 8
+                                : Theme.Spacing.small + 48 + AppTabRootTitleHeader.gapBelow)
             }
             .overlay(alignment: .top) { exploreStickyHeader }
         } else {
@@ -509,13 +541,14 @@ struct SearchView: View {
         // matches the search capsule's trailing distance.
         .padding(.horizontal, phoneLayout.contentInset)
         .padding(.top, Theme.Spacing.small)
-        // Same top position as 推荐/音乐库 titles, which lift
-        // `barOverlap` into the navigation bar row instead of sitting
-        // below it. Offset (not negative padding) so the row's hit area
-        // travels with it. Landscape has no bar row, so no lift there.
-        .offset(y: phoneLandscapeChrome
-                ? 0
-                : -(Theme.Spacing.small + AppTabRootTitleHeader.barOverlap))
+        // No upward offset into the navigation bar row: an offset row
+        // sits outside the scroll view's bounds, hit testing stops at
+        // those bounds, and the transparent system bar above it takes
+        // the tap, so the search field never focused. The root page
+        // hides the bar instead (see `hidesNavigationBarForHeader`),
+        // which puts this row at the same靠顶 position inside the
+        // page's own hittable area; a pushed page shows the row below
+        // its bar and back button.
         .aboveHorizontalScroller()
         .zIndex(1)
     }
@@ -1023,6 +1056,24 @@ private enum SearchLayout {
     static let artistSize: CGFloat = 128
 }
 
+
+#if os(iOS)
+/// Hides the navigation bar only on the phone-portrait 探索 tab root,
+/// where the sticky title/search row takes the bar's place. A no-op
+/// elsewhere so the shared navigation chrome keeps control there.
+private struct ExploreRootNavigationBarHidden: ViewModifier {
+    let hidden: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if hidden {
+            content.toolbar(.hidden, for: .navigationBar)
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// Search field surface: plain tinted rounded rect inline, liquid-glass
 /// capsule in the pinned 探索 header.
