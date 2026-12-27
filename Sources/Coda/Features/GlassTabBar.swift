@@ -535,8 +535,8 @@ private struct PlayerCapsuleMenuOverlay: View {
                 Color(.systemBackground).opacity(0.94)
             } else {
                 ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    Color.black.opacity(0.06)
+                    Rectangle().fill(.ultraThinMaterial).opacity(0.4)
+                    Color.black.opacity(0.02)
                 }
             }
         }
