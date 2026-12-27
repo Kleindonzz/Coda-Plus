@@ -505,10 +505,9 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
         }
-        // Title text starts at the same leading inset as 推荐/音乐库
-        // titles: the capsule's own 16pt inner padding is backed out.
-        .padding(.leading, max(0, phoneLayout.contentInset - 16))
-        .padding(.trailing, phoneLayout.contentInset)
+        // Symmetric edge margins: the 探索 capsule's leading distance
+        // matches the search capsule's trailing distance.
+        .padding(.horizontal, phoneLayout.contentInset)
         .padding(.top, Theme.Spacing.small)
         // Same top position as 推荐/音乐库 titles, which lift
         // `barOverlap` into the navigation bar row instead of sitting

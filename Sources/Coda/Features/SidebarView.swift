@@ -1012,7 +1012,7 @@ struct AccountSwitcherGlassPill: View {
     /// opens its detail popover (avatar, nickname, membership level), where
     /// enabling/disabling also lives.
     private var platformChips: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 12) {
             ForEach(AccountCardEntry.all) { entry in
                 PlatformChip(entry: entry)
             }
