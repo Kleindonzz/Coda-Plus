@@ -122,6 +122,9 @@ struct ScenePreservingScrollView<Content: View>: View {
         // No system scroll edge band under the bar: the gradient frost
         // below is the only top blur, fading to zero with zero tint.
         .compatHiddenTopScrollEdgeEffect()
+        // Keyboard up (search field focused): scrolling either way
+        // dismisses it at once, on every page using this scroll view.
+        .scrollDismissesKeyboard(.immediately)
         #endif
         #if os(iOS)
         // Gradient frost over the top/navigation area once scrolled:

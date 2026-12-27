@@ -601,7 +601,7 @@ private struct AggregateSongsPage: View {
         .musicLibraryNavigationTitle(page.title, enabled: true)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         #endif
     }
 

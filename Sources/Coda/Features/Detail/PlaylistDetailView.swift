@@ -446,7 +446,7 @@ struct PlaylistDetailView: View {
         .musicLibraryNavigationTitle(displayedDetail?.name ?? String(localized: "歌单"), enabled: true)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         // The navigation-bar-row search beside the back button comes from
         // PlaylistHeader itself (shared by every playlist page).
         #endif

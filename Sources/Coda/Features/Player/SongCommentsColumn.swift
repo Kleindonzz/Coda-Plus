@@ -195,7 +195,7 @@ struct SongCommentsColumn: View {
             .padding(.vertical, Theme.Spacing.control)
         }
         #if os(iOS)
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         #endif
         .refreshable { await model.reload() }
     }

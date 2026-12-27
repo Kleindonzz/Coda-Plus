@@ -154,7 +154,7 @@ struct AddToPlaylistContent: View {
                 }
             }
             #if os(iOS)
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.immediately)
             #endif
         }
         .buttonStyle(.plain)
