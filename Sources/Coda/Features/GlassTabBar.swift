@@ -670,7 +670,12 @@ struct CapsuleTwoStagePressModifier: ViewModifier {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if pressStart == nil {
-                    // Stage one: grow in place right away.
+                    // Stage one: grow in place right away, with a light
+                    // haptic tick. Stage two's firmer impact fires when
+                    // the menu presents (presentCapsuleMenu), matching
+                    // the system context menu's long-press feedback.
+                    UIImpactFeedbackGenerator(style: .light)
+                        .impactOccurred(intensity: 0.6)
                     pressStart = value.time
                     cancelledByMovement = false
                     presentedForTouch = false
