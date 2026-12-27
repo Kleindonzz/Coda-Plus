@@ -501,7 +501,8 @@ struct SearchView: View {
                     // under it. Landscape keeps the full inset.
                     .padding(.top, phoneLandscapeChrome ? 64
                              : hidesNavigationBarForHeader
-                                ? Theme.Spacing.small + AppTabRootTitleHeader.barOverlap + 8
+                                ? exploreHeaderTopPadding + 48
+                                    + AppTabRootTitleHeader.gapBelow - Theme.Spacing.component
                                 : Theme.Spacing.small + 48 + AppTabRootTitleHeader.gapBelow)
             }
             .overlay(alignment: .top) { exploreStickyHeader }
@@ -528,6 +529,20 @@ struct SearchView: View {
     }
 
     #if os(iOS)
+    /// Top padding that puts the 探索 text itself where the other tab
+    /// roots' titles sit. Those titles (`AppTabRootTitleHeader`, lifted
+    /// by `barOverlap` into the 44pt bar row) start 8pt below the status
+    /// bar; here the text is centered in a 48pt capsule, so the capsule
+    /// starts half the height difference higher and the glyphs land on
+    /// the same line. Only the root page (bar hidden, row at the page
+    /// top) aligns this way; a pushed page keeps the row below its bar
+    /// with the plain small gap, as does landscape.
+    private var exploreHeaderTopPadding: CGFloat {
+        guard hidesNavigationBarForHeader else { return Theme.Spacing.small }
+        let titleLineHeight = UIFont.preferredFont(forTextStyle: .largeTitle).lineHeight
+        return max(0, Theme.Spacing.small - (48 - titleLineHeight) / 2)
+    }
+
     /// 探索 title and the liquid-glass search capsule share one floating
     /// row pinned over the scrolling content: both 48pt tall, title text
     /// and field text sized to match, content scrolls underneath.
@@ -547,10 +562,15 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
         }
-        // Symmetric edge margins: the 探索 capsule's leading distance
-        // matches the search capsule's trailing distance.
-        .padding(.horizontal, phoneLayout.contentInset)
-        .padding(.top, Theme.Spacing.small)
+        // The 探索 text starts at the same leading distance as the
+        // other tab roots' titles (`contentInset`, 20pt on phone):
+        // the capsule's own 16pt inner padding is subtracted from the
+        // row's leading margin, so the glyphs — not the capsule edge —
+        // line up with 推荐/音乐库. The search capsule keeps the full
+        // `contentInset` trailing margin, on the same row and height.
+        .padding(.leading, max(0, phoneLayout.contentInset - 16))
+        .padding(.trailing, phoneLayout.contentInset)
+        .padding(.top, exploreHeaderTopPadding)
         // No upward offset into the navigation bar row: an offset row
         // sits outside the scroll view's bounds, hit testing stops at
         // those bounds, and the transparent system bar above it takes
