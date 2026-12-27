@@ -428,19 +428,6 @@ struct LegacyTabSurface: ViewModifier {
 /// exactly where it is, scaled up around its own center, with a frosted
 /// layer under both it and the popup. One shared presenter, like
 /// `AddToPlaylistPresenter`, so every capsule form presents the same way.
-/// Animation curves matched to the system context menu (track rows):
-/// a soft spring grows the preview in place while holding, the menu
-/// springs out from the preview's edge over a fading frost, and
-/// dismissal reverses slightly faster with almost no bounce.
-enum PlayerCapsuleMenuAnimation {
-    /// Stage-one preparatory growth, like the system preview lift.
-    static let press = Animation.spring(response: 0.4, dampingFraction: 0.86)
-    /// Menu + frost + replica presentation.
-    static let present = Animation.spring(response: 0.38, dampingFraction: 0.86)
-    /// Dismissal settles back into the capsule.
-    static let dismiss = Animation.spring(response: 0.3, dampingFraction: 0.92)
-}
-
 @MainActor
 final class PlayerCapsuleMenuPresenter: ObservableObject {
     static let shared = PlayerCapsuleMenuPresenter()
@@ -464,7 +451,7 @@ final class PlayerCapsuleMenuPresenter: ObservableObject {
     func present(track: Track, sourceFrame: CGRect,
                  replicaDrawsBackground: Bool,
                  replica: @escaping () -> AnyView) {
-        withAnimation(PlayerCapsuleMenuAnimation.present) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
             item = Item(track: track, sourceFrame: sourceFrame,
                         replica: replica,
                         replicaDrawsBackground: replicaDrawsBackground)
@@ -473,7 +460,7 @@ final class PlayerCapsuleMenuPresenter: ObservableObject {
 
     func dismiss() {
         guard item != nil else { return }
-        withAnimation(PlayerCapsuleMenuAnimation.dismiss) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
             item = nil
         }
     }
@@ -548,10 +535,8 @@ private struct PlayerCapsuleMenuOverlay: View {
                 Color(.systemBackground).opacity(0.94)
             } else {
                 ZStack {
-                    // Light frost only: keep the page behind clearly
-                    // readable, just slightly blurred.
-                    Rectangle().fill(.ultraThinMaterial).opacity(0.4)
-                    Color.black.opacity(0.02)
+                    Rectangle().fill(.ultraThinMaterial)
+                    Color.black.opacity(0.06)
                 }
             }
         }
@@ -579,16 +564,10 @@ private struct PlayerCapsuleMenuOverlay: View {
             .position(x: source.midX, y: source.midY)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            // Insertion scales from the stage-one size (1.04) to the
-            // presented size (1.05), continuing the press growth like
-            // the system preview; removal scales back down into the
-            // real capsule.
             .transition(reduceMotion
                         ? .opacity
-                        : .asymmetric(
-                            insertion: .scale(scale: 1.04 / 1.05),
-                            removal: .scale(scale: 1 / 1.05)
-                                .combined(with: .opacity)))
+                        : .scale(scale: 1 / 1.05)
+                            .combined(with: .opacity))
     }
 
     private func popup(width: CGFloat, maxHeight: CGFloat) -> some View {
@@ -625,15 +604,10 @@ private struct PlayerCapsuleMenuOverlay: View {
         .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         // Taps on the popup's empty areas must not fall to the backdrop.
         .onTapGesture {}
-        // Grows out of the capsule's top edge, like the system menu
-        // springing from its preview; removal shrinks back toward it.
         .transition(reduceMotion
                     ? .opacity
-                    : .asymmetric(
-                        insertion: .scale(scale: 0.9, anchor: .bottom)
-                            .combined(with: .opacity),
-                        removal: .scale(scale: 0.96, anchor: .bottom)
-                            .combined(with: .opacity)))
+                    : .scale(scale: 0.96, anchor: .bottom)
+                        .combined(with: .opacity))
     }
 }
 
@@ -684,25 +658,15 @@ private struct PlayerCapsulePopupHeightKey: PreferenceKey {
 }
 
 
-/// Two-stage press for the player capsule. Stage one, from touch-down:
-/// the capsule grows around its own center (preparatory state, no menu,
-/// no frost). Holding for 0.5s — the same system long-press duration as
-/// a track row's context menu, which sets no custom duration — is stage
-/// two: `onPresent` opens the menu popup over frost. Releasing during
-/// stage one retracts the capsule and presents nothing; a deliberate
-/// hold released early also swallows
-/// the tap underneath, while a quick tap stays a tap. Moving past the
-/// threshold hands the touch to the swipe-to-skip drag and retracts.
-struct CapsuleTwoStagePressModifier: ViewModifier {
+/// Long press for the player capsule: holding for 0.45s presents the
+/// menu popup over frost via `onPresent`. Releasing early presents
+/// nothing; a deliberate hold released early also swallows the tap
+/// underneath, while a quick tap stays a tap. Moving past the
+/// threshold hands the touch to the swipe-to-skip drag.
+struct CapsuleLongPressModifier: ViewModifier {
     @Binding var suppressTap: Bool
-    /// Mirrors stage one so a capsule whose press area is only part of
-    /// it (the adaptive bar's center) can scale as a whole.
-    @Binding var isPressing: Bool
-    /// Whether this modifier scales the view it is attached to.
-    var appliesScale = true
     let onPresent: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var presentedForTouch = false
     @State private var cancelledByMovement = false
     @State private var pressStart: Date?
@@ -710,33 +674,22 @@ struct CapsuleTwoStagePressModifier: ViewModifier {
     @State private var suppressGeneration = 0
 
     func body(content: Content) -> some View {
-        content
-            .scaleEffect(appliesScale && isPressing && !reduceMotion ? 1.04 : 1)
-            .animation(PlayerCapsuleMenuAnimation.press, value: isPressing)
-            .simultaneousGesture(pressGesture)
+        content.simultaneousGesture(pressGesture)
     }
 
     private var pressGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if pressStart == nil {
-                    // Stage one: grow in place right away, with a light
-                    // haptic tick. Stage two's firmer impact fires when
-                    // the menu presents (presentCapsuleMenu), matching
-                    // the system context menu's long-press feedback.
-                    UIImpactFeedbackGenerator(style: .light)
-                        .impactOccurred(intensity: 0.6)
                     pressStart = value.time
                     cancelledByMovement = false
                     presentedForTouch = false
-                    isPressing = true
                     presentTask?.cancel()
                     presentTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        try? await Task.sleep(nanoseconds: 450_000_000)
                         guard !Task.isCancelled, pressStart != nil,
                               !cancelledByMovement, !presentedForTouch
                         else { return }
-                        // Stage two: menu popup + frost.
                         presentedForTouch = true
                         suppressTap = true
                         onPresent()
@@ -747,7 +700,6 @@ struct CapsuleTwoStagePressModifier: ViewModifier {
                          value.translation.height) > 12 {
                     cancelledByMovement = true
                     presentTask?.cancel()
-                    isPressing = false
                 }
             }
             .onEnded { value in
@@ -758,9 +710,8 @@ struct CapsuleTwoStagePressModifier: ViewModifier {
                 pressStart = nil
                 presentedForTouch = false
                 cancelledByMovement = false
-                isPressing = false
-                // Quick tap stays a tap; releasing a deliberate stage-one
-                // hold (or the touch that opened the menu) must not also
+                // Quick tap stays a tap; releasing a deliberate hold
+                // (or the touch that opened the menu) must not also
                 // fire the button underneath.
                 if wasPresented || held >= 0.25 {
                     suppressTap = true
@@ -826,8 +777,6 @@ struct IOSMiniPlayerBar: View {
     /// Global frame of the capsule surface, for the long-press popup's
     /// in-place scaled replica.
     @State private var capsuleFrame = CGRect.zero
-    /// Stage one of the two-stage press: capsule grown in place.
-    @State private var capsulePressing = false
     #endif
     let presentation: Presentation
     /// Safari capsule only: a swipe up on the capsule opens 探索.
@@ -872,9 +821,9 @@ struct IOSMiniPlayerBar: View {
             }
         }
         #if os(iOS)
-        // Two-stage press: stage one grows the capsule in place,
-        // holding to 0.5s presents the custom popup over frost (see
-        // CapsuleTwoStagePressModifier / PlayerCapsuleMenuPresenter).
+        // Long press presents the custom popup over frost, capsule
+        // scaled around its center in place (see
+        // CapsuleLongPressModifier / PlayerCapsuleMenuPresenter).
         // The system context menu lifted and shifted the capsule.
         .background {
             GeometryReader { proxy in
@@ -883,9 +832,8 @@ struct IOSMiniPlayerBar: View {
             }
         }
         .onPreferenceChange(PlayerCapsuleFrameKey.self) { capsuleFrame = $0 }
-        .modifier(CapsuleTwoStagePressModifier(
-            suppressTap: $suppressBarTap,
-            isPressing: $capsulePressing
+        .modifier(CapsuleLongPressModifier(
+            suppressTap: $suppressBarTap
         ) { presentCapsuleMenu() })
         .accessibilityAction(named: "更多操作") { presentCapsuleMenu(fromTouch: false) }
         #else

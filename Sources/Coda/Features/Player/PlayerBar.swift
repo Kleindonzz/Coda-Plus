@@ -95,10 +95,6 @@ struct AdaptiveCapsulePlayerBar: View {
     /// Global frame of the whole capsule, for the long-press popup's
     /// in-place scaled replica, and its one-presentation-per-touch latch.
     @State private var capsuleFrame = CGRect.zero
-    /// Stage one of the two-stage press: whole capsule grown in place,
-    /// driven by the press on its center display.
-    @State private var capsulePressing = false
-    @Environment(\.accessibilityReduceMotion) private var capsuleReduceMotion
     #endif
 
     private var orderActive: Bool {
@@ -173,10 +169,6 @@ struct AdaptiveCapsulePlayerBar: View {
         .blocksTouchPassThrough(in: Capsule())
         .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true, isZoomSource: transitionNamespace != nil))
         .modifier(CapsuleZoomSource(namespace: transitionNamespace))
-        #if os(iOS)
-        .scaleEffect(capsulePressing && !capsuleReduceMotion ? 1.04 : 1)
-        .animation(PlayerCapsuleMenuAnimation.press, value: capsulePressing)
-        #endif
         #if os(macOS)
         // iOS is tap-only: no swipe-up-to-expand, so a diagonal
         // swipe-to-skip can never open the player page.
@@ -199,9 +191,8 @@ struct AdaptiveCapsulePlayerBar: View {
     }
 
     #if os(iOS)
-    /// Two-stage press on the center display: stage one grows the
-    /// whole capsule in place, holding to 0.5s presents the custom
-    /// popup over frost (see CapsuleTwoStagePressModifier).
+    /// Long press on the center display presents the custom popup
+    /// over frost (see CapsuleLongPressModifier).
     private func presentCapsuleMenu() {
         guard let track = player.currentTrack,
               capsuleFrame != .zero else { return }
@@ -209,9 +200,6 @@ struct AdaptiveCapsulePlayerBar: View {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         var replica = self
         replica.transitionNamespace = nil
-        // The overlay scales the replica itself; stage one's growth
-        // must not compound inside it.
-        replica.capsulePressing = false
         PlayerCapsuleMenuPresenter.shared.present(
             track: track, sourceFrame: capsuleFrame,
             replicaDrawsBackground: true
@@ -351,10 +339,8 @@ struct AdaptiveCapsulePlayerBar: View {
         }
         .frame(height: LandscapeChromeBar.height)
         #if os(iOS)
-        .modifier(CapsuleTwoStagePressModifier(
-            suppressTap: $suppressBarTap,
-            isPressing: $capsulePressing,
-            appliesScale: false
+        .modifier(CapsuleLongPressModifier(
+            suppressTap: $suppressBarTap
         ) { presentCapsuleMenu() })
         #else
         // macOS: right-click. Same menu as the ellipsis button.
