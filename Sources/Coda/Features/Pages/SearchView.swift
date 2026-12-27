@@ -562,14 +562,12 @@ struct SearchView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
         }
-        // The 探索 text starts at the same leading distance as the
-        // other tab roots' titles (`contentInset`, 20pt on phone):
-        // the capsule's own 16pt inner padding is subtracted from the
-        // row's leading margin, so the glyphs — not the capsule edge —
-        // line up with 推荐/音乐库. The search capsule keeps the full
-        // `contentInset` trailing margin, on the same row and height.
-        .padding(.leading, max(0, phoneLayout.contentInset - 16))
-        .padding(.trailing, phoneLayout.contentInset)
+        // The 探索 capsule's leading edge sits the same distance from
+        // the screen edge as the search capsule's trailing edge
+        // (`contentInset`, 20pt on phone on both sides), so the row is
+        // symmetric. The top padding above still lands the 探索 text
+        // on the same line as the other tab roots' titles.
+        .padding(.horizontal, phoneLayout.contentInset)
         .padding(.top, exploreHeaderTopPadding)
         // No upward offset into the navigation bar row: an offset row
         // sits outside the scroll view's bounds, hit testing stops at
