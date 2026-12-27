@@ -28,6 +28,12 @@ struct IOSInlinePlaybackQueueView: View {
     /// exactly where they were.
     @State private var edgeGutterLeading: CGFloat = 0
     @State private var edgeGutterTrailing: CGFloat = 0
+    /// Custom scroll thumb metrics (the system indicator cannot be
+    /// thickened): progress 0...1 and visible height fraction.
+    @State private var scrollThumbProgress: CGFloat = 0
+    @State private var scrollThumbHeightFraction: CGFloat = 1
+    @State private var scrollThumbVisible = false
+    @State private var scrollThumbHideTask: Task<Void, Never>? = nil
 
     /// Scroll anchor for the current-song row.
     private static let currentRowID = "inlineQueueCurrent"
@@ -110,6 +116,17 @@ struct IOSInlinePlaybackQueueView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 #if os(iOS)
+                // The probe hides the system indicator once attached and
+                // reports geometry for the thicker custom thumb below;
+                // if it never attaches, the system indicator stays.
+                .background {
+                    QueueScrollProbe { progress, heightFraction in
+                        updateScrollThumb(progress: progress,
+                                          heightFraction: heightFraction)
+                    }
+                }
+                #endif
+                #if os(iOS)
                 .environment(\.editMode, .constant(.active))
                 #endif
                 .mask {
@@ -136,6 +153,25 @@ struct IOSInlinePlaybackQueueView: View {
             // hugs the trailing edge; row insets absorb the widening.
             .padding(.leading, -edgeGutterLeading)
             .padding(.trailing, -edgeGutterTrailing)
+            #if os(iOS)
+            // Thicker thumb (6pt vs the system's ~3pt) on the widened
+            // frame, so it sits at the window's trailing edge.
+            .overlay {
+                GeometryReader { geo in
+                    let trackHeight = geo.size.height
+                    let thumbHeight = max(36, trackHeight * scrollThumbHeightFraction)
+                    Capsule()
+                        .fill(Color.white.opacity(0.55))
+                        .frame(width: 6, height: thumbHeight)
+                        .position(x: geo.size.width - 5,
+                                  y: thumbHeight / 2
+                                    + scrollThumbProgress * max(trackHeight - thumbHeight, 0))
+                        .opacity(scrollThumbVisible && scrollThumbHeightFraction < 1 ? 1 : 0)
+                        .animation(.easeOut(duration: 0.25), value: scrollThumbVisible)
+                }
+                .allowsHitTesting(false)
+            }
+            #endif
         }
         .foregroundStyle(.white)
         .padding(.horizontal, flushPanelEdges ? 0 : Theme.Layout.trackListInset)
@@ -199,6 +235,24 @@ struct IOSInlinePlaybackQueueView: View {
         if abs(trailing - edgeGutterTrailing) > 0.5 { edgeGutterTrailing = trailing }
         #endif
     }
+
+    #if os(iOS)
+    private func updateScrollThumb(progress: CGFloat, heightFraction: CGFloat) {
+        let moved = abs(progress - scrollThumbProgress) > 0.0005
+        if moved { scrollThumbProgress = progress }
+        if abs(heightFraction - scrollThumbHeightFraction) > 0.0005 {
+            scrollThumbHeightFraction = heightFraction
+        }
+        guard moved, heightFraction < 1 else { return }
+        scrollThumbVisible = true
+        scrollThumbHideTask?.cancel()
+        scrollThumbHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            scrollThumbVisible = false
+        }
+    }
+    #endif
 
     private var subtitle: String {
         let history = historyItems.count
@@ -352,10 +406,23 @@ private struct InlineQueueRowStyle: ViewModifier {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
 
+    /// Extra trailing row inset on upcoming rows only: the native
+    /// reorder grip follows the row insets, so this pulls it inside
+    /// the translucent box, right-aligned with the current row's
+    /// playing indicator (whose trailing edge sits one control
+    /// spacing inside the box). The box background keeps the original
+    /// trailing inset, so the box itself does not move, and the
+    /// content's negative trailing padding restores its full width.
+    private var gripShift: CGFloat {
+        if case .upcoming = kind { return Theme.Spacing.control * 2 }
+        return 0
+    }
+
     func body(content: Content) -> some View {
         content
+            .padding(.trailing, -gripShift)
             .listRowInsets(EdgeInsets(top: 2, leading: leadingInset,
-                                      bottom: 2, trailing: trailingInset))
+                                      bottom: 2, trailing: trailingInset + gripShift))
             .listRowSeparator(.hidden)
             .listRowBackground(background)
     }
@@ -386,3 +453,117 @@ private struct InlineQueueItem: Identifiable {
     let id = UUID()
     var track: Track
 }
+
+#if os(iOS)
+/// Finds the List's backing scroll view, hides its (thin) system
+/// indicator, and reports scroll geometry for the custom thumb.
+/// Sits in the List's background, so it searches ancestors'
+/// descendants, matching the scroll view with the List's own height
+/// to avoid attaching to some other page's scroller.
+private struct QueueScrollProbe: UIViewRepresentable {
+    var onUpdate: (CGFloat, CGFloat) -> Void
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onUpdate = onUpdate
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.onUpdate = onUpdate
+        view.connect()
+    }
+
+    static func dismantleUIView(_ view: ProbeView, coordinator: ()) {
+        view.detach()
+    }
+
+    final class ProbeView: UIView {
+        var onUpdate: ((CGFloat, CGFloat) -> Void)?
+        private weak var scrollView: UIScrollView?
+        private var observations: [NSKeyValueObservation] = []
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { detach() }
+            connect()
+            DispatchQueue.main.async { [weak self] in self?.connect() }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            connect()
+        }
+
+        func detach() {
+            observations.forEach { $0.invalidate() }
+            observations = []
+            scrollView?.showsVerticalScrollIndicator = true
+            scrollView = nil
+        }
+
+        func connect() {
+            guard window != nil else { return }
+            if let scrollView {
+                scrollView.showsVerticalScrollIndicator = false
+                report(scrollView)
+                return
+            }
+            var ancestor = superview
+            while let view = ancestor {
+                if let scroll = matchingScrollView(in: view) {
+                    attach(scroll)
+                    return
+                }
+                // Stay inside this page's hosting controller.
+                if view.next is UIViewController { return }
+                ancestor = view.superview
+            }
+        }
+
+        private func matchingScrollView(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView,
+               !(scroll is UITextView), scroll.isScrollEnabled,
+               abs(scroll.bounds.height - bounds.height) < 2,
+               bounds.height > 0 {
+                return scroll
+            }
+            for child in view.subviews where child !== self {
+                if let scroll = matchingScrollView(in: child) { return scroll }
+            }
+            return nil
+        }
+
+        private func attach(_ scroll: UIScrollView) {
+            scrollView = scroll
+            scroll.showsVerticalScrollIndicator = false
+            observations = [
+                scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+                    self?.report(scroll)
+                },
+                scroll.observe(\.contentSize, options: [.new]) { [weak self] scroll, _ in
+                    self?.report(scroll)
+                },
+                scroll.observe(\.bounds, options: [.new]) { [weak self] scroll, _ in
+                    self?.report(scroll)
+                }
+            ]
+            report(scroll)
+        }
+
+        private func report(_ scroll: UIScrollView) {
+            let inset = scroll.adjustedContentInset
+            let viewport = scroll.bounds.height - inset.top - inset.bottom
+            let content = scroll.contentSize.height
+            guard viewport > 0, content > viewport else {
+                onUpdate?(0, 1)
+                return
+            }
+            let offset = scroll.contentOffset.y + inset.top
+            let progress = min(max(offset / (content - viewport), 0), 1)
+            onUpdate?(progress, viewport / content)
+        }
+    }
+}
+#endif
