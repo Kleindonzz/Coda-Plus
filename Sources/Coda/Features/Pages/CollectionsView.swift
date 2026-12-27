@@ -155,6 +155,7 @@ struct CollectionsView: View {
                 platformChip(nil)
                 ForEach(mode.providers) { platformChip($0) }
             }
+            .horizontalWheelProbe()
         }
         .compatScrollClipDisabled()
     }

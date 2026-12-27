@@ -103,6 +103,13 @@ struct ScenePreservingScrollView<Content: View>: View {
                     chromeCollapse: isPrimaryContent && axes == .vertical ? chromeCollapse : nil,
                     topFrostProgress: isPrimaryContent && axes == .vertical ? $topFrostProgress : nil))
                 #endif
+                #if os(macOS)
+                // Inside the content, so the probe's enclosing scroll view
+                // is this shelf: a plain wheel over it scrolls sideways.
+                .background {
+                    if axes == .horizontal { HorizontalWheelProbe() }
+                }
+                #endif
                 .padding(.vertical, verticalClearance)
                 .padding(.leading, leadingChromeOverflow)
         }

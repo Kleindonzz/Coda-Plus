@@ -20,6 +20,14 @@ enum ScrollActivity {
             || ProcessInfo.processInfo.systemUptime - lastScrollTime < settleInterval
     }
 
+    /// A wheel step redirected into a horizontal shelf is swallowed before
+    /// dispatch, so this monitor may never see it; the redirector reports
+    /// it here to keep hover suppressed while the shelf slides.
+    static func noteScrollEvent() {
+        installIfNeeded()
+        lastScrollTime = ProcessInfo.processInfo.systemUptime
+    }
+
     static func installIfNeeded() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in

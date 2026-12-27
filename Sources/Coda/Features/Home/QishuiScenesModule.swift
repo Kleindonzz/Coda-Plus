@@ -101,6 +101,7 @@ private struct QishuiSceneShelf: View {
             }
             .frame(height: height, alignment: .top)
             .padding(.horizontal, Theme.Layout.contentInset)
+            .horizontalWheelProbe()
         }
         .compatScrollClipDisabled()
     }
