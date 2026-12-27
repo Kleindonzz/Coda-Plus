@@ -366,7 +366,7 @@ struct SidebarView: View {
         }
         .contextMenu {
             Button("播放") {
-                PlayerService.shared.play(tracks: playlist.tracks, source: .none)
+                PlayerService.shared.play(tracks: playlist.tracks, source: .codaPlaylist(playlist.id))
             }
             .disabled(playlist.tracks.isEmpty)
             Button("流转歌单…") {

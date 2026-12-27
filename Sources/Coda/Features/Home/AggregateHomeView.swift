@@ -203,7 +203,7 @@ private struct AggregateFeatureCard: View, Equatable {
         case .qishuiScene: player.playQishuiScene(.defaultRecommendation)
         case .open:
             if !feature.tracks.isEmpty {
-                player.play(tracks: feature.tracks, source: .none)
+                player.play(tracks: feature.tracks, source: feature.playlistID.map { .playlist($0) } ?? .none)
             } else if let id = feature.playlistID {
                 player.play(context: .playlist(id: id, name: feature.headline))
             }

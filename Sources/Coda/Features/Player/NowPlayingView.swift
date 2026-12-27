@@ -1723,10 +1723,17 @@ struct NowPlayingTrackMoreMenu: View {
     /// `trailingDivider` puts the separator under this row only when the
     /// row itself shows, so menus without a source playlist do not start
     /// with a stray divider above 复制链接.
+    private var sourcePlaylistDestination: Destination? {
+        if let playlistID = resolvedPlayer.source.playlistID { return .playlist(playlistID) }
+        if let codaID = resolvedPlayer.source.codaPlaylistID { return .codaPlaylist(codaID) }
+        return nil
+    }
+
     @ViewBuilder
     private func sourcePlaylistButton(trailingDivider: Bool = false) -> some View {
-        if resolvedPlayer.currentTrack?.id == track.id, let playlistID = resolvedPlayer.source.playlistID {
-            Button { openDestination(.playlist(playlistID)) } label: {
+        if resolvedPlayer.currentTrack?.id == track.id,
+           let destination = sourcePlaylistDestination {
+            Button { openDestination(destination) } label: {
                 Label("前往来源歌单", systemImage: "music.note.list")
             }
             .accessibilityIdentifier("goToSourcePlaylist")

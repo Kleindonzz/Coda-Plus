@@ -70,7 +70,7 @@ struct CodaPlaylistView: View {
                                    selectedIDs = []
                                    isSelecting = true
                                }) {
-                player.play(tracks: queue, source: .none)
+                player.play(tracks: queue, source: .codaPlaylist(playlistID))
             }
         } content: {
             if isSelecting {
@@ -104,7 +104,7 @@ struct CodaPlaylistView: View {
             } else {
                 MusicTrackPanel(
                     tracks: displayed,
-                    source: .none,
+                    source: .codaPlaylist(playlistID),
                     playbackQueue: queue,
                     showsLikeButton: true,
                     selection: isSelecting ? $selectedIDs : nil

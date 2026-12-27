@@ -3,6 +3,7 @@ import Foundation
 /// Where the current queue came from — used for scrobbling and UI affordances.
 enum PlaySource: Codable, Equatable {
     case playlist(Int)
+    case codaPlaylist(UUID)
     case album(Int)
     case artist(Int)
     case daily
@@ -16,6 +17,11 @@ enum PlaySource: Codable, Equatable {
         case .qishuiFeed(_, let playlistID): return playlistID ?? 0
         default: return 0
         }
+    }
+
+    var codaPlaylistID: UUID? {
+        if case .codaPlaylist(let id) = self { return id }
+        return nil
     }
 
     /// The playlist this queue came from, when it has one to go back to.

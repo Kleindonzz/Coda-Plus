@@ -404,7 +404,7 @@ struct AggregateLibrarySections: View {
     private func playlistMenu(_ entry: LibraryPlaylistEntry) -> some View {
         Button {
             if let codaID = entry.codaID, let playlist = coda.playlist(codaID) {
-                PlayerService.shared.play(tracks: playlist.tracks, source: .none)
+                PlayerService.shared.play(tracks: playlist.tracks, source: .codaPlaylist(codaID))
             } else {
                 CoverFlowPlayback.shared.play(.playlist(entry.playlist.id, name: entry.playlist.name))
             }
