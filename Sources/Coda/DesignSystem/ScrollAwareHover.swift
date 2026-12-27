@@ -55,7 +55,9 @@ private struct ScrollAwareHoverModifier: ViewModifier {
     @State private var tracker = HoverTracker()
 
     private final class HoverTracker {
+        var isInside = false
         var isActive = false
+        var pendingEntry: DispatchWorkItem?
     }
 
     init(action: @escaping (Bool) -> Void) {
@@ -66,10 +68,24 @@ private struct ScrollAwareHoverModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.onHover { hovering in
             if hovering {
-                guard !ScrollActivity.isScrolling, !tracker.isActive else { return }
-                tracker.isActive = true
-                action(true)
+                tracker.isInside = true
+                guard !tracker.isActive else { return }
+                if ScrollActivity.isScrolling {
+                    // Rows crossed mid-scroll must not flash, but the row
+                    // the pointer finally rests on must light up even if
+                    // the pointer never moves again: re-check after the
+                    // scroll settles instead of dropping the entry.
+                    schedulePendingEntry()
+                } else {
+                    tracker.pendingEntry?.cancel()
+                    tracker.pendingEntry = nil
+                    tracker.isActive = true
+                    action(true)
+                }
             } else {
+                tracker.isInside = false
+                tracker.pendingEntry?.cancel()
+                tracker.pendingEntry = nil
                 // Ignore exits for views whose entry was suppressed during scroll,
                 // avoiding redundant state writes and animations on every crossed row.
                 guard tracker.isActive else { return }
@@ -83,10 +99,34 @@ private struct ScrollAwareHoverModifier: ViewModifier {
             // highlight would still be on when the view reappears with the
             // pointer elsewhere, and the stale `isActive` would swallow the
             // next real entry. Reset here so reappearance starts unhovered.
+            tracker.isInside = false
+            tracker.pendingEntry?.cancel()
+            tracker.pendingEntry = nil
             guard tracker.isActive else { return }
             tracker.isActive = false
             action(false)
         }
+    }
+
+    private func schedulePendingEntry() {
+        tracker.pendingEntry?.cancel()
+        let tracker = tracker
+        let action = action
+        var workItem: DispatchWorkItem?
+        workItem = DispatchWorkItem {
+            guard tracker.isInside, !tracker.isActive else { return }
+            if ScrollActivity.isScrolling {
+                // Still settling; check again shortly. Only the row under
+                // the resting pointer survives to activation.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: workItem!)
+            } else {
+                tracker.pendingEntry = nil
+                tracker.isActive = true
+                action(true)
+            }
+        }
+        tracker.pendingEntry = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: workItem!)
     }
 }
 #endif

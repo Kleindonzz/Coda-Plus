@@ -441,7 +441,8 @@ private struct DownloadTaskRow: View {
         .padding(Theme.Spacing.control)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous)
             .fill(isHovering ? Color.primary.opacity(0.06) : .clear))
-        .onHover { isHovering = $0 }
+        .scrollAwareHover { isHovering = $0 }
+        .onAppear { isHovering = false }
         .accessibilityElement(children: .contain)
     }
 

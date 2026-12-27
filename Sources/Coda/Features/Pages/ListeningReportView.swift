@@ -206,12 +206,9 @@ struct ListeningReportView: View {
             ReportCard(padding: 0) {
                 VStack(spacing: 0) {
                     ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
-                        Button {
+                        ReportSongRow(rank: index + 1, song: song, featured: index == 0) {
                             player.play(tracks: songs.map(\.track), source: .none, startAt: song.track)
-                        } label: {
-                            ReportSongRow(rank: index + 1, song: song, featured: index == 0)
                         }
-                        .buttonStyle(.plain)
                         if index < songs.count - 1 {
                             Divider().padding(.leading, index == 0 ? 116 : 96)
                         }
@@ -448,6 +445,8 @@ private struct ReportSongRow: View {
     let rank: Int
     let song: ListeningReport.SongRank
     let featured: Bool
+    let onPlay: () -> Void
+    @State private var isHovering = false
 
     var body: some View {
         HStack(spacing: Theme.Spacing.control) {
@@ -485,7 +484,16 @@ private struct ReportSongRow: View {
         }
         .padding(.horizontal, Theme.Spacing.component)
         .padding(.vertical, featured ? 14 : 10)
+        .background(.primary.opacity(isHovering ? 0.05 : 0),
+                    in: RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
         .contentShape(Rectangle())
+        #if os(macOS)
+        .onTapGesture(count: 2) { onPlay() }
+        .scrollAwareHover { isHovering = $0 }
+        .onAppear { isHovering = false }
+        #else
+        .onTapGesture { onPlay() }
+        #endif
     }
 }
 

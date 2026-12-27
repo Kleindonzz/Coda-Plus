@@ -108,10 +108,6 @@ struct TrackRow: View {
     var onDeleteFromCloud: ((Track) -> Void)?
     /// Transient emphasis after locating this row in its playlist.
     var isHighlighted = false
-    /// Search results opt in: on macOS one click anywhere on the row
-    /// (artwork included) plays, instead of double-click to play and
-    /// artwork opening the album. iOS rows already play on one tap.
-    var playsOnSingleTap = false
     let onPlay: () -> Void
 
     private let player = PlayerService.shared
@@ -144,13 +140,12 @@ struct TrackRow: View {
          chartRank: Int? = nil, previousChartRank: Int? = nil, chartGrowthRatio: Double? = nil,
          trailingText: String? = nil, removableFromPlaylistID: Int? = nil, onRemoved: (() -> Void)? = nil,
          onRecommendationReduced: ((Track) -> Void)? = nil, onDeleteFromCloud: ((Track) -> Void)? = nil,
-         isHighlighted: Bool = false, playsOnSingleTap: Bool = false, onPlay: @escaping () -> Void) {
+         isHighlighted: Bool = false, onPlay: @escaping () -> Void) {
         self.chartGrowthRatio = chartGrowthRatio
         self.chartRank = chartRank
         self.previousChartRank = previousChartRank
         self.onDeleteFromCloud = onDeleteFromCloud
         self.isHighlighted = isHighlighted
-        self.playsOnSingleTap = playsOnSingleTap
         self.track = track
         self.index = index
         self.style = style
@@ -285,7 +280,7 @@ struct TrackRow: View {
             hoveredTrackID = hovering ? track.id : nil
         }
         #if os(macOS)
-        .onTapGesture(count: playsOnSingleTap ? 1 : 2) {
+        .onTapGesture(count: 2) {
             playSelectedTrack()
         }
         #else
@@ -316,8 +311,8 @@ struct TrackRow: View {
         #if os(iOS)
         return .primary.opacity(tapHighlightTrackID == track.id ? 0.08 : 0)
         #else
-        // Single-tap rows are buttons in effect; show that on hover.
-        return .primary.opacity(playsOnSingleTap && isHovering ? 0.05 : 0)
+        // Every macOS song row shows the pointer hover frame.
+        return .primary.opacity(isHovering ? 0.05 : 0)
         #endif
     }
 
@@ -354,24 +349,10 @@ struct TrackRow: View {
         .disabled(!isPlayable)
         .accessibilityLabel("播放：\(track.name)")
         #else
-        if playsOnSingleTap {
-            Button(action: playSelectedTrack) {
-                artworkImage
-            }
-            .buttonStyle(.plain)
-            .contentShape(Rectangle())
-            .accessibilityLabel("播放：\(track.name)")
-        } else if track.album.id != 0, !track.album.name.isEmpty {
-            Button {
-                openDestination(.album(track.album.id))
-            } label: {
-                artworkImage
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("打开专辑：\(track.album.name)")
-        } else {
-            artworkImage
-        }
+        // Not a button: a nested artwork button would steal the row's
+        // double-click. Album stays reachable from the context menu.
+        artworkImage
+            .accessibilityLabel("专辑封面：\(track.album.name)")
         #endif
     }
 
@@ -396,51 +377,12 @@ struct TrackRow: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
         #else
-        if playsOnSingleTap {
-            // The whole row plays; a nested artist button would steal
-            // its slice of the row. Artist/album stay in the context menu.
-            Text(track.artistNames)
-                .font(Theme.Typography.secondary)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        } else if track.artists.count == 1, let artist = track.artists.first, artist.id != 0, !artist.name.isEmpty {
-            Button {
-                openDestination(.artist(artist.id))
-            } label: {
-                Text(artist.name)
-            }
-            .buttonStyle(.plain)
+        // Plain text so the whole row receives the double-click;
+        // artist/album stay reachable from the context menu.
+        Text(track.artistNames)
             .font(Theme.Typography.secondary)
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .accessibilityLabel("打开歌手：\(artist.name)")
-        } else {
-            let artists = track.artists.filter { $0.id != 0 && !$0.name.isEmpty }
-            if artists.isEmpty {
-                Text(track.artistNames)
-                    .font(Theme.Typography.secondary)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            } else {
-                HStack(spacing: 0) {
-                    ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
-                        if index > 0 {
-                            Text(" / ")
-                        }
-                        Button {
-                            openDestination(.artist(artist.id))
-                        } label: {
-                            Text(artist.name)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("打开歌手：\(artist.name)")
-                    }
-                }
-                .font(Theme.Typography.secondary)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
-        }
         #endif
     }
 
@@ -462,12 +404,20 @@ struct TrackRow: View {
             if isCurrent && !highlightsTopRanks {
                 PlayingIndicator(animating: playback.snapshot.isPlaying && !playback.snapshot.showNowPlaying)
             } else if isHovering, isPlayable, !highlightsTopRanks {
+                #if os(macOS)
+                // Decorative only: macOS rows play on double-click anywhere.
+                Image(systemName: "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .allowsHitTesting(false)
+                #else
                 Button(action: onPlay) {
                     Image(systemName: "play.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.pressable)
+                #endif
             } else {
                 Text(String(index))
                     .font(.system(size: 12).monospacedDigit())
@@ -959,8 +909,6 @@ struct TrackListView: View {
     var selection: Binding<Set<Int>>?
     /// Row to emphasize after locating the playing song.
     var highlightedIndex: Int?
-    /// Forwarded to every row; see `TrackRow.playsOnSingleTap`.
-    var playsOnSingleTap = false
     var layout: Layout = .stack
     var horizontalLayout: HorizontalLayout?
 
@@ -1046,8 +994,7 @@ struct TrackListView: View {
                 ? nil
                 : { replacement in recommendationHandler?(track, replacement) },
             onDeleteFromCloud: onDeleteFromCloud,
-            isHighlighted: highlightedIndex == index,
-            playsOnSingleTap: playsOnSingleTap
+            isHighlighted: highlightedIndex == index
         ) {
             player.play(tracks: playbackQueue ?? tracks, source: source, startAt: track,
                         context: context)
