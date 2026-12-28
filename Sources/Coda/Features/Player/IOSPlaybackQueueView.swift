@@ -5,9 +5,12 @@ import SwiftUI
 ///
 /// One continuous list: the full playback history (every playlist played
 /// on this device, oldest at the top) sits above the current song and the
-/// upcoming songs below it. On iOS the list opens where it was left
-/// (the top on first open) and never auto-scrolls to the current song;
-/// the listener scrolls manually. Tapping a history song plays it directly,
+/// upcoming songs below it. The list opens already positioned on the
+/// current song as the first visible row — no sliding animation from
+/// the history above it — so scrolling back up reveals the history and
+/// scrolling down reaches the upcoming songs. After opening, the list
+/// never auto-scrolls again (track changes included); the listener
+/// scrolls manually. Tapping a history song plays it directly,
 /// switching to the playlist it was played from.
 struct IOSInlinePlaybackQueueView: View {
     var onOpenDestination: (Destination) -> Void = { _ in }
@@ -45,6 +48,11 @@ struct IOSInlinePlaybackQueueView: View {
     @State private var dragOriginalTrackIDs: [Int] = []
     /// Measured upcoming-row pitch (content height + row insets).
     @State private var queueRowPitch: CGFloat = 64
+    /// iOS opening position: the list stays invisible until it has been
+    /// placed on the current song (first visible row) without animation,
+    /// so opening never shows the history top sliding past. Revealed
+    /// immediately when there is no current song to position on.
+    @State private var initialPositionReady = false
 
     /// Custom scroll thumb geometry (iOS): 6pt wide, its right edge
     /// 2pt from the window's trailing edge, and the row box keeps at
@@ -165,15 +173,19 @@ struct IOSInlinePlaybackQueueView: View {
                         .init(color: .clear, location: 1)
                     ], startPoint: .top, endPoint: .bottom)
                 }
+                #if os(iOS)
+                // Hidden only until the opening position lands on the
+                // current song; see positionOnCurrentForOpening.
+                .opacity(initialPositionReady ? 1 : 0)
+                #endif
                 .onAppear {
                     reconcile(player.upcomingTracks)
-                    #if !os(iOS)
+                    #if os(iOS)
+                    positionOnCurrentForOpening(proxy)
+                    #else
                     scrollToCurrent(proxy, animated: false)
-                    #endif
-                    // iOS: opening the queue must not auto-scroll to
-                    // the current song; the list stays where it was
-                    // (the top on first open) until scrolled manually.
                     Task { await history.load() }
+                    #endif
                 }
                 .onChange(of: player.upcomingTracks) { reconcile($0) }
                 #if !os(iOS)
@@ -325,7 +337,49 @@ struct IOSInlinePlaybackQueueView: View {
         #endif
     }
 
-    #if !os(iOS)
+    #if os(iOS)
+    /// Opening position, iOS: the current song is the first visible
+    /// row, history above it, upcoming below — placed directly, with
+    /// no sliding animation from the top of the history.
+    ///
+    /// The list is invisible (opacity 0) until this lands, so the
+    /// history top is never shown sliding past. History must finish
+    /// loading first: rows inserted above the viewport afterwards
+    /// would push the current song down. One runloop turn after the
+    /// load lets the list lay out with the history in place (scrollTo
+    /// on an unlaid list does nothing, and with 100 history rows the
+    /// target is far off-screen), then the scroll happens inside a
+    /// transaction with animations disabled and the list is revealed
+    /// on the next turn. Runs on every open (the view is recreated
+    /// when the panel switches), so reopening — locked queue
+    /// included — always lands on the then-current song. Nothing
+    /// repositions the list afterwards: track changes do not scroll.
+    private func positionOnCurrentForOpening(_ proxy: ScrollViewProxy) {
+        guard player.currentTrack != nil else {
+            initialPositionReady = true
+            Task { await history.load() }
+            return
+        }
+        // Reopening a kept-alive view (locked queue) repositions too;
+        // hide again so the old scroll position is not shown jumping.
+        initialPositionReady = false
+        Task { @MainActor in
+            await history.load()
+            // Let the list lay out with the loaded history rows.
+            DispatchQueue.main.async {
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo(Self.currentRowID, anchor: .top)
+                }
+                // Reveal after the positioned layout is on screen.
+                DispatchQueue.main.async {
+                    initialPositionReady = true
+                }
+            }
+        }
+    }
+    #else
     /// Deferred a turn: the list has not laid out yet while `onAppear`
     /// runs, and `scrollTo` on an unlaid list does nothing. Anchoring the
     /// current song to the top leaves the history above it, off-screen
