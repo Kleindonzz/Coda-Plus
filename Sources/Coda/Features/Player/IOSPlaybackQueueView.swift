@@ -37,6 +37,19 @@ struct IOSInlinePlaybackQueueView: View {
     @State private var scrollThumbHeightFraction: CGFloat = 1
     @State private var scrollThumbVisible = false
     @State private var scrollThumbHideTask: Task<Void, Never>? = nil
+    #if os(iOS)
+    /// Lets the custom thumb drive the List's scroll view directly
+    /// while it is being dragged (the probe registers the scroll
+    /// view it finds). Drag state lives here so the thumb can stay
+    /// visible/enlarged and the hide timer can stand down mid-drag.
+    @State private var scrollController = QueueScrollController()
+    @State private var scrollThumbDragging = false
+    /// Finger offset from the thumb's center at grab time, so
+    /// grabbing the thumb off-center does not make it jump. Nil
+    /// between drags; a grab outside the thumb jumps it to the
+    /// finger (scrollbar-track behavior) with a zero offset.
+    @State private var scrollThumbGrabOffset: CGFloat? = nil
+    #endif
     /// Custom iOS drag-reorder state (the native reorder grip is pinned
     /// to the cell's trailing edge by UIKit, outside the row box, and
     /// neither listRowInsets nor a transform applied from a probe view
@@ -152,7 +165,7 @@ struct IOSInlinePlaybackQueueView: View {
                 // reports geometry for the thicker custom thumb below;
                 // if it never attaches, the system indicator stays.
                 .background {
-                    QueueScrollProbe { progress, heightFraction in
+                    QueueScrollProbe(controller: scrollController) { progress, heightFraction in
                         updateScrollThumb(progress: progress,
                                           heightFraction: heightFraction)
                     }
@@ -209,22 +222,60 @@ struct IOSInlinePlaybackQueueView: View {
             // trailing edge gutter must be added back, otherwise the
             // thumb lands on the row box's right edge instead of the
             // window edge. Right edge ends 2pt from the window edge.
+            //
+            // The thumb is draggable: a transparent strip along the
+            // trailing edge (visual thumb stays 6pt) takes the drag
+            // and drives the scroll view through the controller.
+            // The strip spans the full track height so it can be
+            // grabbed even while the thumb is faded out; pressing
+            // away from the thumb jumps it to the finger, then the
+            // drag scrubs proportionally (top = history top, bottom
+            // = end of the upcoming list). The strip's width stops
+            // short of the row box / drag handle (see
+            // scrollThumbHitWidth), so row taps, the context menu
+            // and the ≡ reorder handle keep their touches.
             .overlay {
                 GeometryReader { geo in
                     let trackHeight = geo.size.height
                     let thumbHeight = max(36, trackHeight * scrollThumbHeightFraction)
-                    Capsule()
-                        .fill(Color.white.opacity(0.55))
-                        .frame(width: Self.scrollThumbWidth, height: thumbHeight)
-                        .position(x: geo.size.width + edgeGutterTrailing
-                                    - Self.scrollThumbEdgeMargin
-                                    - Self.scrollThumbWidth / 2,
-                                  y: thumbHeight / 2
-                                    + scrollThumbProgress * max(trackHeight - thumbHeight, 0))
-                        .opacity(scrollThumbVisible && scrollThumbHeightFraction < 1 ? 1 : 0)
-                        .animation(.easeOut(duration: 0.25), value: scrollThumbVisible)
+                    let thumbWidth = scrollThumbDragging ? 10 : Self.scrollThumbWidth
+                    ZStack {
+                        Capsule()
+                            .fill(Color.white.opacity(scrollThumbDragging ? 0.9 : 0.55))
+                            .frame(width: thumbWidth, height: thumbHeight)
+                            .position(x: geo.size.width + edgeGutterTrailing
+                                        - Self.scrollThumbEdgeMargin
+                                        - thumbWidth / 2,
+                                      y: thumbHeight / 2
+                                        + scrollThumbProgress * max(trackHeight - thumbHeight, 0))
+                            .opacity((scrollThumbVisible || scrollThumbDragging)
+                                     && scrollThumbHeightFraction < 1 ? 1 : 0)
+                            .animation(.easeOut(duration: 0.25), value: scrollThumbVisible)
+                            .animation(.easeOut(duration: 0.15), value: scrollThumbDragging)
+                            .allowsHitTesting(false)
+                        Color.clear
+                            .frame(width: scrollThumbHitWidth, height: trackHeight)
+                            .contentShape(Rectangle())
+                            .position(x: geo.size.width + edgeGutterTrailing
+                                        - scrollThumbHitWidth / 2,
+                                      y: trackHeight / 2)
+                            .highPriorityGesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { value in
+                                        dragScrollThumb(toY: value.location.y,
+                                                        trackHeight: trackHeight,
+                                                        thumbHeight: thumbHeight)
+                                    }
+                                    .onEnded { _ in endScrollThumbDrag() }
+                            )
+                            .accessibilityLabel("滚动滑条")
+                            .accessibilityAdjustableAction { direction in
+                                let step: CGFloat = direction == .increment ? 0.1 : -0.1
+                                scrubScrollThumb(toProgress: scrollThumbProgress + step)
+                            }
+                    }
                 }
-                .allowsHitTesting(false)
+                .allowsHitTesting(scrollThumbHeightFraction < 1)
             }
             #endif
         }
@@ -305,20 +356,83 @@ struct IOSInlinePlaybackQueueView: View {
     }
 
     #if os(iOS)
+    /// Drag strip width at the trailing edge. In the usual flush
+    /// layout the row box's right edge sits ~32pt from the window
+    /// edge (rowTrailingInset) and the ≡ handle's frame starts 4pt
+    /// inside the box, so a 32pt strip covers only the empty gutter
+    /// and never the handle or row content. When the panel sits
+    /// close to the edge (box inset at its 14pt minimum), the strip
+    /// shrinks to 18pt, still ending where the handle frame begins.
+    private var scrollThumbHitWidth: CGFloat {
+        min(32, max(18, rowTrailingInset + 4))
+    }
+
     private func updateScrollThumb(progress: CGFloat, heightFraction: CGFloat) {
         let moved = abs(progress - scrollThumbProgress) > 0.0005
         if moved { scrollThumbProgress = progress }
         if abs(heightFraction - scrollThumbHeightFraction) > 0.0005 {
             scrollThumbHeightFraction = heightFraction
         }
+        // While the thumb itself is being dragged it stays visible;
+        // the probe's reports are just our own scrubbing echoing
+        // back, so they must not arm the hide timer.
+        if scrollThumbDragging {
+            scrollThumbVisible = true
+            return
+        }
         guard moved, heightFraction < 1 else { return }
         scrollThumbVisible = true
+        scheduleScrollThumbHide()
+    }
+
+    private func scheduleScrollThumbHide() {
         scrollThumbHideTask?.cancel()
         scrollThumbHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.2))
             guard !Task.isCancelled else { return }
             scrollThumbVisible = false
         }
+    }
+
+    /// Finger Y (in track coordinates) -> scroll progress, driving
+    /// the list proportionally: thumb center at the track top is
+    /// progress 0 (history top), at the bottom progress 1 (end of
+    /// the upcoming list). Grabbing the thumb itself keeps the
+    /// finger's offset from its center so it does not jump;
+    /// pressing elsewhere on the track jumps the thumb to the
+    /// finger first, like a scrollbar track press.
+    private func dragScrollThumb(toY y: CGFloat, trackHeight: CGFloat,
+                                 thumbHeight: CGFloat) {
+        guard scrollThumbHeightFraction < 1, trackHeight > thumbHeight else { return }
+        if !scrollThumbDragging {
+            scrollThumbDragging = true
+            scrollThumbVisible = true
+            scrollThumbHideTask?.cancel()
+            scrollController.haltMomentum()
+            let thumbCenterY = thumbHeight / 2
+                + scrollThumbProgress * (trackHeight - thumbHeight)
+            scrollThumbGrabOffset = abs(y - thumbCenterY) <= thumbHeight / 2 + 12
+                ? y - thumbCenterY
+                : 0
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        let centerY = y - (scrollThumbGrabOffset ?? 0)
+        let progress = (centerY - thumbHeight / 2) / (trackHeight - thumbHeight)
+        scrubScrollThumb(toProgress: progress)
+    }
+
+    private func scrubScrollThumb(toProgress progress: CGFloat) {
+        let clamped = min(max(progress, 0), 1)
+        // Set the thumb immediately; the probe reports the same
+        // progress back once the offset lands, which is a no-op.
+        scrollThumbProgress = clamped
+        scrollController.scroll(toProgress: clamped)
+    }
+
+    private func endScrollThumbDrag() {
+        scrollThumbDragging = false
+        scrollThumbGrabOffset = nil
+        scheduleScrollThumbHide()
     }
     #endif
 
@@ -710,22 +824,53 @@ private struct InlineQueueItem: Identifiable {
 }
 
 #if os(iOS)
+/// Drives the queue List's scroll view while the custom thumb is
+/// dragged. The probe registers the scroll view it finds; scrubbing
+/// sets the content offset directly (no animation), mapping thumb
+/// progress 0...1 onto the full scrollable range. Setting the
+/// offset makes the probe report the same progress back, which the
+/// view treats as a no-op, so there is no feedback loop.
+private final class QueueScrollController {
+    weak var scrollView: UIScrollView?
+
+    /// Stop any momentum scroll so a grab does not fight it.
+    func haltMomentum() {
+        guard let scrollView else { return }
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+    }
+
+    func scroll(toProgress progress: CGFloat) {
+        guard let scrollView else { return }
+        let inset = scrollView.adjustedContentInset
+        let viewport = scrollView.bounds.height - inset.top - inset.bottom
+        let content = scrollView.contentSize.height
+        guard viewport > 0, content > viewport else { return }
+        let targetY = min(max(progress, 0), 1) * (content - viewport) - inset.top
+        guard abs(scrollView.contentOffset.y - targetY) > 0.5 else { return }
+        scrollView.setContentOffset(
+            CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: false)
+    }
+}
+
 /// Finds the List's backing scroll view, hides its (thin) system
 /// indicator, and reports scroll geometry for the custom thumb.
 /// Sits in the List's background, so it searches ancestors'
 /// descendants, matching the scroll view with the List's own height
 /// to avoid attaching to some other page's scroller.
 private struct QueueScrollProbe: UIViewRepresentable {
+    var controller: QueueScrollController
     var onUpdate: (CGFloat, CGFloat) -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
+        view.controller = controller
         view.onUpdate = onUpdate
         view.isUserInteractionEnabled = false
         return view
     }
 
     func updateUIView(_ view: ProbeView, context: Context) {
+        view.controller = controller
         view.onUpdate = onUpdate
         view.connect()
     }
@@ -735,6 +880,7 @@ private struct QueueScrollProbe: UIViewRepresentable {
     }
 
     final class ProbeView: UIView {
+        var controller: QueueScrollController?
         var onUpdate: ((CGFloat, CGFloat) -> Void)?
         private weak var scrollView: UIScrollView?
         private var observations: [NSKeyValueObservation] = []
@@ -755,12 +901,16 @@ private struct QueueScrollProbe: UIViewRepresentable {
             observations.forEach { $0.invalidate() }
             observations = []
             scrollView?.showsVerticalScrollIndicator = true
+            if controller?.scrollView === scrollView {
+                controller?.scrollView = nil
+            }
             scrollView = nil
         }
 
         func connect() {
             guard window != nil else { return }
             if let scrollView {
+                controller?.scrollView = scrollView
                 scrollView.showsVerticalScrollIndicator = false
                 report(scrollView)
                 return
@@ -792,6 +942,7 @@ private struct QueueScrollProbe: UIViewRepresentable {
 
         private func attach(_ scroll: UIScrollView) {
             scrollView = scroll
+            controller?.scrollView = scroll
             scroll.showsVerticalScrollIndicator = false
             observations = [
                 scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
