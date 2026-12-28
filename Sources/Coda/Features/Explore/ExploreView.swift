@@ -38,6 +38,7 @@ struct ToplistsView: View {
                                      cornerRadius: HomeLayout.coverCornerRadius)
                 }
                 .buttonStyle(.interactiveCard)
+                .homeCoverPlayButton(context: .playlist(id: toplist.id, name: toplist.name), title: toplist.name)
             }
         } else if model.failedToplistProviders.contains(provider) {
             ErrorStateView(message: String(localized: "网络连接失败")) {
@@ -87,6 +88,7 @@ struct ProviderToplistsView: View {
                                 ToplistCoverCard(toplist: toplist)
                             }
                             .buttonStyle(.cardPress)
+                            .homeCoverPlayButton(context: .playlist(id: toplist.id, name: toplist.name), title: toplist.name)
                         }
                     }
                 } else if model.failedToplistProviders.contains(provider) {

@@ -107,8 +107,14 @@ private struct AggregateFeaturedRow: View, Equatable {
                 LazyHStack(spacing: Theme.Spacing.control) {
                     ForEach(slots.prefix(visibleCount)) { slot in
                         if let feature = slot.feature {
+                            #if os(iOS)
+                            // Not equatable: the card observes the player so
+                            // its play button can switch to pause.
+                            AggregateFeatureCard(feature: feature)
+                            #else
                             AggregateFeatureCard(feature: feature)
                                 .equatable()
+                            #endif
                         } else {
                             SkeletonView(cornerRadius: Theme.Radius.cover)
                                 .frame(width: FeaturedCard.width, height: FeaturedCard.height)
@@ -135,24 +141,53 @@ private struct AggregateFeatureCard: View, Equatable {
     @Environment(\.openDestination) private var openDestination
     @State private var isHovering = false
     @State private var hoverExit: Task<Void, Never>?
+    #if os(iOS)
+    // Observed so the play button can switch to pause while playing.
+    @ObservedObject private var player = PlayerService.shared
+    #else
     private let player = PlayerService.shared
+    #endif
 
     init(feature: AggregateFeature) { self.feature = feature }
 
+    /// Whether this card is what the player is currently playing, so its
+    /// button offers pause instead of restarting the card.
+    private var isCurrent: Bool {
+        switch feature.action {
+        case .fm(let provider):
+            return player.isFMMode && player.qqFMSceneID == nil
+                && player.currentTrack?.provider == provider
+        case .qqScene:
+            return player.isFMMode && player.qqFMSceneID != nil
+        case .qishuiScene:
+            return player.source.qishuiFeed != nil
+        case .open:
+            return feature.playSource != .none && player.source == feature.playSource
+        }
+    }
+
+    private var showsPause: Bool { isCurrent && player.isPlaying }
+
     var body: some View {
         Button(action: open) {
+            #if os(iOS)
+            // The play button sits in the bottom-trailing corner, clear
+            // of the platform mark; labels reserve space for it.
+            FeaturedCard(provider: feature.provider, coverURL: feature.coverURL, headline: feature.headline,
+                         caption: feature.caption, detail: feature.detail,
+                         reservesPlayButtonSpace: true)
+            #else
             FeaturedCard(provider: feature.provider, coverURL: feature.coverURL, headline: feature.headline,
                          caption: feature.caption, detail: feature.detail, hidesMark: isHovering)
-                #if os(macOS)
                 // Inside the label, so the button scales with its card.
                 .overlay(alignment: .topTrailing) { playButton }
-                #endif
+            #endif
         }
         // FeaturedCard already carries its own shared cached shadow.
         .buttonStyle(InteractiveCardStyle(showShadow: false))
         #if os(iOS)
         // On iOS a button inside another's label may lose its taps.
-        .overlay(alignment: .topTrailing) { playButton }
+        .overlay(alignment: .bottomTrailing) { playButton }
         #endif
         .scrollAwareHover(perform: hover)
         .onDisappear {
@@ -165,6 +200,12 @@ private struct AggregateFeatureCard: View, Equatable {
 
     @ViewBuilder
     private var playButton: some View {
+        #if os(iOS)
+        // No hover on touch: the play button is always on the cover.
+        FeaturedCardPlayButton(provider: feature.provider, visible: true, showsPause: showsPause) {
+            if isCurrent { player.togglePlayPause() } else { play() }
+        }
+        #else
         ZStack {
             if isHovering {
                 FeaturedCardPlayButton(provider: feature.provider, visible: true, action: play)
@@ -172,6 +213,7 @@ private struct AggregateFeatureCard: View, Equatable {
             }
         }
         .animation(AppAnimation.spring, value: isHovering)
+        #endif
     }
 
     private func hover(_ hovering: Bool) {
@@ -206,6 +248,61 @@ private struct AggregateFeatureCard: View, Equatable {
                 player.play(context: .playlist(id: id, name: feature.headline))
             }
         }
+    }
+}
+
+extension View {
+    /// iOS: an always-visible play button on a cover card's bottom-trailing
+    /// corner. It overlays the card link from outside — a button inside
+    /// another's label may lose its taps on iOS. The cover is square and as
+    /// wide as the card, so the card's width locates the corner on both the
+    /// fixed-size shelves and the flexible see-all grid. macOS keeps its
+    /// hover play overlay and is untouched.
+    @ViewBuilder
+    func homeCoverPlayButton(context: PlayContext, title: String) -> some View {
+        #if os(iOS)
+        overlay {
+            GeometryReader { geometry in
+                HomeCoverPlayButton(context: context, title: title)
+                    .position(x: geometry.size.width - 30, y: geometry.size.width - 30)
+            }
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+/// Plays a playlist or album straight from its cover, reusing the same
+/// context playback as the detail pages (queue, source, recents). When this
+/// card is the current context the button toggles pause instead.
+private struct HomeCoverPlayButton: View {
+    let context: PlayContext
+    let title: String
+    @ObservedObject private var player = PlayerService.shared
+
+    private var isCurrent: Bool { player.currentContext == context }
+    private var showsPause: Bool { isCurrent && player.isPlaying }
+
+    var body: some View {
+        Button {
+            if isCurrent { player.togglePlayPause() } else { player.play(context: context) }
+        } label: {
+            Image(systemName: showsPause ? "pause.fill" : "play.fill")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
+                .offset(x: showsPause ? 0 : 1)
+                .frame(width: 36, height: 36)
+                .background(.black.opacity(0.35), in: Circle())
+                .compatGlass(interactive: true, in: Circle())
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .contentShape(Circle())
+                // 44pt hit area around the 36pt circle.
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(showsPause ? String(localized: "暂停 \(title)") : String(localized: "播放 \(title)"))
     }
 }
 
@@ -350,6 +447,7 @@ private struct AggregateSectionView: View, Equatable {
                                       size: HomeLayout.coverSize, cornerRadius: HomeLayout.coverCornerRadius)
                 }
                 .buttonStyle(.interactiveCard)
+                .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
             }
         }
     }
@@ -366,6 +464,7 @@ private struct AggregateSectionView: View, Equatable {
                                   cornerRadius: HomeLayout.coverCornerRadius, reservesTitleSpace: true)
                 }
                 .buttonStyle(.interactiveCard)
+                .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
             }
         }
     }
@@ -541,6 +640,7 @@ struct AggregatePageView: View {
                     CoverCardBody(coverURL: album.picUrl?.resizedImageURL(384), title: album.name, subtitle: album.artistName)
                 }
                 .buttonStyle(.cardPress)
+                .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
             }
         case .artists:
             ForEach(home?.artists ?? []) { artist in
@@ -553,6 +653,7 @@ struct AggregatePageView: View {
                     PlaylistCoverCard(playlist: playlist, subtitle: playlist.copywriter ?? playlist.creator?.nickname)
                 }
                 .buttonStyle(.cardPress)
+                .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
             }
         case .daily, .liked:
             EmptyView()

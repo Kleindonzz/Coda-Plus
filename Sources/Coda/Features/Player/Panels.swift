@@ -257,30 +257,23 @@ private struct QueueRow: View {
                 dragHandle(index: upcomingIndex)
             }
             #endif
-            Button {
-                guard !isCurrent else { return }
-                if let upcomingIndex { player.jumpToUpcoming(at: upcomingIndex, matching: track.id) }
-                else { player.jumpTo(track) }
-            } label: {
-                HStack(spacing: Theme.Spacing.control) {
-                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
-                        Text(track.name)
-                            .font(Theme.Typography.caption.weight(.medium))
-                            .foregroundStyle(isCurrent ? Theme.accent : .primary)
-                            .lineLimit(1)
-                        Text(track.artistNames)
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
+            HStack(spacing: Theme.Spacing.control) {
+                CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
+                    .frame(width: 36, height: 36)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
+                    Text(track.name)
+                        .font(Theme.Typography.caption.weight(.medium))
+                        .foregroundStyle(isCurrent ? Theme.accent : .primary)
+                        .lineLimit(1)
+                    Text(track.artistNames)
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .contentShape(Rectangle())
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
 
             #if os(macOS)
             TrackDownloadButton(track: track, isVisible: isHovering)
@@ -313,7 +306,15 @@ private struct QueueRow: View {
         .padding(.vertical, Theme.Spacing.tight)
         .background(.primary.opacity(isHovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: Theme.Radius.standard))
         .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
+        #if os(macOS)
+        // Same as every other macOS song row: double-click to play.
+        .onTapGesture(count: 2) { playQueueTrack() }
+        #else
+        .onTapGesture { playQueueTrack() }
+        #endif
+        .scrollAwareHover { isHovering = $0 }
+        .onAppear { isHovering = false }
+        .onChange(of: track.id) { _ in isHovering = false }
         .overlay(alignment: .top) {
             if isDropTarget {
                 Capsule().fill(Theme.accent).frame(height: 2)
@@ -342,8 +343,14 @@ private struct QueueRow: View {
         }
     }
 
+    private func playQueueTrack() {
+        guard !isCurrent else { return }
+        if let upcomingIndex { player.jumpToUpcoming(at: upcomingIndex, matching: track.id) }
+        else { player.jumpTo(track) }
+    }
+
     #if os(macOS)
-    /// Dragging starts from the handle only, so row clicks still play.
+    /// Dragging starts from the handle only, so row double-clicks still play.
     /// The preview is drawn on an opaque surface: the default snapshot of
     /// the transparent row rendered as a black block while dragging.
     private func dragHandle(index: Int) -> some View {
@@ -354,18 +361,18 @@ private struct QueueRow: View {
             .contentShape(Rectangle())
             .draggable(String(index)) {
                 HStack(spacing: Theme.Spacing.control) {
-                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
-                        Text(track.name)
-                            .font(Theme.Typography.caption.weight(.medium))
-                            .lineLimit(1)
-                        Text(track.artistNames)
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
+                    .frame(width: 36, height: 36)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
+                    Text(track.name)
+                        .font(Theme.Typography.caption.weight(.medium))
+                        .lineLimit(1)
+                    Text(track.artistNames)
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 }
                 .padding(.horizontal, Theme.Spacing.small)
                 .padding(.vertical, Theme.Spacing.tight)

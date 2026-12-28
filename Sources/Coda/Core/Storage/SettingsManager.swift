@@ -324,6 +324,9 @@ final class SettingsManager: ObservableObject {
         static let shakeToRotate = "settings.shakeToRotate"
         static let bottomBarStyle = "settings.bottomBarStyle"
         #endif
+        #if os(macOS)
+        static let systemNowPlaying = "settings.systemNowPlayingEnabled"
+        #endif
         static let desktopLyricsCentered = "settings.desktopLyricsCentered"
         static let wideCoverFlowEnabled = "settings.wideCoverFlowEnabled"
         static let mainWindowAmbientBackground = "settings.showMainWindowAmbientBackground"
@@ -589,6 +592,15 @@ final class SettingsManager: ObservableObject {
     }
     #endif
 
+    #if os(macOS)
+    /// Show the current song in the system Now Playing surfaces
+    /// (Notification Center / Control Center) with previous, play/pause and
+    /// next controls. On until chosen otherwise, as before the switch existed.
+    @Published var systemNowPlayingEnabled: Bool {
+        didSet { RunLog.setting("系统播放通知栏", oldValue, systemNowPlayingEnabled); UserDefaults.standard.set(systemNowPlayingEnabled, forKey: Keys.systemNowPlaying) }
+    }
+    #endif
+
     /// Lock the desktop-lyrics capsule to the horizontal centre of the screen
     /// instead of the free-drag position (#48).
     @Published var desktopLyricsCentered: Bool {
@@ -675,6 +687,9 @@ final class SettingsManager: ObservableObject {
         shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
         bottomBarStyle = defaults.string(forKey: Keys.bottomBarStyle)
             .flatMap(BottomBarStyle.init) ?? .scrollCollapse
+        #endif
+        #if os(macOS)
+        systemNowPlayingEnabled = defaults.object(forKey: Keys.systemNowPlaying) as? Bool ?? true
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
         wideCoverFlowEnabled = defaults.object(forKey: Keys.wideCoverFlowEnabled) as? Bool ?? true

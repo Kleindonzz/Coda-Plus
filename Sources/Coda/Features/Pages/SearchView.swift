@@ -835,14 +835,13 @@ struct SearchView: View {
     }
 
     private var scopePicker: some View {
-        Picker("", selection: $session.scope) {
-            Text("综合").tag(SearchSession.Scope.all)
-            ForEach(mode.searchProviders) { provider in
-                Text(provider.shortName).tag(SearchSession.Scope.platform(provider))
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        LiquidGlassSegmentedControl(
+            options: [.init(value: SearchSession.Scope.all, title: Text("综合"))]
+                + mode.searchProviders.map {
+                    .init(value: SearchSession.Scope.platform($0), title: Text($0.shortName))
+                },
+            selection: $session.scope
+        )
         .padding(.horizontal, Theme.Layout.contentInset)
         .accessibilityIdentifier("searchScopePicker")
     }
@@ -862,14 +861,149 @@ private struct SearchTabPicker: View {
     @ObservedObject var model: SearchViewModel
 
     var body: some View {
-        Picker("", selection: $model.tab) {
-            ForEach(SearchViewModel.Tab.allCases.filter { SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
-                Text(LocalizedStringKey(tab.rawValue)).tag(tab)
+        LiquidGlassSegmentedControl(
+            options: SearchViewModel.Tab.allCases
+                .filter { SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }
+                .map { .init(value: $0, title: Text(LocalizedStringKey($0.rawValue))) },
+            selection: $model.tab
+        )
+        .padding(.horizontal, Theme.Layout.contentInset)
+    }
+}
+
+/// Search-result switcher as a liquid-glass slider: a fully transparent
+/// glass track with a glass pill that springs between segments. Tapping a
+/// segment selects it; dragging horizontally pulls the pill along with the
+/// finger (slightly squashed, liquid-style) and it snaps to the nearest
+/// segment on release. Vertical drags are left to the page scroll.
+private struct LiquidGlassSegmentedControl<Value: Hashable>: View {
+    struct Option: Identifiable {
+        let value: Value
+        let title: Text
+        var id: Value { value }
+    }
+
+    let options: [Option]
+    @Binding var selection: Value
+    /// Finger x while sliding, in the track's coordinates.
+    @State private var dragX: CGFloat?
+    @State private var trackWidth: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var trackHeight: CGFloat {
+        #if os(macOS)
+        36
+        #else
+        44
+        #endif
+    }
+    private let inset: CGFloat = 4
+
+    private var selectedIndex: Int {
+        options.firstIndex { $0.value == selection } ?? 0
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let segmentWidth = max((proxy.size.width - inset * 2) / CGFloat(max(options.count, 1)), 1)
+            ZStack(alignment: .leading) {
+                indicator(segmentWidth: segmentWidth, trackWidth: proxy.size.width)
+                HStack(spacing: 0) {
+                    ForEach(options) { option in
+                        segment(option, width: segmentWidth)
+                    }
+                }
+                .padding(.horizontal, inset)
             }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .padding(.horizontal, Theme.Layout.contentInset)
+        .frame(height: trackHeight)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackWidth = $0 }
+        .background {
+            Color.clear.compatGlass(in: Capsule())
+        }
+        .contentShape(Capsule())
+        .simultaneousGesture(slideGesture)
+        // Sits directly above the results shelves; on iOS 16 their
+        // expanded hit area would otherwise swallow taps (AGENTS.md).
+        .aboveHorizontalScroller()
+        .accessibilityElement(children: .contain)
+    }
+
+    private func segment(_ option: Option, width: CGFloat) -> some View {
+        let isSelected = option.value == selection
+        return Button {
+            select(option.value)
+        } label: {
+            option.title
+                .font(Theme.Typography.secondary.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? .primary : .secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(width: width, height: trackHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private func indicator(segmentWidth: CGFloat, trackWidth: CGFloat) -> some View {
+        let restingX = inset + CGFloat(selectedIndex) * segmentWidth
+        let x: CGFloat
+        if let dragX {
+            // Center the pill under the finger, clamped inside the track.
+            x = min(max(dragX - segmentWidth / 2, inset),
+                    max(trackWidth - inset - segmentWidth, inset))
+        } else {
+            x = restingX
+        }
+        return Capsule()
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10))
+            .frame(width: segmentWidth, height: trackHeight - inset * 2)
+            .compatGlass(interactive: true, in: Capsule())
+            .overlay {
+                Capsule().stroke(
+                    LinearGradient(colors: [.white.opacity(colorScheme == .dark ? 0.35 : 0.65),
+                                            .white.opacity(0.08)],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.10), radius: 6, y: 2)
+            .scaleEffect(x: dragX == nil ? 1 : 1.06, y: dragX == nil ? 1 : 0.94)
+            .offset(x: x)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .animation(dragX == nil ? settleAnimation : .interactiveSpring(response: 0.18, dampingFraction: 0.8),
+                       value: x)
+            .animation(settleAnimation, value: dragX == nil)
+    }
+
+    private var settleAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78)
+    }
+
+    private func select(_ value: Value) {
+        guard value != selection else { return }
+        withAnimation(settleAnimation) { selection = value }
+    }
+
+    private var slideGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                // Only claim clearly horizontal drags; vertical ones
+                // belong to the page scroll (and keyboard dismissal).
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                dragX = value.location.x
+            }
+            .onEnded { value in
+                guard dragX != nil else { return }
+                dragX = nil
+                // Snap to the segment under the release point.
+                guard !options.isEmpty, trackWidth > inset * 2 else { return }
+                let segmentWidth = (trackWidth - inset * 2) / CGFloat(options.count)
+                let index = Int((value.location.x - inset) / segmentWidth)
+                select(options[min(max(index, 0), options.count - 1)].value)
+            }
     }
 }
 
@@ -1130,7 +1264,8 @@ private struct SearchResultsView: View {
                 CoverCardBody(
                     coverURL: album.picUrl?.resizedImageURL(384),
                     title: album.name,
-                    subtitle: album.artistName
+                    subtitle: album.artistName,
+                    hoverZoomsArtwork: true
                 )
             }
             .buttonStyle(.cardPress)
@@ -1141,7 +1276,7 @@ private struct SearchResultsView: View {
     private func playlistCards(_ items: some Collection<PlaylistSummary>) -> some View {
         ForEach(Array(items)) { playlist in
             NavigationLink(value: Destination.playlist(playlist.id)) {
-                PlaylistCoverCard(playlist: playlist, badge: merged == nil ? nil : PlatformCatalogStore.shared.provider(ofID: playlist.id))
+                PlaylistCoverCard(playlist: playlist, badge: merged == nil ? nil : PlatformCatalogStore.shared.provider(ofID: playlist.id), hoverZoomsArtwork: true)
             }
             .buttonStyle(.cardPress)
         }
@@ -1164,19 +1299,20 @@ private struct SearchResultsView: View {
 private struct SearchArtistCard: View {
     let artist: ArtistSummary
     @Environment(\.flexibleCardWidth) private var flexibleCardWidth
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
 
     var body: some View {
         VStack(spacing: Theme.Spacing.small) {
-            if flexibleCardWidth {
-                Color.clear
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay { CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256)) }
-                    .clipShape(Circle())
-            } else {
-                CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256))
-                    .frame(width: SearchLayout.artistSize, height: SearchLayout.artistSize)
-                    .clipShape(Circle())
-            }
+            avatar
+                // macOS: pointer over the card gently enlarges just the
+                // avatar (Apple Music style); the name stays put.
+                .scaleEffect(isHovering && !reduceMotion ? 1.04 : 1)
+                .shadow(color: isHovering ? .black.opacity(0.18) : .clear,
+                        radius: isHovering ? 10 : 0,
+                        y: isHovering ? 4 : 0)
+                .zIndex(isHovering ? 1 : 0)
+                .animation(AppAnimation.spring, value: isHovering)
             Text(artist.name)
                 .font(Theme.Typography.body.weight(.medium))
                 .foregroundStyle(.primary)
@@ -1185,6 +1321,23 @@ private struct SearchArtistCard: View {
         .frame(width: flexibleCardWidth ? nil : SearchLayout.artistSize)
         .frame(maxWidth: flexibleCardWidth ? .infinity : nil)
         .contentShape(Rectangle())
+        #if os(macOS)
+        .scrollAwareHover { isHovering = $0 }
+        #endif
+    }
+
+    @ViewBuilder
+    private var avatar: some View {
+        if flexibleCardWidth {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256)) }
+                .clipShape(Circle())
+        } else {
+            CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256))
+                .frame(width: SearchLayout.artistSize, height: SearchLayout.artistSize)
+                .clipShape(Circle())
+        }
     }
 }
 

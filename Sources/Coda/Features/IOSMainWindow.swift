@@ -1360,11 +1360,7 @@ public struct IOSMainWindow: View {
     }
 
     private func popToRoot(_ tab: IOSTab) {
-        switch tab {
-        case .home: homePath = []
-        case .search: searchPath = []
-        case .library: libraryPath = []
-        }
+        binding(for: tab).wrappedValue = []
     }
 
     /// Bottom-bar re-tap on the current tab: pop a pushed page to the
@@ -1435,11 +1431,14 @@ public struct IOSMainWindow: View {
     }
 
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
-        switch tab {
-        case .home: return $homePath
-        case .search: return $searchPath
-        case .library: return $libraryPath
+        let base: Binding<[Destination]> = switch tab {
+        case .home: $homePath
+        case .search: $searchPath
+        case .library: $libraryPath
         }
+        // iOS keeps the system slide for every page, detail pages included;
+        // the in-place fade is macOS-only (see DetailNavigationFade).
+        return base
     }
 }
 

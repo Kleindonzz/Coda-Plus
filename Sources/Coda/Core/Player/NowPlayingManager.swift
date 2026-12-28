@@ -10,23 +10,58 @@ final class NowPlayingManager {
     private weak var player: PlayerService?
     private var artworkTask: Task<Void, Never>?
     private var playbackStateCancellables: Set<AnyCancellable> = []
+    #if os(macOS)
+    private var enabledObservation: AnyCancellable?
+    #endif
     private var commandsRegistered = false
     private var info: [String: Any] = [:]
 
     private init() {}
 
+    /// macOS can turn the system Now Playing surfaces off in Settings;
+    /// iOS always publishes (lock screen / Control Center / CarPlay).
+    /// Tracked locally because `@Published` delivers the incoming value
+    /// before the setting itself is stored: republishing on toggle-on must
+    /// not re-read the still-off setting and stay unpublished.
+    private var enabledState = true
+    private var isEnabled: Bool { enabledState }
+    private var settingEnabled: Bool {
+        #if os(macOS)
+        SettingsManager.shared.systemNowPlayingEnabled
+        #else
+        true
+        #endif
+    }
+
     func attach(to player: PlayerService) {
         self.player = player
         playbackStateCancellables.removeAll()
+        #if os(macOS)
+        // @Published delivers the incoming value before it is stored, so
+        // apply that value rather than re-reading the setting.
+        enabledObservation = SettingsManager.shared.$systemNowPlayingEnabled
+            .removeDuplicates()
+            .sink { [weak self] enabled in self?.applyEnabled(enabled) }
+        #endif
         let center = MPRemoteCommandCenter.shared()
         // Remote-command targets accumulate: registering twice would toggle
         // like/shuffle twice per press and look like nothing happened.
         guard !commandsRegistered else {
             bindPlaybackState(to: player, center: center)
+            applyEnabled(settingEnabled)
             refreshLikeState()
             return
         }
         commandsRegistered = true
+
+        // Previous / play-pause / next are the buttons the system surfaces
+        // show; enable them explicitly rather than relying on defaults.
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
 
         center.playCommand.addTarget { [weak player] _ in
             PlaybackDiagnostics.note("remote play playing=\(player?.isPlaying == true)")
@@ -105,6 +140,39 @@ final class NowPlayingManager {
         }
 
         bindPlaybackState(to: player, center: center)
+        applyEnabled(settingEnabled)
+    }
+
+    /// Turning the switch off withdraws the song from Notification Center /
+    /// Control Center and disables the remote commands (media keys included);
+    /// turning it back on republishes the current song immediately.
+    private func applyEnabled(_ enabled: Bool) {
+        enabledState = enabled
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = enabled
+        center.pauseCommand.isEnabled = enabled
+        center.togglePlayPauseCommand.isEnabled = enabled
+        center.nextTrackCommand.isEnabled = enabled
+        center.previousTrackCommand.isEnabled = enabled
+        center.changePlaybackPositionCommand.isEnabled = enabled
+        center.likeCommand.isEnabled = enabled
+        center.changeShuffleModeCommand.isEnabled = enabled
+        center.changeRepeatModeCommand.isEnabled = enabled
+        guard enabled else {
+            artworkTask?.cancel()
+            artworkTask = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+            center.likeCommand.isActive = false
+            return
+        }
+        if let player, let track = player.currentTrack {
+            updateMetadata(for: track, duration: player.duration > 0 ? player.duration : track.duration)
+            updateElapsed(player.livePlaybackTime, rate: player.isPlaying ? 1 : 0)
+        } else if !info.isEmpty {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
+        refreshLikeState()
     }
 
     private func bindPlaybackState(to player: PlayerService, center: MPRemoteCommandCenter) {
@@ -141,7 +209,7 @@ final class NowPlayingManager {
 
     /// Reflects the current track's hearted state on the like command.
     func refreshLikeState() {
-        guard let track = player?.currentTrack else {
+        guard isEnabled, let track = player?.currentTrack else {
             MPRemoteCommandCenter.shared().likeCommand.isActive = false
             return
         }
@@ -161,8 +229,12 @@ final class NowPlayingManager {
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = .playing
+        // Keep `info` current while disabled so re-enabling republishes the
+        // right song; just don't hand it to the system.
+        if isEnabled {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            MPNowPlayingInfoCenter.default().playbackState = .playing
+        }
         refreshLikeState()
 
         artworkTask?.cancel()
@@ -174,7 +246,9 @@ final class NowPlayingManager {
                 guard let self, !Task.isCancelled else { return }
                 let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 self.info[MPMediaItemPropertyArtwork] = artwork
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                if self.isEnabled {
+                    MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                }
             }
             if let image = await ImageCache.shared.image(for: url, onCachedImage: apply) {
                 apply(image)
@@ -185,6 +259,7 @@ final class NowPlayingManager {
     func updateElapsed(_ elapsed: TimeInterval, rate: Double) {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        guard isEnabled else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
     }

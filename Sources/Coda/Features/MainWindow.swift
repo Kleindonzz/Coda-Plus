@@ -137,11 +137,14 @@ struct MainWindow: View {
     }
 
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
-        switch tab {
-        case .home: return $homePath
-        case .search: return $searchPath
-        case .library: return $libraryPath
+        let base: Binding<[Destination]> = switch tab {
+        case .home: $homePath
+        case .search: $searchPath
+        case .library: $libraryPath
         }
+        // macOS: playlist/album/artist detail pages fade in place.
+        // iOS (iPad here): untouched binding, system slide. See DetailNavigationFade.
+        return base.detailFadeTransition()
     }
 
     private static func order(of tab: IOSTab) -> Int {
@@ -626,6 +629,7 @@ struct MainWindow: View {
                 .playerContentInset()
                 .appDestinations()
         }
+        .detailFadeStackTransaction(path: path.wrappedValue)
         .environment(\.mainColumnGeometry, mainColumnGeometry)
         .environment(\.musicLibraryContentWidth, width)
         .environment(\.popDestination, popRouters[tab]?.action {
@@ -763,7 +767,8 @@ struct MainWindow: View {
                 return
             }
             selectedTab = .library
-            libraryPath = [destination]
+            // Through the binding, so leaving a detail page fades on macOS.
+            binding(for: .library).wrappedValue = [destination]
         }
     }
 
@@ -815,11 +820,8 @@ struct MainWindow: View {
     }
 
     private func popToRoot(_ tab: IOSTab) {
-        switch tab {
-        case .home: homePath = []
-        case .search: searchPath = []
-        case .library: libraryPath = []
-        }
+        // Through the binding, so leaving a detail page fades on macOS.
+        binding(for: tab).wrappedValue = []
     }
 
     /// Bottom-bar re-tap on the current tab (iOS): pop a pushed page to

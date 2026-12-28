@@ -41,6 +41,7 @@ struct HomeBrowseView: View {
                                 }
                             }
                             .buttonStyle(.cardPress)
+                            .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
                         }
                     case .artists:
                         ForEach(artists) { artist in

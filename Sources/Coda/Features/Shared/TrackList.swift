@@ -272,6 +272,7 @@ struct TrackRow: View {
                 .fill(isHighlighted ? Theme.accent.opacity(0.16) : rowTapHighlight)
         )
         .animation(AppAnimation.standard, value: isHighlighted)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
         .contentShape(Rectangle())
         .scrollAwareHover { hovering in
             // Scrolling moves many rows beneath the pointer. Avoid starting a
@@ -289,6 +290,13 @@ struct TrackRow: View {
         }
         #endif
         .contextMenu { contextMenuItems }
+        .onAppear {
+            // Returning from a pushed page (e.g. album) can reappear with a
+            // hover highlight left over from before the push while the
+            // pointer is over a different row; start unhovered and let a
+            // real entry set it again.
+            hoveredTrackID = nil
+        }
         .onChange(of: track.id) { _ in
             hoveredTrackID = nil
             #if os(iOS)
@@ -303,7 +311,8 @@ struct TrackRow: View {
         #if os(iOS)
         return .primary.opacity(tapHighlightTrackID == track.id ? 0.08 : 0)
         #else
-        return .clear
+        // Every macOS song row shows the pointer hover frame.
+        return .primary.opacity(isHovering ? 0.05 : 0)
         #endif
     }
 
@@ -340,17 +349,10 @@ struct TrackRow: View {
         .disabled(!isPlayable)
         .accessibilityLabel("播放：\(track.name)")
         #else
-        if track.album.id != 0, !track.album.name.isEmpty {
-            Button {
-                openDestination(.album(track.album.id))
-            } label: {
-                artworkImage
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("打开专辑：\(track.album.name)")
-        } else {
-            artworkImage
-        }
+        // Not a button: a nested artwork button would steal the row's
+        // double-click. Album stays reachable from the context menu.
+        artworkImage
+            .accessibilityLabel("专辑封面：\(track.album.name)")
         #endif
     }
 
@@ -375,44 +377,12 @@ struct TrackRow: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
         #else
-        if track.artists.count == 1, let artist = track.artists.first, artist.id != 0, !artist.name.isEmpty {
-            Button {
-                openDestination(.artist(artist.id))
-            } label: {
-                Text(artist.name)
-            }
-            .buttonStyle(.plain)
+        // Plain text so the whole row receives the double-click;
+        // artist/album stay reachable from the context menu.
+        Text(track.artistNames)
             .font(Theme.Typography.secondary)
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .accessibilityLabel("打开歌手：\(artist.name)")
-        } else {
-            let artists = track.artists.filter { $0.id != 0 && !$0.name.isEmpty }
-            if artists.isEmpty {
-                Text(track.artistNames)
-                    .font(Theme.Typography.secondary)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            } else {
-                HStack(spacing: 0) {
-                    ForEach(Array(artists.enumerated()), id: \.offset) { index, artist in
-                        if index > 0 {
-                            Text(" / ")
-                        }
-                        Button {
-                            openDestination(.artist(artist.id))
-                        } label: {
-                            Text(artist.name)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("打开歌手：\(artist.name)")
-                    }
-                }
-                .font(Theme.Typography.secondary)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
-        }
         #endif
     }
 
@@ -434,12 +404,20 @@ struct TrackRow: View {
             if isCurrent && !highlightsTopRanks {
                 PlayingIndicator(animating: playback.snapshot.isPlaying && !playback.snapshot.showNowPlaying)
             } else if isHovering, isPlayable, !highlightsTopRanks {
+                #if os(macOS)
+                // Decorative only: macOS rows play on double-click anywhere.
+                Image(systemName: "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .allowsHitTesting(false)
+                #else
                 Button(action: onPlay) {
                     Image(systemName: "play.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.primary)
                 }
                 .buttonStyle(.pressable)
+                #endif
             } else {
                 Text(String(index))
                     .font(.system(size: 12).monospacedDigit())

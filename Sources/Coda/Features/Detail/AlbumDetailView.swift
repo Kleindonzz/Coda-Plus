@@ -118,12 +118,14 @@ struct AlbumDetailView: View {
                         }
                     }
                 }
+                .transition(.opacity)
             } else if isLoading {
                 SongCollectionSplitPage {
                     loadingHeader
                 } content: {
                     MusicLibraryLoadingView(rowsPerColumn: 6, scrollsHorizontally: false)
                 }
+                .transition(.opacity)
             } else {
                 ScenePreservingScrollView {
                     VStack(alignment: .leading, spacing: Theme.Spacing.section) {

@@ -211,6 +211,10 @@ struct DestinationsModifier: ViewModifier {
                     #endif
             }
             .id(destination)
+            #if os(macOS)
+            // Detail pages fade in place on macOS, never slide in whole.
+            .transition(destination.isFadeDetail ? .opacity : .identity)
+            #endif
             .environment(\.pushedDestination, destination)
             .playerContentInset()
             .appNavigationBarBackground()
