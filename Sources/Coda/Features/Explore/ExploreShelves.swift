@@ -88,10 +88,11 @@ private struct ExploreCategoryShelf: View {
                     NavigationLink(value: Destination.playlist(item.playlist.id)) {
                         PlaylistCoverCard(playlist: item.playlist, size: cardWidth,
                                           cornerRadius: HomeLayout.coverCornerRadius, badge: item.provider) {
-                            Task { await ExplorePlayback.play(item.playlist) }
+                            PlayerService.shared.play(context: .playlist(id: item.playlist.id, name: item.playlist.name))
                         }
                     }
                     .buttonStyle(.interactiveCard)
+                    .homeCoverPlayButton(context: .playlist(id: item.playlist.id, name: item.playlist.name), title: item.playlist.name)
                 }
             }
         }
@@ -127,10 +128,11 @@ struct ExploreCategoryView: View {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                         NavigationLink(value: Destination.playlist(item.playlist.id)) {
                             PlaylistCoverCard(playlist: item.playlist, badge: item.provider) {
-                                Task { await ExplorePlayback.play(item.playlist) }
+                                PlayerService.shared.play(context: .playlist(id: item.playlist.id, name: item.playlist.name))
                             }
                         }
                         .buttonStyle(.cardPress)
+                        .homeCoverPlayButton(context: .playlist(id: item.playlist.id, name: item.playlist.name), title: item.playlist.name)
                         .staggeredAppearance(index: index % 10, id: "explore-category-\(item.id)")
                     }
                 }
@@ -160,20 +162,3 @@ struct ExploreCategoryView: View {
     }
 }
 
-private enum ExplorePlayback {
-    @MainActor
-    static func play(_ playlist: PlaylistSummary) async {
-        do {
-            let detail = try await MusicLibrary.playlistDetail(id: playlist.id)
-            var tracks = detail.playlist.tracks
-            if tracks.isEmpty {
-                tracks = try await MusicLibrary.songDetails(ids: Array(detail.playlist.trackIds.prefix(500).map(\.id))).songs
-            }
-            guard !Task.isCancelled else { return }
-            PlayerService.shared.play(tracks: tracks, source: .playlist(playlist.id),
-                                      context: .playlist(id: playlist.id, name: playlist.name))
-        } catch {
-            ToastCenter.shared.show(error.localizedDescription)
-        }
-    }
-}
