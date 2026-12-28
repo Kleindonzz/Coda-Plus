@@ -12,6 +12,9 @@ struct FeaturedCard: View {
     let detail: String
     /// The hover play button takes the mark's corner.
     var hidesMark = false
+    /// iOS puts an always-visible play button in the bottom-trailing
+    /// corner; the labels then stop short of it instead of running under.
+    var reservesPlayButtonSpace = false
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -55,7 +58,11 @@ struct FeaturedCard: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Theme.Spacing.component)
+        .padding(.leading, Theme.Spacing.component)
+        // Extra 36 over the 16pt inset puts the text edge 4pt clear of
+        // the button circle (36 wide, 12pt from the corner), so truncated
+        // text never slides underneath the play button.
+        .padding(.trailing, Theme.Spacing.component + (reservesPlayButtonSpace ? 36 : 0))
         .padding(.bottom, Theme.Spacing.component)
         .foregroundStyle(.white)
     }
@@ -174,14 +181,32 @@ private enum FeaturedCardShadow {
     }()
 }
 
-/// Appears in a featured card's top trailing corner under a pointer or Apple Pencil.
+/// Featured card play button. macOS: appears in the top trailing corner
+/// under a pointer or Apple Pencil, solid white. iOS: always visible in
+/// the bottom-trailing corner (clear of the platform mark and its text),
+/// translucent liquid glass matching the playlist/album cover buttons.
 struct FeaturedCardPlayButton: View {
     let provider: MusicProvider
     let visible: Bool
+    var showsPause = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
+            #if os(iOS)
+            Image(systemName: showsPause ? "pause.fill" : "play.fill")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.white)
+                .offset(x: showsPause ? 0 : 1)
+                .frame(width: 36, height: 36)
+                .background(.black.opacity(0.35), in: Circle())
+                .compatGlass(interactive: true, in: Circle())
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .contentShape(Circle())
+                // 44pt hit area around the 36pt circle.
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            #else
             Image(systemName: "play.fill")
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(provider.palette[2])
@@ -190,6 +215,7 @@ struct FeaturedCardPlayButton: View {
                 .background(.white, in: Circle())
                 .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
                 .contentShape(Circle())
+            #endif
         }
         .buttonStyle(.pressable)
         .opacity(visible ? 1 : 0)
@@ -200,7 +226,14 @@ struct FeaturedCardPlayButton: View {
         .help("播放")
         // The card itself offers playing as an accessibility action.
         .accessibilityHidden(true)
+        // iOS: 8pt padding around the 44pt hit frame puts the 36pt
+        // circle 12pt from the card's trailing and bottom edges, the
+        // same corner as the playlist/album cover buttons.
+        #if os(iOS)
+        .padding(8)
+        #else
         .padding(9)
+        #endif
     }
 }
 

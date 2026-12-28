@@ -107,8 +107,14 @@ private struct AggregateFeaturedRow: View, Equatable {
                 LazyHStack(spacing: Theme.Spacing.control) {
                     ForEach(slots.prefix(visibleCount)) { slot in
                         if let feature = slot.feature {
+                            #if os(iOS)
+                            // Not equatable: the card observes the player so
+                            // its play button can switch to pause.
+                            AggregateFeatureCard(feature: feature)
+                            #else
                             AggregateFeatureCard(feature: feature)
                                 .equatable()
+                            #endif
                         } else {
                             SkeletonView(cornerRadius: Theme.Radius.cover)
                                 .frame(width: FeaturedCard.width, height: FeaturedCard.height)
@@ -135,24 +141,53 @@ private struct AggregateFeatureCard: View, Equatable {
     @Environment(\.openDestination) private var openDestination
     @State private var isHovering = false
     @State private var hoverExit: Task<Void, Never>?
+    #if os(iOS)
+    // Observed so the play button can switch to pause while playing.
+    @ObservedObject private var player = PlayerService.shared
+    #else
     private let player = PlayerService.shared
+    #endif
 
     init(feature: AggregateFeature) { self.feature = feature }
 
+    /// Whether this card is what the player is currently playing, so its
+    /// button offers pause instead of restarting the card.
+    private var isCurrent: Bool {
+        switch feature.action {
+        case .fm(let provider):
+            return player.isFMMode && player.qqFMSceneID == nil
+                && player.currentTrack?.provider == provider
+        case .qqScene:
+            return player.isFMMode && player.qqFMSceneID != nil
+        case .qishuiScene:
+            return player.source.qishuiFeed != nil
+        case .open:
+            return feature.playSource != .none && player.source == feature.playSource
+        }
+    }
+
+    private var showsPause: Bool { isCurrent && player.isPlaying }
+
     var body: some View {
         Button(action: open) {
+            #if os(iOS)
+            // The play button sits in the bottom-trailing corner, clear
+            // of the platform mark; labels reserve space for it.
+            FeaturedCard(provider: feature.provider, coverURL: feature.coverURL, headline: feature.headline,
+                         caption: feature.caption, detail: feature.detail,
+                         reservesPlayButtonSpace: true)
+            #else
             FeaturedCard(provider: feature.provider, coverURL: feature.coverURL, headline: feature.headline,
                          caption: feature.caption, detail: feature.detail, hidesMark: isHovering)
-                #if os(macOS)
                 // Inside the label, so the button scales with its card.
                 .overlay(alignment: .topTrailing) { playButton }
-                #endif
+            #endif
         }
         // FeaturedCard already carries its own shared cached shadow.
         .buttonStyle(InteractiveCardStyle(showShadow: false))
         #if os(iOS)
         // On iOS a button inside another's label may lose its taps.
-        .overlay(alignment: .topTrailing) { playButton }
+        .overlay(alignment: .bottomTrailing) { playButton }
         #endif
         .scrollAwareHover(perform: hover)
         .onDisappear {
@@ -167,7 +202,9 @@ private struct AggregateFeatureCard: View, Equatable {
     private var playButton: some View {
         #if os(iOS)
         // No hover on touch: the play button is always on the cover.
-        FeaturedCardPlayButton(provider: feature.provider, visible: true, action: play)
+        FeaturedCardPlayButton(provider: feature.provider, visible: true, showsPause: showsPause) {
+            if isCurrent { player.togglePlayPause() } else { play() }
+        }
         #else
         ZStack {
             if isHovering {
