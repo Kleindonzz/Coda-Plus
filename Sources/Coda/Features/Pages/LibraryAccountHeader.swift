@@ -33,7 +33,7 @@ struct LibraryShortcut: Identifiable {
 
 /// Every signed-in platform at the top of the library at once: the avatars on
 /// the left, the platforms' marks and the first account's name on the right,
-/// then the shortcuts. The accounts are shown, not tapped.
+/// then the shortcuts. Tapping the avatars opens the account switcher.
 struct LibraryAccountHeader: View {
     typealias Entry = LibraryAccountEntry
 
@@ -46,6 +46,7 @@ struct LibraryAccountHeader: View {
     /// Shortcuts that sit behind "more" where the row is narrow.
     let extras: [LibraryShortcut]
 
+    @State private var showAccountSwitcher = false
     @State private var width: CGFloat = 0
     @State private var shortcutsWidth: CGFloat = 0
     /// The labeled rows' natural widths, read off `shortcutRulers`.
@@ -62,7 +63,18 @@ struct LibraryAccountHeader: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.component) {
-            LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
+            Button {
+                if entries.isEmpty { onLogin() } else { showAccountSwitcher = true }
+            } label: {
+                LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .accessibilityLabel(entries.isEmpty ? String(localized: "登录 Coda") : String(localized: "切换账号"))
+            .accessibilityIdentifier("libraryAvatarSwitcher")
+            .popover(isPresented: $showAccountSwitcher, arrowEdge: .bottom) {
+                AccountSwitcherPopover()
+            }
             VStack(alignment: .leading, spacing: 0) {
                 platformLine
                 Spacer(minLength: 2)
@@ -310,8 +322,7 @@ extension View {
 }
 
 /// Every signed-in account's avatar, the first one in front. Wide, they all sit
-/// side by side; narrow, at most two peek out from behind the first. Shown only:
-/// the stack takes no taps.
+/// side by side; narrow, at most two peek out from behind the first.
 private struct LibraryAvatarStack: View {
     typealias Entry = LibraryAccountEntry
 
