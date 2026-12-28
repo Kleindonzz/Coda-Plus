@@ -5,9 +5,9 @@ import SwiftUI
 ///
 /// One continuous list: the full playback history (every playlist played
 /// on this device, oldest at the top) sits above the current song and the
-/// upcoming songs below it. The list opens scrolled to the current song,
-/// so the history is revealed by scrolling back up and the upcoming songs
-/// are what is seen first. Tapping a history song plays it directly,
+/// upcoming songs below it. On iOS the list opens where it was left
+/// (the top on first open) and never auto-scrolls to the current song;
+/// the listener scrolls manually. Tapping a history song plays it directly,
 /// switching to the playlist it was played from.
 struct IOSInlinePlaybackQueueView: View {
     var onOpenDestination: (Destination) -> Void = { _ in }
@@ -155,15 +155,23 @@ struct IOSInlinePlaybackQueueView: View {
                 }
                 .onAppear {
                     reconcile(player.upcomingTracks)
+                    #if !os(iOS)
                     scrollToCurrent(proxy, animated: false)
+                    #endif
+                    // iOS: opening the queue must not auto-scroll to
+                    // the current song; the list stays where it was
+                    // (the top on first open) until scrolled manually.
                     Task { await history.load() }
                 }
                 .onChange(of: player.upcomingTracks) { reconcile($0) }
+                #if !os(iOS)
                 .onChange(of: player.currentTrack?.id) { _ in
                     // Keep the current row in view as playback advances,
                     // including when the panel was left open (locked).
+                    // iOS never auto-scrolls, even on track change.
                     scrollToCurrent(proxy, animated: true)
                 }
+                #endif
             }
             // Widen the list to the window edges so the scroll indicator
             // hugs the trailing edge; row insets absorb the widening.
@@ -285,6 +293,7 @@ struct IOSInlinePlaybackQueueView: View {
         #endif
     }
 
+    #if !os(iOS)
     /// Deferred a turn: the list has not laid out yet while `onAppear`
     /// runs, and `scrollTo` on an unlaid list does nothing. Anchoring the
     /// current song to the top leaves the history above it, off-screen
@@ -301,6 +310,7 @@ struct IOSInlinePlaybackQueueView: View {
             }
         }
     }
+    #endif
 
     private func sectionLabel(_ text: LocalizedStringKey) -> some View {
         Text(text)
