@@ -34,6 +34,17 @@ struct IOSInlinePlaybackQueueView: View {
     @State private var scrollThumbHeightFraction: CGFloat = 1
     @State private var scrollThumbVisible = false
     @State private var scrollThumbHideTask: Task<Void, Never>? = nil
+    /// Custom iOS drag-reorder state (the native reorder grip is pinned
+    /// to the cell's trailing edge by UIKit, outside the row box, and
+    /// neither listRowInsets nor a transform applied from a probe view
+    /// survives its layout pass — see the handle in `queueRow`).
+    @State private var dragItemID: UUID? = nil
+    @State private var dragStartIndex: Int? = nil
+    @State private var dragCurrentIndex: Int? = nil
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var dragOriginalTrackIDs: [Int] = []
+    /// Measured upcoming-row pitch (content height + row insets).
+    @State private var queueRowPitch: CGFloat = 64
 
     /// Scroll anchor for the current-song row.
     private static let currentRowID = "inlineQueueCurrent"
@@ -87,8 +98,9 @@ struct IOSInlinePlaybackQueueView: View {
                         sectionLabel("即将播放")
                     }
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
-                        queueRow(item.track, kind: .upcoming(index: index))
+                        queueRow(item.track, kind: .upcoming(index: index), itemID: item.id)
                             .modifier(queueRowStyle(kind: .upcoming(index: index)))
+                            .zIndex(dragItemID == item.id ? 1 : 0)
                     }
                     .onMove { offsets, destination in
                         if player.moveUpcoming(from: offsets, to: destination, matching: rows.map { $0.track.id }) {
@@ -120,20 +132,19 @@ struct IOSInlinePlaybackQueueView: View {
                 // reports geometry for the thicker custom thumb below;
                 // if it never attaches, the system indicator stays.
                 .background {
-                    // gripShift: the native reorder grip ignores
-                    // listRowInsets and is pinned to the widened cell's
-                    // trailing edge, outside the row box; shifting it
-                    // left by the box's trailing inset lands its right
-                    // edge one system margin inside the box.
-                    QueueScrollProbe(gripShift: rowTrailingInset) { progress, heightFraction in
+                    QueueScrollProbe { progress, heightFraction in
                         updateScrollThumb(progress: progress,
                                           heightFraction: heightFraction)
                     }
                 }
                 #endif
-                #if os(iOS)
-                .environment(\.editMode, .constant(.active))
-                #endif
+                // No editMode on iOS: the native reorder grip it adds is
+                // pinned outside the row box. Upcoming rows carry a
+                // custom in-box drag handle instead (macOS keeps the
+                // native onMove drag). Scrolling locks while a custom
+                // drag is active so the list cannot steal the gesture;
+                // dragItemID is only ever set on iOS.
+                .scrollDisabled(dragItemID != nil)
                 .mask {
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0),
@@ -262,7 +273,16 @@ struct IOSInlinePlaybackQueueView: View {
     private var subtitle: String {
         let history = historyItems.count
         let upcoming = player.upcomingTracks.count
-        return history > 0 ? "历史 \(history) 首 · 待播 \(upcoming) 首" : "\(upcoming) 首歌曲"
+        let base = history > 0 ? "历史 \(history) 首 · 待播 \(upcoming) 首" : "\(upcoming) 首歌曲"
+        #if os(iOS)
+        // Visible build marker: which package is on the device, plus
+        // the custom-drag revision, readable from a screenshot.
+        let info = AppAboutInfo()
+        let build = info.commit.map { String($0.prefix(7)) } ?? "\(info.version)-\(info.build)"
+        return base + " · \(build) 拖动v2"
+        #else
+        return base
+        #endif
     }
 
     /// Deferred a turn: the list has not laid out yet while `onAppear`
@@ -312,65 +332,101 @@ struct IOSInlinePlaybackQueueView: View {
         }
     }
 
-    private func queueRow(_ track: Track, kind: InlineQueueRowKind) -> some View {
-        Button {
-            switch kind {
-            case .history(let entry):
-                player.switchToHistory(entry)
-            case .current:
-                break
-            case .upcoming(let index):
-                player.jumpToUpcoming(at: index, matching: track.id)
-            }
-        } label: {
-            HStack(spacing: Theme.Spacing.control) {
-                CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(144), animated: false)
-                    .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .opacity(kind.isHistory ? 0.65 : 1)
-                VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                    Text(track.name)
-                        .font(Theme.Typography.body.weight(.medium))
-                        .foregroundStyle(.white.opacity(kind.isHistory ? 0.55 : 0.95))
-                    Text(track.artistNames)
-                        .font(Theme.Typography.secondary)
-                        .foregroundStyle(.white.opacity(kind.isHistory ? 0.4 : 0.55))
+    private func queueRow(_ track: Track, kind: InlineQueueRowKind,
+                          itemID: UUID? = nil) -> some View {
+        let isDragging = itemID != nil && dragItemID == itemID
+        return HStack(spacing: 0) {
+            Button {
+                switch kind {
+                case .history(let entry):
+                    player.switchToHistory(entry)
+                case .current:
+                    break
+                case .upcoming(let index):
+                    player.jumpToUpcoming(at: index, matching: track.id)
                 }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if kind.isCurrent {
-                    PlayingIndicator(animating: player.isPlaying, color: .white)
+            } label: {
+                HStack(spacing: Theme.Spacing.control) {
+                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(144), animated: false)
+                        .frame(width: 48, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .opacity(kind.isHistory ? 0.65 : 1)
+                    VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                        Text(track.name)
+                            .font(Theme.Typography.body.weight(.medium))
+                            .foregroundStyle(.white.opacity(kind.isHistory ? 0.55 : 0.95))
+                        Text(track.artistNames)
+                            .font(Theme.Typography.secondary)
+                            .foregroundStyle(.white.opacity(kind.isHistory ? 0.4 : 0.55))
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if kind.isCurrent {
+                        PlayingIndicator(animating: player.isPlaying, color: .white)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(kind.isCurrent ? "\(track.name)，正在播放" : track.name)
+            .contextMenu {
+                switch kind {
+                case .history(let entry):
+                    QueueTrackContextMenuItems(
+                        track: track, isCurrent: false, upcomingIndex: nil,
+                        onOpenDestination: onOpenDestination,
+                        onPlay: { player.switchToHistory(entry) },
+                        showsRemove: false
+                    )
+                case .current:
+                    QueueTrackContextMenuItems(
+                        track: track, isCurrent: true, upcomingIndex: nil,
+                        onOpenDestination: onOpenDestination
+                    )
+                case .upcoming(let index):
+                    QueueTrackContextMenuItems(
+                        track: track, isCurrent: false, upcomingIndex: index,
+                        onOpenDestination: onOpenDestination
+                    )
                 }
             }
-            // Inset the cover and titles inside the translucent row box
-            // so the box visibly wraps them instead of touching the cover.
-            .padding(.horizontal, Theme.Spacing.control)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(kind.isCurrent ? "\(track.name)，正在播放" : track.name)
-        .contextMenu {
-            switch kind {
-            case .history(let entry):
-                QueueTrackContextMenuItems(
-                    track: track, isCurrent: false, upcomingIndex: nil,
-                    onOpenDestination: onOpenDestination,
-                    onPlay: { player.switchToHistory(entry) },
-                    showsRemove: false
-                )
-            case .current:
-                QueueTrackContextMenuItems(
-                    track: track, isCurrent: true, upcomingIndex: nil,
-                    onOpenDestination: onOpenDestination
-                )
-            case .upcoming(let index):
-                QueueTrackContextMenuItems(
-                    track: track, isCurrent: false, upcomingIndex: index,
-                    onOpenDestination: onOpenDestination
-                )
+            #if os(iOS)
+            if case .upcoming = kind, let itemID {
+                dragHandle(itemID: itemID)
             }
+            #endif
         }
+        // Inset the cover and titles inside the translucent row box so
+        // the box visibly wraps them instead of touching the cover.
+        // The iOS drag handle carries its own trailing space: 4pt row
+        // padding + half its 36pt frame puts the icon's right edge
+        // about 12pt inside the box, matching the cover's 12pt.
+        .padding(.leading, Theme.Spacing.control)
+        .padding(.trailing, trailingContentPadding(kind: kind))
+        .padding(.vertical, 6)
+        .background {
+            #if os(iOS)
+            if case .upcoming = kind {
+                // The box lives in the content (not listRowBackground)
+                // so it travels with the row while custom-dragging.
+                // Its bounds equal the old listRowBackground box: the
+                // content is already inset by the row insets.
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(isDragging ? 0.16 : 0.08))
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { updateRowPitch(height: geo.size.height) }
+                                .onChange(of: geo.size.height) { updateRowPitch(height: $0) }
+                        }
+                    }
+            }
+            #endif
+        }
+        .scaleEffect(isDragging ? 1.02 : 1)
+        .shadow(color: .black.opacity(isDragging ? 0.35 : 0),
+                radius: isDragging ? 12 : 0, y: isDragging ? 4 : 0)
+        .offset(y: isDragging ? dragRowOffset : 0)
         .accessibilityAction(named: Text("上移")) {
             if case .upcoming(let index) = kind, index > 0 {
                 moveRow(at: index, to: index - 1)
@@ -383,6 +439,92 @@ struct IOSInlinePlaybackQueueView: View {
         }
     }
 
+    private func trailingContentPadding(kind: InlineQueueRowKind) -> CGFloat {
+        #if os(iOS)
+        if case .upcoming = kind { return 4 }
+        #endif
+        return Theme.Spacing.control
+    }
+
+    private func updateRowPitch(height: CGFloat) {
+        // Content height plus the 2pt top/bottom row insets.
+        let pitch = height + 4
+        if pitch > 40, abs(pitch - queueRowPitch) > 0.5 {
+            queueRowPitch = pitch
+        }
+    }
+
+    /// Finger offset minus the swaps already applied, so the dragged
+    /// row stays under the finger while the others animate around it.
+    private var dragRowOffset: CGFloat {
+        guard let start = dragStartIndex, let current = dragCurrentIndex else { return 0 }
+        return dragTranslationY - CGFloat(current - start) * queueRowPitch
+    }
+
+    #if os(iOS)
+    /// In-box ≡ handle: long-press, then drag to reorder. It sits
+    /// outside the row Button and its context menu, so the long press
+    /// cannot trigger either; scrolling locks once the drag begins.
+    private func dragHandle(itemID: UUID) -> some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(.white.opacity(dragItemID == itemID ? 0.95 : 0.55))
+            .frame(width: 36, height: 48)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.25)
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+                    .onChanged { value in
+                        guard case .second(true, let drag) = value, let drag else { return }
+                        updateDrag(itemID: itemID, translationY: drag.translation.height)
+                    }
+                    .onEnded { _ in finishDrag() }
+            )
+            .accessibilityLabel("拖动排序")
+    }
+
+    private func updateDrag(itemID: UUID, translationY: CGFloat) {
+        if dragItemID == nil {
+            guard let index = rows.firstIndex(where: { $0.id == itemID }) else { return }
+            dragItemID = itemID
+            dragStartIndex = index
+            dragCurrentIndex = index
+            dragOriginalTrackIDs = rows.map { $0.track.id }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+        guard dragItemID == itemID, let start = dragStartIndex,
+              let current = dragCurrentIndex, !rows.isEmpty else { return }
+        dragTranslationY = translationY
+        let target = min(max(start + Int((translationY / queueRowPitch).rounded()), 0),
+                         rows.count - 1)
+        guard target != current else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            rows.move(fromOffsets: IndexSet(integer: current),
+                      toOffset: target > current ? target + 1 : target)
+        }
+        dragCurrentIndex = target
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func finishDrag() {
+        defer {
+            dragItemID = nil
+            dragStartIndex = nil
+            dragCurrentIndex = nil
+            dragTranslationY = 0
+            dragOriginalTrackIDs = []
+        }
+        guard let start = dragStartIndex, let current = dragCurrentIndex,
+              start != current else { return }
+        // moveUpcoming takes an insertion offset in the original order.
+        let destination = current > start ? current + 1 : current
+        if !player.moveUpcoming(from: IndexSet(integer: start), to: destination,
+                                matching: dragOriginalTrackIDs) {
+            reconcile(player.upcomingTracks)
+        }
+    }
+    #endif
+
     private func moveRow(at index: Int, to destination: Int) {
         let offsets = IndexSet(integer: index)
         if player.moveUpcoming(from: offsets, to: destination, matching: rows.map { $0.track.id }) {
@@ -391,6 +533,7 @@ struct IOSInlinePlaybackQueueView: View {
             }
         }
     }
+
 }
 
 private enum InlineQueueRowKind {
@@ -412,14 +555,22 @@ private struct InlineQueueRowStyle: ViewModifier {
     let trailingInset: CGFloat
 
     func body(content: Content) -> some View {
-        // Note: listRowInsets do not move the native reorder grip on
-        // upcoming rows — UIKit pins it to the cell's trailing edge.
-        // QueueScrollProbe shifts the grip itself inside the box.
         content
             .listRowInsets(EdgeInsets(top: 2, leading: leadingInset,
                                       bottom: 2, trailing: trailingInset))
             .listRowSeparator(.hidden)
             .listRowBackground(background)
+            // iOS upcoming rows reorder via the custom in-box handle;
+            // disabling native move keeps UIKit's grip (pinned outside
+            // the box) and its long-press lift out of the way.
+            .moveDisabled(moveDisabled)
+    }
+
+    private var moveDisabled: Bool {
+        #if os(iOS)
+        if case .upcoming = kind { return true }
+        #endif
+        return false
     }
 
     @ViewBuilder
@@ -429,6 +580,11 @@ private struct InlineQueueRowStyle: ViewModifier {
         // itself; the content insets above then place the cover and
         // titles inside it.
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        if usesContentBox {
+            // Box is drawn in the row content so it follows the
+            // custom drag; the cell background stays clear.
+            Color.clear
+        } else {
         switch kind {
         case .history:
             shape.fill(Color.white.opacity(0.04))
@@ -441,6 +597,14 @@ private struct InlineQueueRowStyle: ViewModifier {
                 .padding(.trailing, trailingInset)
                 .padding(.vertical, 2)
         }
+        }
+    }
+
+    private var usesContentBox: Bool {
+        #if os(iOS)
+        if case .upcoming = kind { return true }
+        #endif
+        return false
     }
 }
 
@@ -451,31 +615,23 @@ private struct InlineQueueItem: Identifiable {
 
 #if os(iOS)
 /// Finds the List's backing scroll view, hides its (thin) system
-/// indicator, reports scroll geometry for the custom thumb, and
-/// shifts the native reorder grips left into the row boxes (UIKit
-/// pins them to the widened cell's trailing edge, outside the box,
-/// and listRowInsets cannot move them; a transform moves both the
-/// grip's drawing and its hit area, so long-press drag still works).
+/// indicator, and reports scroll geometry for the custom thumb.
 /// Sits in the List's background, so it searches ancestors'
 /// descendants, matching the scroll view with the List's own height
 /// to avoid attaching to some other page's scroller.
 private struct QueueScrollProbe: UIViewRepresentable {
-    var gripShift: CGFloat
     var onUpdate: (CGFloat, CGFloat) -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
-        view.gripShift = gripShift
         view.onUpdate = onUpdate
         view.isUserInteractionEnabled = false
         return view
     }
 
     func updateUIView(_ view: ProbeView, context: Context) {
-        view.gripShift = gripShift
         view.onUpdate = onUpdate
         view.connect()
-        view.applyGripShift()
     }
 
     static func dismantleUIView(_ view: ProbeView, coordinator: ()) {
@@ -483,7 +639,6 @@ private struct QueueScrollProbe: UIViewRepresentable {
     }
 
     final class ProbeView: UIView {
-        var gripShift: CGFloat = 0
         var onUpdate: ((CGFloat, CGFloat) -> Void)?
         private weak var scrollView: UIScrollView?
         private var observations: [NSKeyValueObservation] = []
@@ -507,38 +662,11 @@ private struct QueueScrollProbe: UIViewRepresentable {
             scrollView = nil
         }
 
-        /// Shift every visible native reorder grip left by gripShift.
-        /// Setting an absolute transform is idempotent; re-applying on
-        /// scroll covers cells (and grips) created by reuse. Only
-        /// upcoming rows have a grip, so history/current rows are
-        /// untouched.
-        func applyGripShift() {
-            guard let scrollView, gripShift > 0 else { return }
-            let transform = CGAffineTransform(translationX: -gripShift, y: 0)
-            for cell in scrollView.subviews
-            where cell is UITableViewCell || cell is UICollectionViewCell {
-                shiftGrips(in: cell, transform: transform)
-            }
-        }
-
-        private func shiftGrips(in view: UIView, transform: CGAffineTransform) {
-            for child in view.subviews {
-                if String(describing: type(of: child)).contains("Reorder") {
-                    if child.transform != transform {
-                        child.transform = transform
-                    }
-                } else {
-                    shiftGrips(in: child, transform: transform)
-                }
-            }
-        }
-
         func connect() {
             guard window != nil else { return }
             if let scrollView {
                 scrollView.showsVerticalScrollIndicator = false
                 report(scrollView)
-                applyGripShift()
                 return
             }
             var ancestor = superview
@@ -589,13 +717,11 @@ private struct QueueScrollProbe: UIViewRepresentable {
             let content = scroll.contentSize.height
             guard viewport > 0, content > viewport else {
                 onUpdate?(0, 1)
-                applyGripShift()
                 return
             }
             let offset = scroll.contentOffset.y + inset.top
             let progress = min(max(offset / (content - viewport), 0), 1)
             onUpdate?(progress, viewport / content)
-            applyGripShift()
         }
     }
 }
