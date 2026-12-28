@@ -46,6 +46,18 @@ struct IOSInlinePlaybackQueueView: View {
     /// Measured upcoming-row pitch (content height + row insets).
     @State private var queueRowPitch: CGFloat = 64
 
+    /// Custom scroll thumb geometry (iOS): 6pt wide, its right edge
+    /// 2pt from the window's trailing edge, and the row box keeps at
+    /// least 6pt clear of the thumb's left edge so they never overlap.
+    private static let scrollThumbWidth: CGFloat = 6
+    private static let scrollThumbEdgeMargin: CGFloat = 2
+    private static let scrollThumbBoxGap: CGFloat = 6
+    /// Minimum distance from the row box's right edge to the window's
+    /// trailing edge on iOS: edge margin + thumb width + clear gap.
+    private static var minBoxTrailingInset: CGFloat {
+        scrollThumbEdgeMargin + scrollThumbWidth + scrollThumbBoxGap
+    }
+
     /// Scroll anchor for the current-song row.
     private static let currentRowID = "inlineQueueCurrent"
     /// How much history is listed above the current song.
@@ -178,16 +190,23 @@ struct IOSInlinePlaybackQueueView: View {
             .padding(.leading, -edgeGutterLeading)
             .padding(.trailing, -edgeGutterTrailing)
             #if os(iOS)
-            // Thicker thumb (6pt vs the system's ~3pt) on the widened
-            // frame, so it sits at the window's trailing edge.
+            // Thicker thumb (6pt vs the system's ~3pt) hugging the
+            // window's trailing edge. The overlay's geometry is the
+            // panel width, not the widened list width — the negative
+            // padding above does not grow the overlay frame — so the
+            // trailing edge gutter must be added back, otherwise the
+            // thumb lands on the row box's right edge instead of the
+            // window edge. Right edge ends 2pt from the window edge.
             .overlay {
                 GeometryReader { geo in
                     let trackHeight = geo.size.height
                     let thumbHeight = max(36, trackHeight * scrollThumbHeightFraction)
                     Capsule()
                         .fill(Color.white.opacity(0.55))
-                        .frame(width: 6, height: thumbHeight)
-                        .position(x: geo.size.width - 5,
+                        .frame(width: Self.scrollThumbWidth, height: thumbHeight)
+                        .position(x: geo.size.width + edgeGutterTrailing
+                                    - Self.scrollThumbEdgeMargin
+                                    - Self.scrollThumbWidth / 2,
                                   y: thumbHeight / 2
                                     + scrollThumbProgress * max(trackHeight - thumbHeight, 0))
                         .opacity(scrollThumbVisible && scrollThumbHeightFraction < 1 ? 1 : 0)
@@ -241,10 +260,23 @@ struct IOSInlinePlaybackQueueView: View {
     }
 
     private var rowTrailingInset: CGFloat {
+        #if os(iOS)
+        // The box's right edge stays at least minBoxTrailingInset
+        // (2pt edge margin + 6pt thumb + 6pt gap = 14pt) from the
+        // window's trailing edge, so the thumb hugging that edge
+        // never overlaps the box — even before the edge measurement
+        // lands or when the panel itself sits close to the edge.
+        // In the usual flush layout the measured gutter (~32pt on
+        // iPhone) wins, keeping the box symmetric with the leading
+        // side and well clear of the thumb.
+        return flushPanelEdges ? max(edgeGutterTrailing, Self.minBoxTrailingInset)
+                               : Self.minBoxTrailingInset
+        #else
         // Keep a minimum gutter so the indicator never overlaps the box
         // even before the edge measurement lands (or on macOS).
-        flushPanelEdges ? max(edgeGutterTrailing, Theme.Spacing.control)
-                        : Theme.Spacing.small
+        return flushPanelEdges ? max(edgeGutterTrailing, Theme.Spacing.control)
+                               : Theme.Spacing.small
+        #endif
     }
 
     private func updateEdgeGutters(frame: CGRect) {
@@ -287,7 +319,7 @@ struct IOSInlinePlaybackQueueView: View {
         // the custom-drag revision, readable from a screenshot.
         let info = AppAboutInfo()
         let build = info.commit.map { String($0.prefix(7)) } ?? "\(info.version)-\(info.build)"
-        return base + " · \(build) 拖动v2"
+        return base + " · \(build) 拖动v3"
         #else
         return base
         #endif
