@@ -439,16 +439,7 @@ struct IOSInlinePlaybackQueueView: View {
     private var subtitle: String {
         let history = historyItems.count
         let upcoming = player.upcomingTracks.count
-        let base = history > 0 ? "历史 \(history) 首 · 待播 \(upcoming) 首" : "\(upcoming) 首歌曲"
-        #if os(iOS)
-        // Visible build marker: which package is on the device, plus
-        // the custom-drag revision, readable from a screenshot.
-        let info = AppAboutInfo()
-        let build = info.commit.map { String($0.prefix(7)) } ?? "\(info.version)-\(info.build)"
-        return base + " · \(build) 拖动v3"
-        #else
-        return base
-        #endif
+        return history > 0 ? "历史 \(history) 首 · 待播 \(upcoming) 首" : "\(upcoming) 首歌曲"
     }
 
     #if os(iOS)
