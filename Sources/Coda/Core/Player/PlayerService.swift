@@ -3484,6 +3484,10 @@ final class PlayerService: ObservableObject {
         Task {
             do {
                 guard let resolved = try await resolve(context) else { return }
+                guard !resolved.tracks.isEmpty else {
+                    ToastCenter.shared.show(String(localized: "暂无可播放歌曲"))
+                    return
+                }
                 play(tracks: resolved.tracks, source: resolved.source, context: context)
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
