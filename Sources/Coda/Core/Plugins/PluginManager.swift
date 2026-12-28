@@ -99,8 +99,8 @@ struct PluginIndex: Codable, Identifiable, Hashable, Sendable {
 
 /// Installs, enables and runs plugins, and registers what they serve:
 /// platforms into `PlatformRegistry`, stream sources into `AudioSourceResolver`.
-/// Coda ships no plugin; one default plugin index is seeded once (see
-/// `seedDefaultIndexIfNeeded`) and can be removed like any other index.
+/// Coda ships no plugin and no default plugin index; users add plugin
+/// indexes themselves in Settings.
 @MainActor
 final class PluginManager: ObservableObject {
     static let shared = PluginManager()
@@ -171,15 +171,6 @@ final class PluginManager: ObservableObject {
     @Published private(set) var awaitingApproval: [String: String] =
         UserDefaults.standard.dictionary(forKey: awaitingKey) as? [String: String] ?? [:]
 
-    /// The plugin index preinstalled on first launch. Seeded exactly once:
-    /// deleting it in the plugin-source page is permanent (the seeded flag
-    /// persists in the registry), and re-adding the same address manually
-    /// still works.
-    static let defaultIndexURL = "https://raw.githubusercontent.com/GJY1026/coda-plugins/refs/heads/main/index.json"
-    /// Shown until the first fetch replaces it with the index's own name.
-    private static let defaultIndexName = "锅小洋的coda插件源"
-    private var seededDefaultIndex = false
-
     private static let registryFile = "registry.json"
     private static let awaitingKey = "plugins.awaitingApproval"
     private static let trustsSyncedKey = "plugins.trustsSynced"
@@ -189,9 +180,6 @@ final class PluginManager: ObservableObject {
         var plugins: [InstalledPlugin] = []
         var states: [String: PluginSourceState] = [:]
         var indexes: [PluginIndex] = []
-        /// Optional so registries written before the default index existed
-        /// still decode (missing key reads as "not seeded yet").
-        var seededDefaultIndex: Bool?
     }
 
     private init() {}
@@ -231,37 +219,14 @@ final class PluginManager: ObservableObject {
             plugins = registry.plugins.filter { FileManager.default.fileExists(atPath: PluginDirectories.package($0.id).path) }
             states = registry.states
             indexes = registry.indexes
-            seededDefaultIndex = registry.seededDefaultIndex ?? false
-        } else if FileManager.default.fileExists(atPath: url.path) {
-            // A registry exists but did not decode: leave it untouched
-            // rather than seeding over possibly recoverable data.
-            return
         }
-        seedDefaultIndexIfNeeded()
-    }
-
-    /// Adds the built-in plugin index the first time the registry loads
-    /// (fresh install, or first launch after upgrading). The flag and the
-    /// index are written to the registry together, so once seeded the
-    /// index is never added again — removing it sticks. If the user had
-    /// already added the same address by hand, nothing is duplicated.
-    /// Entries start empty and fill in on the background refresh (and on
-    /// every later visit to the plugin page, which refreshes indexes).
-    private func seedDefaultIndexIfNeeded() {
-        guard !seededDefaultIndex else { return }
-        seededDefaultIndex = true
-        if !indexes.contains(where: { $0.url == Self.defaultIndexURL }) {
-            indexes.insert(PluginIndex(url: Self.defaultIndexURL, name: Self.defaultIndexName, entries: []), at: 0)
-            RunLog.info(.plugin, "已预置默认插件源 \(Self.defaultIndexName)")
-        }
-        save()
-        Task { await refreshIndexes() }
+        // A registry that exists but did not decode is left untouched:
+        // its data may still be recoverable by hand.
     }
 
     private func save() {
         publishSourceNames()
-        let registry = Registry(plugins: plugins.filter { !$0.isDevelopment }, states: states, indexes: indexes,
-                                seededDefaultIndex: seededDefaultIndex)
+        let registry = Registry(plugins: plugins.filter { !$0.isDevelopment }, states: states, indexes: indexes)
         guard let data = try? JSONEncoder().encode(registry) else { return }
         try? data.write(to: PluginDirectories.packages.appendingPathComponent(Self.registryFile), options: .atomic)
     }
