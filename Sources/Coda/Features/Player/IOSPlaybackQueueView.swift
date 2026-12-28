@@ -120,7 +120,12 @@ struct IOSInlinePlaybackQueueView: View {
                 // reports geometry for the thicker custom thumb below;
                 // if it never attaches, the system indicator stays.
                 .background {
-                    QueueScrollProbe { progress, heightFraction in
+                    // gripShift: the native reorder grip ignores
+                    // listRowInsets and is pinned to the widened cell's
+                    // trailing edge, outside the row box; shifting it
+                    // left by the box's trailing inset lands its right
+                    // edge one system margin inside the box.
+                    QueueScrollProbe(gripShift: rowTrailingInset) { progress, heightFraction in
                         updateScrollThumb(progress: progress,
                                           heightFraction: heightFraction)
                     }
@@ -406,23 +411,13 @@ private struct InlineQueueRowStyle: ViewModifier {
     let leadingInset: CGFloat
     let trailingInset: CGFloat
 
-    /// Extra trailing row inset on upcoming rows only: the native
-    /// reorder grip follows the row insets, so this pulls it inside
-    /// the translucent box, right-aligned with the current row's
-    /// playing indicator (whose trailing edge sits one control
-    /// spacing inside the box). The box background keeps the original
-    /// trailing inset, so the box itself does not move, and the
-    /// content's negative trailing padding restores its full width.
-    private var gripShift: CGFloat {
-        if case .upcoming = kind { return Theme.Spacing.control * 2 }
-        return 0
-    }
-
     func body(content: Content) -> some View {
+        // Note: listRowInsets do not move the native reorder grip on
+        // upcoming rows — UIKit pins it to the cell's trailing edge.
+        // QueueScrollProbe shifts the grip itself inside the box.
         content
-            .padding(.trailing, -gripShift)
             .listRowInsets(EdgeInsets(top: 2, leading: leadingInset,
-                                      bottom: 2, trailing: trailingInset + gripShift))
+                                      bottom: 2, trailing: trailingInset))
             .listRowSeparator(.hidden)
             .listRowBackground(background)
     }
@@ -456,23 +451,31 @@ private struct InlineQueueItem: Identifiable {
 
 #if os(iOS)
 /// Finds the List's backing scroll view, hides its (thin) system
-/// indicator, and reports scroll geometry for the custom thumb.
+/// indicator, reports scroll geometry for the custom thumb, and
+/// shifts the native reorder grips left into the row boxes (UIKit
+/// pins them to the widened cell's trailing edge, outside the box,
+/// and listRowInsets cannot move them; a transform moves both the
+/// grip's drawing and its hit area, so long-press drag still works).
 /// Sits in the List's background, so it searches ancestors'
 /// descendants, matching the scroll view with the List's own height
 /// to avoid attaching to some other page's scroller.
 private struct QueueScrollProbe: UIViewRepresentable {
+    var gripShift: CGFloat
     var onUpdate: (CGFloat, CGFloat) -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
+        view.gripShift = gripShift
         view.onUpdate = onUpdate
         view.isUserInteractionEnabled = false
         return view
     }
 
     func updateUIView(_ view: ProbeView, context: Context) {
+        view.gripShift = gripShift
         view.onUpdate = onUpdate
         view.connect()
+        view.applyGripShift()
     }
 
     static func dismantleUIView(_ view: ProbeView, coordinator: ()) {
@@ -480,6 +483,7 @@ private struct QueueScrollProbe: UIViewRepresentable {
     }
 
     final class ProbeView: UIView {
+        var gripShift: CGFloat = 0
         var onUpdate: ((CGFloat, CGFloat) -> Void)?
         private weak var scrollView: UIScrollView?
         private var observations: [NSKeyValueObservation] = []
@@ -503,11 +507,38 @@ private struct QueueScrollProbe: UIViewRepresentable {
             scrollView = nil
         }
 
+        /// Shift every visible native reorder grip left by gripShift.
+        /// Setting an absolute transform is idempotent; re-applying on
+        /// scroll covers cells (and grips) created by reuse. Only
+        /// upcoming rows have a grip, so history/current rows are
+        /// untouched.
+        func applyGripShift() {
+            guard let scrollView, gripShift > 0 else { return }
+            let transform = CGAffineTransform(translationX: -gripShift, y: 0)
+            for cell in scrollView.subviews
+            where cell is UITableViewCell || cell is UICollectionViewCell {
+                shiftGrips(in: cell, transform: transform)
+            }
+        }
+
+        private func shiftGrips(in view: UIView, transform: CGAffineTransform) {
+            for child in view.subviews {
+                if String(describing: type(of: child)).contains("Reorder") {
+                    if child.transform != transform {
+                        child.transform = transform
+                    }
+                } else {
+                    shiftGrips(in: child, transform: transform)
+                }
+            }
+        }
+
         func connect() {
             guard window != nil else { return }
             if let scrollView {
                 scrollView.showsVerticalScrollIndicator = false
                 report(scrollView)
+                applyGripShift()
                 return
             }
             var ancestor = superview
@@ -558,11 +589,13 @@ private struct QueueScrollProbe: UIViewRepresentable {
             let content = scroll.contentSize.height
             guard viewport > 0, content > viewport else {
                 onUpdate?(0, 1)
+                applyGripShift()
                 return
             }
             let offset = scroll.contentOffset.y + inset.top
             let progress = min(max(offset / (content - viewport), 0), 1)
             onUpdate?(progress, viewport / content)
+            applyGripShift()
         }
     }
 }
