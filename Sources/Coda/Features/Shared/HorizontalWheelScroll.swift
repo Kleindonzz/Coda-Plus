@@ -18,8 +18,12 @@ extension View {
 #if os(macOS)
 import AppKit
 
-/// Lets the mouse drag a horizontal shelf sideways (press and pull, with
-/// momentum on release). Wheel scrolling is left entirely to the system:
+/// Lets the mouse drag-scroll anywhere in the window: sideways on a
+/// horizontal shelf, vertically on the page everywhere else in the
+/// content area (press and pull, with momentum on release). A press
+/// that starts on a shelf but pulls mostly vertically scrolls the
+/// page instead, so no region of the window is drag-dead. Wheel
+/// scrolling is left entirely to the system:
 /// vertical and side (tilt/thumb) wheel steps dispatch as usual. A press on a
 /// shelf is held back until it proves itself: released within a few
 /// points it is replayed as an ordinary click on the card, and only once
@@ -31,15 +35,29 @@ import AppKit
 /// enclosing scroll view is the shelf itself:
 /// `content.background(HorizontalWheelProbe())`. It never takes hits.
 struct HorizontalWheelProbe: NSViewRepresentable {
-    func makeNSView(context: Context) -> Probe { Probe() }
+    /// True inside a horizontal shelf's content; false inside a
+    /// vertical page scroller's content (registers the page for
+    /// drag-scrolling and installs the router on shelf-less pages).
+    var isHorizontal = true
 
-    func updateNSView(_ view: Probe, context: Context) { view.registerIfNeeded() }
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.isHorizontal = isHorizontal
+        return view
+    }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        view.isHorizontal = isHorizontal
+        view.registerIfNeeded()
+    }
 
     static func dismantleNSView(_ view: Probe, coordinator: Void) {
         HorizontalWheelRouter.shared.unregister(view)
     }
 
     final class Probe: NSView {
+        var isHorizontal = true
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
@@ -81,15 +99,19 @@ private final class HorizontalWheelRouter {
     /// card neither activates nor sticks pressed after drag-scrolling.
     /// `dragging` flips once the pointer crosses the threshold.
     private struct DragState {
-        let shelf: NSScrollView
+        /// The scroller being dragged: a shelf (horizontal) or the
+        /// page (vertical). A shelf press that pulls mostly
+        /// vertically retargets to the page mid-gesture.
+        var scroller: NSScrollView
+        var isHorizontal: Bool
         weak var window: NSWindow?
-        let startLocation: NSPoint
-        let startOffsetX: CGFloat
+        var startLocation: NSPoint
+        var startOffset: CGFloat
         var range: ClosedRange<CGFloat>
         let clickCount: Int
         var dragging = false
         /// (timestamp, clip offset) samples for release velocity.
-        var samples: [(time: TimeInterval, offsetX: CGFloat)] = []
+        var samples: [(time: TimeInterval, offset: CGFloat)] = []
     }
 
     /// Set while replaying a held-back press, in case the synthetic
@@ -98,7 +120,8 @@ private final class HorizontalWheelRouter {
 
     private var drag: DragState?
     private var inertiaTimer: Timer?
-    private weak var inertiaShelf: NSScrollView?
+    private weak var inertiaScroller: NSScrollView?
+    private var inertiaIsHorizontal = true
     private var inertiaRange: ClosedRange<CGFloat> = 0...0
     private var inertiaVelocity: CGFloat = 0
 
@@ -138,27 +161,46 @@ private final class HorizontalWheelRouter {
         drag = nil
         guard (1...2).contains(event.clickCount),
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-              let window = event.window,
-              let shelf = shelf(under: event.locationInWindow, in: window),
-              let range = scrollableRange(of: shelf)
+              let window = event.window
         else { return event }
-        // Text fields and sliders inside a shelf keep their own drags.
+        // Controls with their own drags keep them: text fields and
+        // views, sliders, segmented controls, table headers and the
+        // scrollers themselves (scrollbar thumb drags).
         if let hit = window.contentView?.hitTest(event.locationInWindow) {
             var view: NSView? = hit
             while let current = view {
-                if current is NSTextField || current is NSTextView || current is NSSlider {
+                if current is NSTextField || current is NSTextView || current is NSSlider
+                    || current is NSSegmentedControl || current is NSTableHeaderView
+                    || current is NSScroller {
                     return event
                 }
-                if current === shelf { break }
                 view = current.superview
             }
         }
-        // Grabbing a shelf stops its momentum, like touching a
+        // A shelf under the pointer drags sideways; anywhere else in
+        // the content area drags the page vertically. Chrome with no
+        // scroller under it (player bar, toolbar, titlebar) is left
+        // untouched, so window dragging keeps its system behaviour.
+        let target: (scroller: NSScrollView, isHorizontal: Bool, range: ClosedRange<CGFloat>)?
+        if let shelf = shelf(under: event.locationInWindow, in: window),
+           let range = scrollableRange(of: shelf, horizontal: true) {
+            target = (shelf, true, range)
+        } else if let page = pageScroller(under: event.locationInWindow, in: window),
+                  let range = scrollableRange(of: page, horizontal: false) {
+            target = (page, false, range)
+        } else {
+            target = nil
+        }
+        guard let target else { return event }
+        // Grabbing a scroller stops its momentum, like touching a
         // scrolling list on iOS.
-        if inertiaShelf === shelf { stopInertia() }
-        drag = DragState(shelf: shelf, window: window, startLocation: event.locationInWindow,
-                         startOffsetX: shelf.contentView.bounds.origin.x, range: range,
-                         clickCount: event.clickCount)
+        if inertiaScroller === target.scroller { stopInertia() }
+        let clip = target.scroller.contentView
+        drag = DragState(scroller: target.scroller, isHorizontal: target.isHorizontal,
+                         window: window, startLocation: event.locationInWindow,
+                         startOffset: target.isHorizontal ? clip.bounds.origin.x
+                                                          : clip.bounds.origin.y,
+                         range: target.range, clickCount: event.clickCount)
         return nil
     }
 
@@ -184,35 +226,70 @@ private final class HorizontalWheelRouter {
         let dx = event.locationInWindow.x - state.startLocation.x
         let dy = event.locationInWindow.y - state.startLocation.y
         if !state.dragging {
-            // Mostly-vertical drags are not shelf drags; hand the press
-            // back so the gesture stays with whatever the card does.
-            if abs(dy) > 28, abs(dy) > abs(dx) * 3 {
-                drag = nil
-                replayPress(state)
-                return event
+            if state.isHorizontal {
+                // A mostly-vertical pull starting on a shelf scrolls
+                // the page, so the whole window drags, not just the
+                // shelf band. Without a page scroller, hand the press
+                // back to whatever the card does.
+                if abs(dy) > 10, abs(dy) > abs(dx) * 2 {
+                    guard let page = enclosingPageScroller(of: state.scroller),
+                          let range = scrollableRange(of: page, horizontal: false)
+                    else {
+                        drag = nil
+                        replayPress(state)
+                        return event
+                    }
+                    if inertiaScroller === page { stopInertia() }
+                    state.scroller = page
+                    state.isHorizontal = false
+                    state.startLocation = event.locationInWindow
+                    state.startOffset = page.contentView.bounds.origin.y
+                    state.range = range
+                    state.dragging = true
+                    NSCursor.closedHand.push()
+                    drag = state
+                    return nil
+                }
+                // Still undecided: swallow the jitter.
+                guard abs(dx) > 4 else { return nil }
+            } else {
+                // Mostly-horizontal pulls off a shelf belong to the
+                // control under the pointer (progress/volume sliders,
+                // segmented capsules): hand the press back.
+                if abs(dx) > 10, abs(dx) > abs(dy) * 2 {
+                    drag = nil
+                    replayPress(state)
+                    return event
+                }
+                guard abs(dy) > 4 else { return nil }
             }
-            // Still undecided: swallow the jitter.
-            guard abs(dx) > 4 else { return nil }
             state.dragging = true
             NSCursor.closedHand.push()
         }
-        // Paginated shelves grow their document as pages load; widen
-        // the range live so a drag that started at the old end can
-        // keep going instead of sticking.
-        if let fresh = scrollableRange(of: state.shelf) {
+        let delta = state.isHorizontal ? event.locationInWindow.x - state.startLocation.x
+                                       : event.locationInWindow.y - state.startLocation.y
+        // Paginated shelves and lazy pages grow their document as
+        // content loads; widen the range live so a drag that started
+        // at the old end can keep going instead of sticking.
+        if let fresh = scrollableRange(of: state.scroller, horizontal: state.isHorizontal) {
             state.range = min(state.range.lowerBound, fresh.lowerBound)
                 ... max(state.range.upperBound, fresh.upperBound)
         }
-        // Content follows the pointer: pulling left reveals the end.
-        let targetX = min(max(state.startOffsetX - dx, state.range.lowerBound),
-                          state.range.upperBound)
-        let clip = state.shelf.contentView
-        if abs(clip.bounds.origin.x - targetX) > 0.1 {
-            clip.setBoundsOrigin(NSPoint(x: targetX, y: clip.bounds.origin.y))
-            state.shelf.reflectScrolledClipView(clip)
+        // Content follows the pointer: pulling left reveals the end
+        // of a shelf; pulling up scrolls the page down-content.
+        let rawTarget = state.isHorizontal ? state.startOffset - delta
+                                           : state.startOffset + delta
+        let target = min(max(rawTarget, state.range.lowerBound), state.range.upperBound)
+        let clip = state.scroller.contentView
+        let current = state.isHorizontal ? clip.bounds.origin.x : clip.bounds.origin.y
+        if abs(current - target) > 0.1 {
+            clip.setBoundsOrigin(state.isHorizontal
+                ? NSPoint(x: target, y: clip.bounds.origin.y)
+                : NSPoint(x: clip.bounds.origin.x, y: target))
+            state.scroller.reflectScrolledClipView(clip)
             ScrollActivity.noteScrollEvent()
         }
-        state.samples.append((event.timestamp, targetX))
+        state.samples.append((event.timestamp, target))
         state.samples.removeAll { event.timestamp - $0.time > 0.12 }
         drag = state
         return nil
@@ -239,28 +316,33 @@ private final class HorizontalWheelRouter {
               let first = state.samples.first, let last = state.samples.last,
               releasedAt - last.time < 0.08, last.time > first.time
         else { return }
-        let velocity = (last.offsetX - first.offsetX) / CGFloat(last.time - first.time)
+        let velocity = (last.offset - first.offset) / CGFloat(last.time - first.time)
         guard abs(velocity) > 60 else { return }
         stopInertia()
-        inertiaShelf = state.shelf
+        inertiaScroller = state.scroller
+        inertiaIsHorizontal = state.isHorizontal
         inertiaRange = state.range
         inertiaVelocity = velocity
         var lastTick = ProcessInfo.processInfo.systemUptime
         inertiaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                guard let shelf = self.inertiaShelf else { self.stopInertia(); return }
+                guard let scroller = self.inertiaScroller else { self.stopInertia(); return }
                 let now = ProcessInfo.processInfo.systemUptime
                 let dt = min(now - lastTick, 0.05)
                 lastTick = now
-                let clip = shelf.contentView
-                let targetX = min(max(clip.bounds.origin.x + self.inertiaVelocity * CGFloat(dt),
-                                      self.inertiaRange.lowerBound),
-                                  self.inertiaRange.upperBound)
-                let hitEnd = targetX == self.inertiaRange.lowerBound
-                    || targetX == self.inertiaRange.upperBound
-                clip.setBoundsOrigin(NSPoint(x: targetX, y: clip.bounds.origin.y))
-                shelf.reflectScrolledClipView(clip)
+                let clip = scroller.contentView
+                let current = self.inertiaIsHorizontal ? clip.bounds.origin.x
+                                                       : clip.bounds.origin.y
+                let target = min(max(current + self.inertiaVelocity * CGFloat(dt),
+                                     self.inertiaRange.lowerBound),
+                                 self.inertiaRange.upperBound)
+                let hitEnd = target == self.inertiaRange.lowerBound
+                    || target == self.inertiaRange.upperBound
+                clip.setBoundsOrigin(self.inertiaIsHorizontal
+                    ? NSPoint(x: target, y: clip.bounds.origin.y)
+                    : NSPoint(x: clip.bounds.origin.x, y: target))
+                scroller.reflectScrolledClipView(clip)
                 ScrollActivity.noteScrollEvent()
                 self.inertiaVelocity *= pow(0.95, CGFloat(dt * 60))
                 if hitEnd || abs(self.inertiaVelocity) < 20 { self.stopInertia() }
@@ -271,7 +353,7 @@ private final class HorizontalWheelRouter {
     private func stopInertia() {
         inertiaTimer?.invalidate()
         inertiaTimer = nil
-        inertiaShelf = nil
+        inertiaScroller = nil
         inertiaVelocity = 0
     }
 
@@ -279,7 +361,8 @@ private final class HorizontalWheelRouter {
     private func shelf(under location: NSPoint, in window: NSWindow) -> NSScrollView? {
         var registered: [NSScrollView] = []
         for probe in probes.allObjects {
-            guard probe.window === window, !probe.isHiddenOrHasHiddenAncestor,
+            guard probe.isHorizontal,
+                  probe.window === window, !probe.isHiddenOrHasHiddenAncestor,
                   let shelf = probe.enclosingScrollView,
                   !shelf.isHiddenOrHasHiddenAncestor,
                   // The probe sits in the shelf's content, so its
@@ -287,7 +370,7 @@ private final class HorizontalWheelRouter {
                   // resolved to the page's vertical scroller instead,
                   // its document is tall, not wide, and it must not
                   // steal presses meant for the page.
-                  scrollableRange(of: shelf) != nil,
+                  scrollableRange(of: shelf, horizontal: true) != nil,
                   !registered.contains(where: { $0 === shelf }) else { continue }
             registered.append(shelf)
         }
@@ -316,8 +399,12 @@ private final class HorizontalWheelRouter {
         // wins.
         var best: (scrollView: NSScrollView, area: CGFloat)?
         for shelf in registered {
-            let frame = shelf.convert(shelf.bounds, to: nil)
-                .insetBy(dx: -96, dy: -6)
+            // Live frame by manual superview walk: `convert` is
+            // frozen by the section host during page scroll, which
+            // left shelves in the window's lower half with a stale
+            // frame above the pointer and no drag at all.
+            guard let live = liveWindowRect(of: shelf) else { continue }
+            let frame = live.insetBy(dx: -96, dy: -6)
             guard frame.width > 0, frame.contains(location) else { continue }
             let area = frame.width * frame.height
             if best == nil || area < best!.area { best = (shelf, area) }
@@ -360,15 +447,116 @@ private final class HorizontalWheelRouter {
         return true
     }
 
-    /// Offset range the shelf can scroll through, or nil when its
-    /// content fits the viewport (nothing to drag).
-    private func scrollableRange(of shelf: NSScrollView) -> ClosedRange<CGFloat>? {
-        guard let document = shelf.documentView else { return nil }
-        let insets = shelf.contentInsets
-        let minX = document.frame.minX - insets.left
-        let maxX = document.frame.maxX - shelf.contentView.bounds.width + insets.right
-        guard maxX > minX + 0.5 else { return nil }
-        return minX...maxX
+    /// The vertical page scroller under the pointer, if any: the
+    /// innermost vertically scrollable ancestor of the hit view
+    /// (covers raw scroll views — sidebar, panels, tables — as well
+    /// as section-hosted pages), else a registered page whose live
+    /// frame contains the point when the hit lands in a transparent
+    /// gap. Chrome floating over the page hits outside every page
+    /// scroller and is never stolen.
+    private func pageScroller(under location: NSPoint, in window: NSWindow) -> NSScrollView? {
+        if let hit = window.contentView?.hitTest(location) {
+            var view: NSView? = hit
+            while let current = view {
+                if let scroller = current as? NSScrollView,
+                   !scroller.isHiddenOrHasHiddenAncestor,
+                   !isRegisteredShelf(scroller),
+                   scrollableRange(of: scroller, horizontal: false) != nil {
+                    return scroller
+                }
+                view = current.superview
+            }
+            return nil
+        }
+        var best: (scrollView: NSScrollView, area: CGFloat)?
+        for probe in probes.allObjects {
+            guard !probe.isHorizontal,
+                  probe.window === window, !probe.isHiddenOrHasHiddenAncestor,
+                  let page = probe.enclosingScrollView,
+                  !page.isHiddenOrHasHiddenAncestor,
+                  scrollableRange(of: page, horizontal: false) != nil,
+                  let frame = liveWindowRect(of: page),
+                  frame.contains(location) else { continue }
+            let area = frame.width * frame.height
+            if best == nil || area < best!.area { best = (page, area) }
+        }
+        return best?.scrollView
+    }
+
+    /// A shelf's document can overflow its clip by a few points
+    /// vertically (hover clearance); it must never be mistaken for
+    /// the page scroller.
+    private func isRegisteredShelf(_ scroller: NSScrollView) -> Bool {
+        probes.allObjects.contains {
+            $0.isHorizontal && $0.enclosingScrollView === scroller
+        }
+    }
+
+    /// The page scroller enclosing a shelf, for vertical pulls that
+    /// start on the shelf.
+    private func enclosingPageScroller(of shelf: NSScrollView) -> NSScrollView? {
+        var view = shelf.superview
+        while let current = view {
+            if let scroller = current as? NSScrollView,
+               !isRegisteredShelf(scroller),
+               scrollableRange(of: scroller, horizontal: false) != nil {
+                return scroller
+            }
+            view = current.superview
+        }
+        return nil
+    }
+
+    /// A view's rect in window coordinates by manual superview walk,
+    /// reading live frames/bounds only. `convert(_:to:)` cannot be
+    /// used inside a section: `PageSectionView` freezes its window
+    /// origin while the page scrolls, so converted frames lag the
+    /// drawing by the scroll delta. Clip views that actually clip
+    /// intersect the rect; hidden ancestors yield nil.
+    private func liveWindowRect(of view: NSView) -> CGRect? {
+        var rect = view.bounds
+        var current: NSView? = view
+        while let node = current {
+            if node.isHidden { return nil }
+            let superview = node.superview
+            rect = map(rect, from: node, superviewFlipped: superview?.isFlipped ?? false)
+            if let clip = superview as? NSClipView, clip.clipsToBounds {
+                rect = rect.intersection(clip.bounds)
+                if rect.isNull || rect.width <= 0 || rect.height <= 0 { return nil }
+            }
+            current = superview
+        }
+        return rect
+    }
+
+    private func map(_ rect: CGRect, from view: NSView, superviewFlipped: Bool) -> CGRect {
+        let bounds = view.bounds
+        let frame = view.frame
+        let scaleX = bounds.width > 0 ? frame.width / bounds.width : 1
+        let scaleY = bounds.height > 0 ? frame.height / bounds.height : 1
+        let x = frame.minX + (rect.minX - bounds.minX) * scaleX
+        let y: CGFloat
+        if view.isFlipped == superviewFlipped {
+            y = frame.minY + (rect.minY - bounds.minY) * scaleY
+        } else {
+            y = frame.maxY - (rect.maxY - bounds.minY) * scaleY
+        }
+        return CGRect(x: x, y: y, width: rect.width * scaleX, height: rect.height * scaleY)
+    }
+
+    /// Offset range the scroller can scroll through on one axis, or
+    /// nil when its content fits the viewport (nothing to drag).
+    private func scrollableRange(of scroller: NSScrollView, horizontal: Bool) -> ClosedRange<CGFloat>? {
+        guard let document = scroller.documentView else { return nil }
+        let insets = scroller.contentInsets
+        let clipSize = scroller.contentView.bounds.size
+        let minOffset = horizontal ? document.frame.minX - insets.left
+                                   : document.frame.minY - insets.top
+        let maxOffset = horizontal
+            ? document.frame.maxX - clipSize.width + insets.right
+            : document.frame.maxY - clipSize.height + insets.bottom
+        guard maxOffset > minOffset + 0.5 else { return nil }
+        return minOffset...maxOffset
     }
 }
 #endif
