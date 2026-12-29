@@ -53,6 +53,79 @@ enum ScrollActivity {
     }
 }
 
+/// Central owner of the pointing-hand cursor. Every hover entry used
+/// to push/pop NSCursor itself, so moving between cards popped the
+/// old card's hand (cursor fell back to the arrow for an instant)
+/// before the new card pushed its own — visible flicker, worse with
+/// the watchdog's exits-before-entries ordering and the independent
+/// onHover channel racing it. Now entries only register claims:
+/// the hand is pushed once when the first claim arrives and popped
+/// only after the last claim ends *and* a short grace period passes
+/// with no new claim, so card-to-card moves and the small gaps
+/// between cards never drop the hand. While the left button is down
+/// the drag router owns the cursor stack (`closedHand`), so syncs
+/// wait for mouse-up instead of popping its cursor.
+@MainActor
+enum PointingHandCursor {
+    private static var owners: Set<ObjectIdentifier> = []
+    private static var pushed = false
+    private static var popWorkItem: DispatchWorkItem?
+    private static var retryScheduled = false
+    /// Bridges inter-card gaps; short enough that leaving clickable
+    /// content still restores the arrow promptly.
+    private static let releaseGrace: TimeInterval = 0.08
+
+    static func setOwner(_ entry: HoverEntry, active: Bool) {
+        if active {
+            owners.insert(ObjectIdentifier(entry))
+        } else {
+            owners.remove(ObjectIdentifier(entry))
+        }
+        sync()
+    }
+
+    private static func sync() {
+        guard NSEvent.pressedMouseButtons & 1 == 0 else {
+            scheduleRetry()
+            return
+        }
+        if !owners.isEmpty {
+            popWorkItem?.cancel()
+            popWorkItem = nil
+            if !pushed {
+                NSCursor.pointingHand.push()
+                pushed = true
+            }
+        } else if pushed, popWorkItem == nil {
+            let workItem = DispatchWorkItem {
+                MainActor.assumeIsolated {
+                    popWorkItem = nil
+                    guard owners.isEmpty, pushed else { return }
+                    guard NSEvent.pressedMouseButtons & 1 == 0 else {
+                        scheduleRetry()
+                        return
+                    }
+                    NSCursor.pop()
+                    pushed = false
+                }
+            }
+            popWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + releaseGrace, execute: workItem)
+        }
+    }
+
+    private static func scheduleRetry() {
+        guard !retryScheduled else { return }
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            MainActor.assumeIsolated {
+                retryScheduled = false
+                sync()
+            }
+        }
+    }
+}
+
 /// Hover state for one hoverable view, driven by two independent channels
 /// so an exit can never get stuck:
 ///
@@ -97,7 +170,6 @@ final class HoverEntry {
     /// pointer (frame and cursor visibly separated).
     weak var anchorView: NSView?
     var wantsPointingHand = false
-    private var cursorPushed = false
     private(set) var isActive = false
     /// SwiftUI global frame of the decorated content, kept current by
     /// the modifier's `GeometryReader` (scrolling moves it).
@@ -242,35 +314,10 @@ final class HoverEntry {
         action?(true)
     }
 
-    /// Pushes/pops the pointing hand to match the active state, but
-    /// never while the left button is down: a shelf drag-scroll owns
-    /// the cursor stack then (`closedHand` pushed by the drag
-    /// router), and a hover pop would remove that instead of ours.
-    /// Deferred syncs are flushed on mouse-up by the registry.
-    private var cursorSyncRetryScheduled = false
-
+    /// Reports this entry's pointing-hand claim to the central
+    /// arbiter; entries never push/pop the cursor themselves.
     func syncCursor() {
-        guard NSEvent.pressedMouseButtons & 1 == 0 else {
-            // Retry after the drag ends; the registry's mouse-up flush
-            // only reaches registered entries, and this entry may be
-            // dismantled (unregistered) mid-drag with a push pending.
-            if !cursorSyncRetryScheduled {
-                cursorSyncRetryScheduled = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    MainActor.assumeIsolated {
-                        self?.cursorSyncRetryScheduled = false
-                        self?.syncCursor()
-                    }
-                }
-            }
-            return
-        }
-        if isActive, wantsPointingHand, !cursorPushed {
-            NSCursor.pointingHand.push()
-            cursorPushed = true
-        } else if !isActive {
-            popCursorIfNeeded()
-        }
+        PointingHandCursor.setOwner(self, active: isActive && wantsPointingHand)
     }
 
     private func deactivate() {
@@ -278,12 +325,6 @@ final class HoverEntry {
         isActive = false
         syncCursor()
         action?(false)
-    }
-
-    private func popCursorIfNeeded() {
-        guard cursorPushed else { return }
-        cursorPushed = false
-        NSCursor.pop()
     }
 
     func forceDeactivate() {
@@ -571,6 +612,7 @@ private struct ScrollAwareHoverModifier: ViewModifier {
                         .allowsHitTesting(false)
                         .onAppear {
                             entry.wantsPointingHand = pointingHand
+                            entry.syncCursor()
                             entry.frameChanged(geo.frame(in: .global))
                         }
                         .onChange(of: geo.frame(in: .global)) { _, newFrame in
