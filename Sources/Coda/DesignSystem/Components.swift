@@ -130,7 +130,7 @@ struct SectionHeader: View {
                     }
                 }
                 .buttonStyle(.headerPress)
-                .scrollAwareHover { hovering in
+                .scrollAwareHover(pointingHand: true) { hovering in
                     guard isHovering != hovering else { return }
                     withAnimation(AppAnimation.quick) { isHovering = hovering }
                 }

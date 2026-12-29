@@ -1322,7 +1322,7 @@ private struct SearchArtistCard: View {
         .frame(maxWidth: flexibleCardWidth ? .infinity : nil)
         .contentShape(Rectangle())
         #if os(macOS)
-        .scrollAwareHover { isHovering = $0 }
+        .scrollAwareHover(pointingHand: true) { isHovering = $0 }
         #endif
     }
 

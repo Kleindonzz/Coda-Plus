@@ -728,7 +728,7 @@ private struct PlatformSectionHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.headerPress)
-            .scrollAwareHover { hovering in
+            .scrollAwareHover(pointingHand: true) { hovering in
                 withAnimation(AppAnimation.quick) { isHovering = hovering }
             }
             .accessibilityLabel(provider.name)

@@ -604,7 +604,16 @@ enum Formatters {
         return "\(total / 60):\(secs < 10 ? "0" : "")\(secs)"
     }
 
+    /// A track's length for list rows: unknown (0, e.g. a plugin
+    /// recommendation that carries no duration) shows nothing rather
+    /// than a bogus 0:00.
+    static func trackDuration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0.5 else { return "" }
+        return duration(seconds)
+    }
+
     static func longDuration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0.5 else { return "" }
         let total = Int(seconds)
         if total >= 3600 {
             return String(localized: "\(total / 3600) 小时 \((total % 3600) / 60) 分钟")

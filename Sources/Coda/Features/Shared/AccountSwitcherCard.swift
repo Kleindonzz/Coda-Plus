@@ -134,7 +134,7 @@ struct SwitcherCardButtonStyle: ButtonStyle {
             .scaleEffect(reduceMotion ? 1 : configuration.isPressed ? 0.98 : isHovered ? 1.015 : 1)
             .animation(AppAnimation.spring, value: isHovered)
             .animation(AppAnimation.spring, value: configuration.isPressed)
-            .scrollAwareHover { isHovered = $0 }
+            .scrollAwareHover(pointingHand: true) { isHovered = $0 }
     }
 }
 

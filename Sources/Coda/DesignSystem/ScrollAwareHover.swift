@@ -85,6 +85,17 @@ enum ScrollActivity {
 final class HoverEntry {
     var action: ((Bool) -> Void)?
     weak var window: NSWindow?
+    /// The anchor NSView sized exactly to the content. Its AppKit window
+    /// rect is the only frame that stays true inside a nested hosting
+    /// view (`PageSectionHost` sections, scroll-isolated shelves, native
+    /// table cells): SwiftUI's `.global` space there is the hosting
+    /// view's own space, offset from the window by the section's place
+    /// on the page and the scroll position, so converting it as if it
+    /// were window space lit the hover frame on a row away from the
+    /// pointer (frame and cursor visibly separated).
+    weak var anchorView: NSView?
+    var wantsPointingHand = false
+    private var cursorPushed = false
     private(set) var isActive = false
     /// SwiftUI global frame of the decorated content, kept current by
     /// the modifier's `GeometryReader` (scrolling moves it).
@@ -150,15 +161,23 @@ final class HoverEntry {
         } else {
             return false
         }
-        // SwiftUI's global space is the hosting view's space: origin at
-        // the content view's top-left, y growing down. Convert the
-        // measured frame into window coordinates (origin bottom-left).
-        let windowRect = CGRect(
-            x: contentView.frame.minX + frame.minX,
-            y: contentView.frame.maxY - frame.maxY,
-            width: frame.width,
-            height: frame.height
-        )
+        // Prefer the anchor's live AppKit rect: it already includes
+        // every hosting-view offset and the current scroll position.
+        // The SwiftUI global frame is only a fallback for the brief
+        // moment before the anchor is in a window, and is exact only
+        // at the window's root hosting view.
+        let windowRect: CGRect
+        if let anchorView, anchorView.window === window,
+           anchorView.bounds.width > 0, anchorView.bounds.height > 0 {
+            windowRect = anchorView.convert(anchorView.bounds, to: nil)
+        } else {
+            windowRect = CGRect(
+                x: contentView.frame.minX + frame.minX,
+                y: contentView.frame.maxY - frame.maxY,
+                width: frame.width,
+                height: frame.height
+            )
+        }
         let windowPoint = window.convertPoint(fromScreen: pointer)
         return windowRect.contains(windowPoint)
     }
@@ -167,13 +186,24 @@ final class HoverEntry {
         pendingEntry = false
         guard !isActive else { return }
         isActive = true
+        if wantsPointingHand, !cursorPushed {
+            NSCursor.pointingHand.push()
+            cursorPushed = true
+        }
         action?(true)
     }
 
     private func deactivate() {
         guard isActive else { return }
         isActive = false
+        popCursorIfNeeded()
         action?(false)
+    }
+
+    private func popCursorIfNeeded() {
+        guard cursorPushed else { return }
+        cursorPushed = false
+        NSCursor.pop()
     }
 
     func forceDeactivate() {
@@ -189,6 +219,7 @@ final class HoverEntry {
         pendingEntry = false
         guard isActive else { return }
         isActive = false
+        popCursorIfNeeded()
         if let action {
             DispatchQueue.main.async { action(false) }
         }
@@ -358,15 +389,29 @@ private struct HoverAnchorRepresentable: NSViewRepresentable {
         let view = HoverAnchorView()
         view.entry = entry
         view.setAccessibilityElement(false)
-        MainActor.assumeIsolated { entry.action = action }
+        MainActor.assumeIsolated {
+            entry.action = action
+            entry.anchorView = view
+        }
         return view
+    }
+
+    /// Take exactly the proposed size (the content's size, from the
+    /// modifier's GeometryReader) so the anchor's window rect is the
+    /// content's rect, never a stretched background.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HoverAnchorView,
+                      context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
     }
 
     func updateNSView(_ view: HoverAnchorView, context: Context) {
         // Refresh the closure only. Deliberately no re-emit/reconcile
         // here: emitting on every update fed back into @State writes
         // and re-rendered the hovered view in a loop.
-        MainActor.assumeIsolated { entry.action = action }
+        MainActor.assumeIsolated {
+            entry.action = action
+            entry.anchorView = view
+        }
     }
 
     static func dismantleNSView(_ view: HoverAnchorView, coordinator: ()) {
@@ -375,12 +420,14 @@ private struct HoverAnchorRepresentable: NSViewRepresentable {
             HoverRegistry.unregister(entry)
             entry.deferDeactivate()
             entry.action = nil
+            if entry.anchorView === view { entry.anchorView = nil }
             view.entry = nil
         }
     }
 }
 
 private struct ScrollAwareHoverModifier: ViewModifier {
+    let pointingHand: Bool
     let action: (Bool) -> Void
     @State private var entry = HoverEntry()
 
@@ -388,14 +435,19 @@ private struct ScrollAwareHoverModifier: ViewModifier {
         content
             .background {
                 GeometryReader { geo in
-                    Color.clear
-                        .onAppear { entry.frameChanged(geo.frame(in: .global)) }
+                    // The anchor is sized to the content so its AppKit
+                    // window rect can drive the watchdog (see HoverEntry).
+                    HoverAnchorRepresentable(entry: entry, action: action)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .onAppear {
+                            entry.wantsPointingHand = pointingHand
+                            entry.frameChanged(geo.frame(in: .global))
+                        }
                         .onChange(of: geo.frame(in: .global)) { _, newFrame in
                             entry.frameChanged(newFrame)
                         }
                 }
             }
-            .background { HoverAnchorRepresentable(entry: entry, action: action) }
             .onHover { entry.handleHover($0) }
     }
 }
@@ -408,9 +460,10 @@ extension View {
     /// position) that clears any exit the system drops. Entries are
     /// suppressed while content scrolls beneath a stationary pointer
     /// so crossed rows do not flash; exits are never suppressed.
-    func scrollAwareHover(perform action: @escaping (Bool) -> Void) -> some View {
+    func scrollAwareHover(pointingHand: Bool = false,
+                          perform action: @escaping (Bool) -> Void) -> some View {
         #if os(macOS)
-        modifier(ScrollAwareHoverModifier(action: action))
+        modifier(ScrollAwareHoverModifier(pointingHand: pointingHand, action: action))
         #else
         onHover(perform: action)
         #endif
