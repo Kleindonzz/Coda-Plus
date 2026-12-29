@@ -370,7 +370,7 @@ private final class HorizontalWheelRouter {
                   // resolved to the page's vertical scroller instead,
                   // its document is tall, not wide, and it must not
                   // steal presses meant for the page.
-                  scrollableRange(of: shelf, horizontal: true) != nil,
+                  hasScrollableRange(shelf, horizontal: true),
                   !registered.contains(where: { $0 === shelf }) else { continue }
             registered.append(shelf)
         }
@@ -389,6 +389,25 @@ private final class HorizontalWheelRouter {
                 if let shelf = current as? NSScrollView,
                    registered.contains(where: { $0 === shelf }) {
                     return shelf
+                }
+                view = current.superview
+            }
+        }
+        // Probe-not-ready fallback: a shelf whose probe has not
+        // registered yet (section just built/reused, first press
+        // before any scroll) is still the innermost horizontally
+        // scrollable view in the hit chain. Without this the first
+        // drag did nothing and only a wheel scroll — which built /
+        // refreshed the section — made dragging work.
+        if let hit = window.contentView?.hitTest(location) {
+            var view: NSView? = hit
+            while let current = view {
+                if let scroller = current as? NSScrollView,
+                   !scroller.isHiddenOrHasHiddenAncestor,
+                   !isRegisteredPage(scroller),
+                   let range = scrollableRange(of: scroller, horizontal: true),
+                   range.upperBound - range.lowerBound > 40 {
+                    return scroller
                 }
                 view = current.superview
             }
@@ -461,7 +480,7 @@ private final class HorizontalWheelRouter {
                 if let scroller = current as? NSScrollView,
                    !scroller.isHiddenOrHasHiddenAncestor,
                    !isRegisteredShelf(scroller),
-                   scrollableRange(of: scroller, horizontal: false) != nil {
+                   hasScrollableRange(scroller, horizontal: false) {
                     return scroller
                 }
                 view = current.superview
@@ -474,13 +493,29 @@ private final class HorizontalWheelRouter {
                   probe.window === window, !probe.isHiddenOrHasHiddenAncestor,
                   let page = probe.enclosingScrollView,
                   !page.isHiddenOrHasHiddenAncestor,
-                  scrollableRange(of: page, horizontal: false) != nil,
+                  hasScrollableRange(page, horizontal: false),
                   let frame = liveWindowRect(of: page),
                   frame.contains(location) else { continue }
             let area = frame.width * frame.height
             if best == nil || area < best!.area { best = (page, area) }
         }
         return best?.scrollView
+    }
+
+    /// Range check that first forces layout when the document has
+    /// not been sized yet — a just-built section's shelf reports a
+    /// fitting document until its first layout, which a wheel scroll
+    /// used to trigger; the first press must not depend on that.
+    private func hasScrollableRange(_ scroller: NSScrollView, horizontal: Bool) -> Bool {
+        if scrollableRange(of: scroller, horizontal: horizontal) != nil { return true }
+        scroller.layoutSubtreeIfNeeded()
+        return scrollableRange(of: scroller, horizontal: horizontal) != nil
+    }
+
+    private func isRegisteredPage(_ scroller: NSScrollView) -> Bool {
+        probes.allObjects.contains {
+            !$0.isHorizontal && $0.enclosingScrollView === scroller
+        }
     }
 
     /// A shelf's document can overflow its clip by a few points
