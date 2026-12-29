@@ -271,13 +271,6 @@ struct TrackRow: View {
             RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous)
                 .fill(isHighlighted ? Theme.accent.opacity(0.16) : rowTapHighlight)
         )
-        #if os(macOS)
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous)
-                .strokeBorder(Color.primary.opacity(isHovering ? 0.14 : 0), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        #endif
         .animation(AppAnimation.standard, value: isHighlighted)
         .animation(.easeOut(duration: 0.12), value: isHovering)
         .contentShape(Rectangle())
