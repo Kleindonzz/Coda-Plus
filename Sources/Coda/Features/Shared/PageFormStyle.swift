@@ -29,6 +29,7 @@ extension View {
 private struct PageFormRows: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ObservedObject private var frostedSettings = FrostedPageSettingsStore.shared
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -37,7 +38,7 @@ private struct PageFormRows: ViewModifier {
         // white covering the glass.
         content.listRowBackground(
             Theme.LikedMusic.surface(colorScheme)
-                .opacity(reduceTransparency ? 1 : 0.68))
+                .opacity(reduceTransparency ? 1 : frostedSettings.cardOpacity))
         #else
         content
         #endif
@@ -87,6 +88,7 @@ private struct PageFormSection: View {
     let section: SectionConfiguration
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ObservedObject private var frostedSettings = FrostedPageSettingsStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -112,7 +114,7 @@ private struct PageFormSection: View {
                 // blurred page below it) tints the cards instead of the
                 // cards covering the glass with flat opaque white.
                 .background(Theme.LikedMusic.surface(colorScheme)
-                                .opacity(reduceTransparency ? 1 : 0.68),
+                                .opacity(reduceTransparency ? 1 : frostedSettings.cardOpacity),
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)

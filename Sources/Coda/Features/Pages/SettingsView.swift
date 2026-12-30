@@ -209,6 +209,13 @@ private struct GeneralSettingsPage: View {
                 themePicker
             }
             Section {
+                FrostedPageSettingsSection()
+            } header: {
+                Text("页面毛玻璃")
+            } footer: {
+                Text("控制推入页面透出上一级页面的模糊程度与不透明度，拖动立即生效；系统开启「降低透明度」时页面保持不透明。")
+            }
+            Section {
                 Toggle("桌面歌词", isOn: $settings.showDesktopLyrics)
                 if settings.showDesktopLyrics {
                     Toggle("桌面歌词水平居中", isOn: $settings.desktopLyricsCentered)
@@ -251,6 +258,13 @@ private struct GeneralSettingsPage: View {
                 } footer: {
                     Text("滚动收缩：滚动时底栏收起为推荐与播放条。Safari：左推荐、右音乐库，中间播放胶囊上划进探索、左右滑切歌、点按进播放页。仅竖屏生效。")
                 }
+            }
+            Section {
+                FrostedPageSettingsSection()
+            } header: {
+                Text("页面毛玻璃")
+            } footer: {
+                Text("控制推入页面透出上一级页面的模糊程度与不透明度，拖动立即生效；系统开启「降低透明度」时页面保持不透明。")
             }
             Section {
                 CustomBackgroundSettingsSection()

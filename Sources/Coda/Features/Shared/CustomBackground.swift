@@ -347,6 +347,108 @@ private struct SettingsPageBackgroundModifier: ViewModifier {
 
 #endif
 
+/// User tuning for the frosted pushed-page canvas, shared by iOS and
+/// macOS: how strongly the snapshot of the page underneath is blurred,
+/// and how opaque the veil and grouped-form cards over it are. One
+/// opacity slider drives both fills proportionally — the card fill is
+/// the slider value itself and the veil scales with it — so the
+/// default (68%) reproduces the shipped look exactly (card 0.68,
+/// veil 0.16). Values persist in `UserDefaults` next to the other
+/// settings keys; changing them only re-renders with new parameters,
+/// the snapshot itself is never recaptured.
+@MainActor
+final class FrostedPageSettingsStore: ObservableObject {
+    static let shared = FrostedPageSettingsStore()
+
+    static let blurRange = 0.0...60.0
+    static let opacityRange = 0.0...1.0
+    static let defaultBlurRadius = 30.0
+    static let defaultOpacity = 0.68
+    /// Veil opacity at the default slider position.
+    private static let defaultVeilOpacity = 0.16
+    /// Veil opacity over the no-snapshot fallback blur, at default.
+    private static let defaultFallbackVeilOpacity = 0.14
+
+    private enum Keys {
+        static let blurRadius = "settings.frostedPage.blurRadius"
+        static let opacity = "settings.frostedPage.opacity"
+    }
+
+    /// Gaussian blur radius in points for the page-underneath snapshot.
+    @Published var blurRadius: Double {
+        didSet {
+            let clamped = min(max(blurRadius, Self.blurRange.lowerBound),
+                              Self.blurRange.upperBound)
+            guard clamped == blurRadius else { blurRadius = clamped; return }
+            UserDefaults.standard.set(blurRadius, forKey: Keys.blurRadius)
+        }
+    }
+
+    /// Card-fill opacity, 0...1; the veil scales proportionally.
+    @Published var opacity: Double {
+        didSet {
+            let clamped = min(max(opacity, Self.opacityRange.lowerBound),
+                              Self.opacityRange.upperBound)
+            guard clamped == opacity else { opacity = clamped; return }
+            UserDefaults.standard.set(opacity, forKey: Keys.opacity)
+        }
+    }
+
+    var cardOpacity: Double { opacity }
+    var veilOpacity: Double {
+        min(1, Self.defaultVeilOpacity * opacity / Self.defaultOpacity)
+    }
+    var fallbackVeilOpacity: Double {
+        min(1, Self.defaultFallbackVeilOpacity * opacity / Self.defaultOpacity)
+    }
+
+    private init() {
+        let defaults = UserDefaults.standard
+        blurRadius = min(max(defaults.object(forKey: Keys.blurRadius) as? Double
+                                 ?? Self.defaultBlurRadius,
+                             Self.blurRange.lowerBound),
+                         Self.blurRange.upperBound)
+        opacity = min(max(defaults.object(forKey: Keys.opacity) as? Double
+                              ?? Self.defaultOpacity,
+                          Self.opacityRange.lowerBound),
+                      Self.opacityRange.upperBound)
+    }
+}
+
+/// The 页面毛玻璃 sliders of the appearance settings, identical on iOS
+/// and macOS. The settings page itself is frosted, so dragging shows
+/// the effect live on the page behind and on these very cards.
+struct FrostedPageSettingsSection: View {
+    @ObservedObject private var store = FrostedPageSettingsStore.shared
+
+    var body: some View {
+        sliderRow(title: "页面模糊度", value: $store.blurRadius,
+                  range: FrostedPageSettingsStore.blurRange, step: 1,
+                  valueText: "\(Int(store.blurRadius.rounded()))")
+        sliderRow(title: "不透明度", value: $store.opacity,
+                  range: FrostedPageSettingsStore.opacityRange, step: 0.01,
+                  valueText: "\(Int((store.opacity * 100).rounded()))%")
+    }
+
+    private func sliderRow(title: LocalizedStringKey, value: Binding<Double>,
+                           range: ClosedRange<Double>, step: Double,
+                           valueText: String) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(valueText)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Slider(value: value, in: range, step: step) {
+                Text(title)
+            }
+            .accessibilityValue(valueText)
+        }
+    }
+}
+
 /// Which snapshot a frosted page reads when it is not a stack destination:
 /// the settings sheet's root snapshot, or the one a nested link captured
 /// on tap (settings subpages in the iPhone sheet, plugin detail/index).
@@ -505,6 +607,7 @@ struct FrostedPageBackground: View {
     @Environment(\.frostedBackdropTab) private var tab
     @Environment(\.pushedDestination) private var destination
     @ObservedObject private var backdrop = FrostedBackdropStore.shared
+    @ObservedObject private var frostedSettings = FrostedPageSettingsStore.shared
 
     var body: some View {
         ZStack {
@@ -519,18 +622,18 @@ struct FrostedPageBackground: View {
                         // Overscan so the Gaussian falloff happens off-canvas
                         // instead of fading the edges toward the veil.
                         .scaleEffect(1.08)
-                        .blur(radius: 30)
+                        .blur(radius: CGFloat(frostedSettings.blurRadius))
                         .saturation(1.3)
                         .clipped()
                 }
-                Theme.LikedMusic.background(colorScheme).opacity(0.16)
+                Theme.LikedMusic.background(colorScheme).opacity(frostedSettings.veilOpacity)
             } else {
                 #if os(macOS)
                 WithinWindowBlur()
                 #else
                 Rectangle().fill(.ultraThinMaterial)
                 #endif
-                Theme.LikedMusic.background(colorScheme).opacity(0.14)
+                Theme.LikedMusic.background(colorScheme).opacity(frostedSettings.fallbackVeilOpacity)
             }
         }
         .allowsHitTesting(false)
