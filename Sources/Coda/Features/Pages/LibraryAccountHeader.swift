@@ -47,6 +47,9 @@ struct LibraryAccountHeader: View {
     /// Shortcuts that sit behind "more" where the row is narrow.
     let extras: [LibraryShortcut]
 
+    #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
     @State private var showAccountSwitcher = false
     /// Set when a long press opens the switcher, so the tap that ends the
     /// same touch does not also cycle the account.
@@ -144,6 +147,15 @@ struct LibraryAccountHeader: View {
                         platformLine
                         nameLine
                     }
+                    #if os(iOS)
+                    // The name and platform marks shuffle with the avatar
+                    // stack, on the same spring.
+                    .animation(
+                        reduceMotion ? .easeInOut(duration: 0.2)
+                            : .spring(response: 0.45, dampingFraction: 0.82),
+                        value: entries
+                    )
+                    #endif
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -215,6 +227,15 @@ struct LibraryAccountHeader: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .truncationMode(.tail)
+                #if os(iOS)
+                // A new front account rolls its name in from below while the
+                // old one rolls out above; reduced motion only crossfades.
+                .id(first.id)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .move(edge: .bottom).combined(with: .opacity),
+                    removal: .move(edge: .top).combined(with: .opacity)
+                ))
+                #endif
         } else {
             // Plain text: the identity block's own button handles the tap
             // (a nested button here would swallow it).
@@ -415,7 +436,38 @@ private struct LibraryAvatarStack: View {
     let side: CGFloat
     let fansOut: Bool
 
+    #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
+
     private var step: CGFloat { fansOut ? side * 0.4 : 14 }
+
+    /// iOS stack-switch motion: cards behind the front sit turned away, so
+    /// cycling reads as the front card receding into the stack while the
+    /// next one swings flat and grows to the top. macOS keeps the flat
+    /// stack, and reduced motion drops the turn entirely.
+    private func turn(for depth: Int) -> Double {
+        #if os(iOS)
+        reduceMotion || depth == 0 || fansOut ? 0 : -16
+        #else
+        0
+        #endif
+    }
+
+    /// Cards entering or leaving the shown stack (more accounts than peek
+    /// out): the outgoing front slides off the leading edge and fades, the
+    /// incoming tail slips in from behind. Reduced motion crossfades.
+    private var cardTransition: AnyTransition {
+        #if os(iOS)
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .offset(x: step * 2).combined(with: .scale(scale: 0.7)).combined(with: .opacity),
+            removal: .offset(x: -side * 0.35).combined(with: .scale(scale: 0.85)).combined(with: .opacity)
+        )
+        #else
+        return .identity
+        #endif
+    }
     private var shownBehind: Int { min(max(entries.count - 1, 0), fansOut ? entries.count : 2) }
 
     var body: some View {
@@ -432,13 +484,33 @@ private struct LibraryAvatarStack: View {
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(.background, lineWidth: depth == 0 ? 0 : 2))
                     .scaleEffect(fansOut ? 1 : 1 - CGFloat(depth) * 0.12, anchor: .trailing)
+                    .rotation3DEffect(
+                        .degrees(turn(for: depth)),
+                        axis: (x: 0, y: 1, z: 0),
+                        anchor: .leading,
+                        perspective: 0.6
+                    )
                     .offset(x: CGFloat(depth) * step)
                     .opacity(fansOut || depth == 0 ? 1 : 0.75 - Double(depth) * 0.15)
                     .zIndex(Double(entries.count - depth))
+                    .transition(cardTransition)
             }
         }
         .frame(width: side + CGFloat(behind) * step, height: side, alignment: .leading)
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: fansOut)
+        #if os(iOS)
+        // Cycling reorders `entries`; each card springs to its new depth
+        // (offset, scale, turn, opacity), so the old front recedes into
+        // the stack as the next rises to the top. A tap mid-flight simply
+        // retargets the spring from the current presentation values, and
+        // taps during the account switch itself are still dropped by
+        // `cycleToNextAccount` (.busy), so rapid taps cannot reorder.
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.2)
+                : .spring(response: 0.45, dampingFraction: 0.82),
+            value: entries
+        )
+        #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entries.isEmpty ? String(localized: "未登录") : entries.map(\.nickname).joined(separator: "、"))
     }
