@@ -441,10 +441,10 @@ struct FrostedPageBackground: View {
                         .saturation(1.3)
                         .clipped()
                 }
-                Theme.LikedMusic.background(colorScheme).opacity(0.28)
+                Theme.LikedMusic.background(colorScheme).opacity(0.16)
             } else {
                 WithinWindowBlur()
-                Theme.LikedMusic.background(colorScheme).opacity(0.22)
+                Theme.LikedMusic.background(colorScheme).opacity(0.14)
             }
         }
         .allowsHitTesting(false)

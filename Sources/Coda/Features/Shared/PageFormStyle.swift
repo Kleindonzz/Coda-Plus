@@ -109,7 +109,7 @@ private struct PageFormSection: View {
                 // blurred page below it) tints the cards instead of the
                 // cards covering the glass with flat opaque white.
                 .background(Theme.LikedMusic.surface(colorScheme)
-                                .opacity(reduceTransparency ? 1 : 0.84),
+                                .opacity(reduceTransparency ? 1 : 0.68),
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
