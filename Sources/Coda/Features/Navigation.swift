@@ -214,6 +214,18 @@ struct DestinationsModifier: ViewModifier {
             #if os(macOS)
             // Detail pages fade in place on macOS, never slide in whole.
             .transition(destination.isFadeDetail ? .opacity : .identity)
+            // Every pushed page carries the opaque page canvas: the stack
+            // keeps the previous page underneath (and detail pages fade
+            // over it), so a page with no backdrop of its own — settings
+            // and its subpages, plugin and account pages — would let the
+            // page below show through its gaps. Pages that draw their own
+            // artwork backdrop paint over this; the ambient layer and the
+            // floating chrome stay above it.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                PageBaseBackground()
+                    .ignoresSafeArea(.container)
+            }
             #endif
             .environment(\.pushedDestination, destination)
             .playerContentInset()

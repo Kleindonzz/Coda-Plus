@@ -311,6 +311,23 @@ struct PageBaseBackground: View {
 }
 
 extension View {
-    func opaqueSettingsBackground() -> some View { self }
+    /// Settings pages stay opaque on Mac too: the grouped form is a custom
+    /// scroll view with no backdrop of its own, and the navigation stack
+    /// keeps the previous page underneath, so without this the page below
+    /// shows through the gaps between section cards.
+    func opaqueSettingsBackground() -> some View {
+        modifier(OpaqueSettingsBackground())
+    }
+}
+
+private struct OpaqueSettingsBackground: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.background {
+            Theme.LikedMusic.background(colorScheme)
+                .ignoresSafeArea(.container)
+        }
+    }
 }
 #endif
