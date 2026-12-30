@@ -83,21 +83,15 @@ struct LibraryAccountHeader: View {
             suppressNextTap = false
             return
         }
-        Task {
-            do {
-                switch try await AggregateMode.shared.cycleToNextAccount() {
-                case .noAccount:
-                    onLogin()
-                case .singleAccount:
-                    ToastCenter.shared.show(String(localized: "只有一个账号，长按头像管理账号"))
-                case .busy:
-                    break
-                case .switched(let item):
-                    ToastCenter.shared.show(String(localized: "已切换到 \(item.provider.name) · \(item.nickname)"))
-                }
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
-            }
+        // Synchronous: the header reorders (and animates) on the tap
+        // itself; the account switch follows in the background.
+        switch AggregateMode.shared.cycleToNextAccount() {
+        case .noAccount:
+            onLogin()
+        case .singleAccount:
+            ToastCenter.shared.show(String(localized: "只有一个账号，长按头像管理账号"))
+        case .switched(let item):
+            ToastCenter.shared.show(String(localized: "已切换到 \(item.provider.name) · \(item.nickname)"))
         }
     }
 
@@ -172,8 +166,8 @@ struct LibraryAccountHeader: View {
                     // The name and platform marks shuffle with the avatar
                     // stack, on the same spring.
                     .animation(
-                        reduceMotion ? .easeInOut(duration: 0.2)
-                            : .spring(response: 0.45, dampingFraction: 0.82),
+                        reduceMotion ? .easeInOut(duration: 0.15)
+                            : .spring(response: 0.30, dampingFraction: 0.88),
                         value: entries
                     )
                     #endif
@@ -532,15 +526,17 @@ private struct LibraryAvatarStack: View {
         .frame(width: side + CGFloat(behind) * step, height: side, alignment: .leading)
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: fansOut)
         #if os(iOS)
-        // Cycling reorders `entries`; each card springs to its new depth
-        // (offset, scale, turn, opacity), so the old front recedes into
-        // the stack as the next rises to the top. A tap mid-flight simply
-        // retargets the spring from the current presentation values, and
-        // taps during the account switch itself are still dropped by
-        // `cycleToNextAccount` (.busy), so rapid taps cannot reorder.
+        // Cycling reorders `entries` synchronously on the tap; each card
+        // springs to its new depth (offset, scale, turn, opacity), so the
+        // old front recedes into the stack as the next rises to the top.
+        // The spring is short and well damped so the switch feels quick
+        // without overshoot, and a tap mid-flight retargets it from the
+        // current presentation values one more step: rapid taps are never
+        // dropped or queued, and the account switch runs behind the
+        // animation, coalescing to the latest target.
         .animation(
-            reduceMotion ? .easeInOut(duration: 0.2)
-                : .spring(response: 0.45, dampingFraction: 0.82),
+            reduceMotion ? .easeInOut(duration: 0.15)
+                : .spring(response: 0.30, dampingFraction: 0.88),
             value: entries
         )
         #endif

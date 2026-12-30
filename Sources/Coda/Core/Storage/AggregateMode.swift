@@ -168,9 +168,14 @@ final class AggregateMode: ObservableObject {
         case noAccount
         case singleAccount
         case switched(MusicAccount)
-        /// A switch is already running; the tap is dropped.
-        case busy
     }
+
+    /// Where rapid avatar taps are heading: each tap advances this target
+    /// one step and reorders the header at once, while the account switch
+    /// itself runs behind it and coalesces to the latest target. Nil when
+    /// no cycle switch is in flight.
+    private var cycleTarget: MusicAccount?
+    private var cycleWorker: Task<Void, Never>?
 
     /// Cycles the current account to the next signed-in one, wrapping to the
     /// first. The list is every saved account in account-management order
@@ -180,22 +185,58 @@ final class AggregateMode: ObservableObject {
     /// account becomes the base one, and the platform order rotates so its
     /// platform leads (the header shows the first account) while the cyclic
     /// sequence itself is preserved for the next tap.
-    func cycleToNextAccount() async throws -> CycleResult {
+    ///
+    /// The reorder happens synchronously on the tap so the stack animation
+    /// starts immediately and a mid-flight tap retargets it one more step;
+    /// taps are never dropped or queued. The base-account switch (session
+    /// restore, profile bootstrap) runs in the background and only ever
+    /// lands on the latest target, so rapid taps neither wait on it nor
+    /// skip an account visually.
+    func cycleToNextAccount() -> CycleResult {
         let list = order.flatMap { provider in manager.accounts.filter { $0.provider == provider } }
         guard let first = list.first else { return .noAccount }
         guard list.count > 1 else { return .singleAccount }
-        guard !manager.isSwitching else { return .busy }
-        let current = manager.currentID.flatMap { id in list.firstIndex { $0.id == id } }
+        let anchor = cycleTarget?.id ?? manager.currentID
+        let current = anchor.flatMap { id in list.firstIndex { $0.id == id } }
             ?? list.firstIndex { $0.provider == account.provider }
         let next = current.map { list[($0 + 1) % list.count] } ?? first
-        try await manager.makeBase(next)
+        cycleTarget = next
         setEnabled(true, provider: next.provider)
         if let index = order.firstIndex(of: next.provider), index > 0 {
             setOrder(Array(order[index...]) + Array(order[..<index]))
         }
         account.objectWillChange.send()
-        await refresh(force: true)
+        if cycleWorker == nil {
+            cycleWorker = Task { await self.runCycleWorker() }
+        }
         return .switched(next)
+    }
+
+    /// Lands the base account on the latest cycle target, then refreshes.
+    /// A target that moved while a switch was running is picked up next;
+    /// intermediate targets are skipped in the switch only, never in the
+    /// header animation, which already stepped through them.
+    private func runCycleWorker() async {
+        while let target = cycleTarget {
+            // Another switch (panel, login) may hold the manager; wait it
+            // out instead of letting makeBase silently no-op.
+            while manager.isSwitching {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard cycleTarget != nil else { break }
+            do {
+                try await manager.makeBase(target)
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
+                break
+            }
+            if cycleTarget?.id == target.id {
+                cycleTarget = nil
+                await refresh(force: true)
+            }
+        }
+        cycleTarget = nil
+        cycleWorker = nil
     }
 
     func setEnabled(_ enabled: Bool, provider: MusicProvider) {
