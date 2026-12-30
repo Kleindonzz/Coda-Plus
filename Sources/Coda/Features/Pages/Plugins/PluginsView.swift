@@ -146,9 +146,14 @@ struct PluginsView: View {
                     ForEach(manager.plugins) { plugin in
                         NavigationLink {
                             PluginDetailView(pluginID: plugin.id, flow: flow)
+                                .background {
+                                    FrostedPageBackground(kind: .nested)
+                                        .ignoresSafeArea(.container)
+                                }
                         } label: {
                             PluginRow(plugin: plugin)
                         }
+                        .captureFrostedBackdropOnTap()
                     }
                 }
 
@@ -167,9 +172,14 @@ struct PluginsView: View {
                     }
                     NavigationLink {
                         PluginIndexesView(flow: flow)
+                            .background {
+                                FrostedPageBackground(kind: .nested)
+                                    .ignoresSafeArea(.container)
+                            }
                     } label: {
                         Label("插件源", systemImage: "tray.full")
                     }
+                    .captureFrostedBackdropOnTap()
                     if flow.isWorking { ProgressView("正在读取插件…") }
                 }
                 .disabled(flow.isWorking)

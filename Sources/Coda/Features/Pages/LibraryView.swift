@@ -34,6 +34,9 @@ struct LibraryView: View {
             if isPhone {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
+                        // Capture before the sheet covers this page: the
+                        // settings root's frosted backdrop blurs it.
+                        FrostedBackdropStore.shared.captureSheet()
                         showSettings = true
                     } label: {
                         Image(systemName: "gearshape")

@@ -142,10 +142,10 @@ struct MainWindow: View {
         case .search: $searchPath
         case .library: $libraryPath
         }
-        #if os(macOS)
         // Capture the page being left before the stack swaps it out: after
         // the push the previous page is no longer rendered underneath, so
         // the pushed page's frosted backdrop blurs this snapshot instead.
+        // iPad keeps the system slide; only the capture is shared with Mac.
         let frosted = Binding(
             get: { base.wrappedValue },
             set: { newValue in
@@ -156,10 +156,6 @@ struct MainWindow: View {
             }
         )
         return frosted.detailFadeTransition()
-        #else
-        // iOS (iPad here): untouched binding, system slide. See DetailNavigationFade.
-        return base.detailFadeTransition()
-        #endif
     }
 
     private static func order(of tab: IOSTab) -> Int {

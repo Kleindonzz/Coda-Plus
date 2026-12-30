@@ -27,13 +27,17 @@ extension View {
 }
 
 private struct PageFormRows: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            content.listRowBackground(Color(uiColor: .secondarySystemBackground))
-        } else {
-            content
-        }
+        // Same card fill as the Mac grouped form: slightly translucent so
+        // the frosted page canvas tints the cards instead of flat opaque
+        // white covering the glass.
+        content.listRowBackground(
+            Theme.LikedMusic.surface(colorScheme)
+                .opacity(reduceTransparency ? 1 : 0.68))
         #else
         content
         #endif
@@ -43,13 +47,12 @@ private struct PageFormRows: ViewModifier {
 private struct PageFormStyleModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            content
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-        } else {
-            content.formStyle(.grouped)
-        }
+        // Hidden on phone too: the frosted canvas behind the page is the
+        // backdrop now, and the grouped form's own opaque scroll
+        // background would cover it.
+        content
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         #else
         content.formStyle(PageGroupedFormStyle())
         #endif

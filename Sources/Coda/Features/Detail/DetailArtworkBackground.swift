@@ -116,6 +116,8 @@ struct DetailArtworkBackground: ViewModifier {
     let artworkURL: String?
     var enabled = true
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.pushedDestination) private var pushedDestination
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var assets: DetailArtworkAssets?
     @State private var backgroundID = 0
@@ -143,7 +145,31 @@ struct DetailArtworkBackground: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                if usesArtworkBackground {
+                if usesArtworkBackground, pushedDestination != nil, !reduceTransparency {
+                    // Pushed phone detail: the frosted canvas behind the
+                    // destination already shows the previous page blurred;
+                    // the artwork ambience rides on it as a translucent
+                    // tint (same values as Mac) instead of an opaque fill.
+                    GeometryReader { geometry in
+                        ZStack {
+                            palette.background.opacity(0.45)
+                            if let image = palette.blurredImage {
+                                Image(decorative: image, scale: 1)
+                                    .resizable().scaledToFill()
+                                    .frame(width: geometry.size.width,
+                                           height: geometry.size.height)
+                                    .opacity(0.20)
+                            }
+                            LinearGradient(colors: palette.isDark
+                                ? [.black.opacity(0.04), .black.opacity(0.14)]
+                                : [.white.opacity(0.03), .white.opacity(0.10)],
+                                startPoint: .top, endPoint: .bottom)
+                        }
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                    }
+                    .ignoresSafeArea().accessibilityHidden(true)
+                } else if usesArtworkBackground {
                     GeometryReader { geometry in
                         ZStack {
                             // Keep the base opaque while complete background layers dissolve.

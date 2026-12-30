@@ -68,8 +68,8 @@ private struct FrostedBackdropTabKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Which tab stack a pushed macOS page belongs to, so its frosted
-    /// backdrop snapshot is keyed to that stack. Unused on iOS.
+    /// Which tab stack a pushed page belongs to, so its frosted
+    /// backdrop snapshot is keyed to that stack.
     var frostedBackdropTab: IOSTab? {
         get { self[FrostedBackdropTabKey.self] }
         set { self[FrostedBackdropTabKey.self] = newValue }
@@ -235,6 +235,7 @@ struct DestinationsModifier: ViewModifier {
             #if os(macOS)
             // Detail pages fade in place on macOS, never slide in whole.
             .transition(destination.isFadeDetail ? .opacity : .identity)
+            #endif
             // Every pushed page carries the frosted page canvas: a blurred
             // snapshot of the page directly underneath it (captured by the
             // path binding before the stack swaps pages — after the push
@@ -255,7 +256,6 @@ struct DestinationsModifier: ViewModifier {
                         .ignoresSafeArea(.container)
                 }
             }
-            #endif
             .environment(\.pushedDestination, destination)
             .playerContentInset()
             .appNavigationBarBackground()

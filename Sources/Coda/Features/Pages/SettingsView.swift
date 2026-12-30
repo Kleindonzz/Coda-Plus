@@ -83,7 +83,7 @@ struct SettingsPageView: View {
         Group {
             pageContent
         }
-        .settingsPageBackground()
+        .settingsPageBackground(nested: true)
     }
 
     @ViewBuilder
@@ -122,6 +122,7 @@ struct SettingsPageLink<Status: View>: View {
                 status.foregroundStyle(.secondary)
             }
         }
+        .captureFrostedBackdropOnTap()
         .pageFormNavigationRow()
     }
 }
