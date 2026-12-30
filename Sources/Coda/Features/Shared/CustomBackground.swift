@@ -350,7 +350,11 @@ struct FrostedPageBackground: View {
                 Theme.LikedMusic.background(colorScheme)
             } else {
                 WithinWindowBlur()
-                Theme.LikedMusic.background(colorScheme).opacity(0.45)
+                // A light veil only: the previous 0.45 over the near-opaque
+                // popover material (stacked twice on settings pages, which
+                // carry this background both as a destination and in their
+                // own modifier) left nothing of the page below visible.
+                Theme.LikedMusic.background(colorScheme).opacity(0.22)
             }
         }
         .allowsHitTesting(false)
@@ -361,10 +365,13 @@ struct FrostedPageBackground: View {
 private struct WithinWindowBlur: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        // Popover material blurs hard enough that titles underneath become
-        // illegible; within-window blending samples the page below in the
-        // same window rather than the desktop behind it.
-        view.material = .popover
+        // Sidebar material is the translucent within-window blur: it
+        // samples the page below in the same window (the stack keeps that
+        // page rendered underneath — it used to bleed through the gaps
+        // sharply) and blurs it past legibility, while still letting its
+        // colors and shapes show. Popover material is near-opaque in
+        // light appearance and hid the page below entirely.
+        view.material = .sidebar
         view.blendingMode = .withinWindow
         view.state = .active
         return view

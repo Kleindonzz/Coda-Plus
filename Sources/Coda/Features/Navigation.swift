@@ -184,6 +184,16 @@ extension Destination {
     }
 }
 
+extension Destination {
+    /// Settings root and subpages paint their own page background.
+    var isSettingsPage: Bool {
+        switch self {
+        case .sidebar(.settings), .settings: return true
+        default: return false
+        }
+    }
+}
+
 extension Array where Element == Destination {
     mutating func appendIfNotCurrent(_ destination: Destination) {
         guard last != destination else { return }
@@ -224,8 +234,14 @@ struct DestinationsModifier: ViewModifier {
             // the ambient layer and the floating chrome stay above it.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                FrostedPageBackground()
-                    .ignoresSafeArea(.container)
+                // Settings pages carry the same frosted canvas in their
+                // own modifier (the compact-window sheet presents them
+                // outside this stack); painting it here too stacked two
+                // blur layers and two veils, which read as opaque.
+                if !destination.isSettingsPage {
+                    FrostedPageBackground()
+                        .ignoresSafeArea(.container)
+                }
             }
             #endif
             .environment(\.pushedDestination, destination)
