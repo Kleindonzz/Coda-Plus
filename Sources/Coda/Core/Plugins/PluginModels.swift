@@ -44,8 +44,27 @@ enum PluginModels {
         return ProviderSong(
             id: Int(id) ?? 0, name: object["title"]?.string ?? object["name"]?.string ?? "",
             artists: artists.map(\.name).joined(separator: " / "), album: albumName,
-            coverURL: url(object["coverUrl"]), duration: (object["durationMs"]?.double ?? 0) / 1000,
+            coverURL: url(object["coverUrl"]), duration: durationSeconds(object, data: data),
             reference: .plugin(provider, data), fee: fee)
+    }
+
+    /// Plugin contract is `durationMs`, but recommendation endpoints
+    /// (notably Apple Music's) omit it or use another spelling/unit;
+    /// accept the common aliases so real lengths survive. A bare
+    /// `duration` over ten minutes in seconds is read as milliseconds.
+    private static func durationSeconds(_ object: [String: JSONValue],
+                                        data: [String: JSONValue]) -> TimeInterval {
+        for source in [object, data] {
+            for key in ["durationMs", "durationMS", "durationMillis", "trackTimeMillis"] {
+                if let ms = source[key]?.double, ms > 0 { return ms / 1000 }
+            }
+            for key in ["durationSeconds", "duration", "length"] {
+                if let value = source[key]?.double, value > 0 {
+                    return value > 6000 ? value / 1000 : value
+                }
+            }
+        }
+        return 0
     }
 
     static func songs(_ value: JSONValue?, provider: MusicProvider) -> [ProviderSong] {

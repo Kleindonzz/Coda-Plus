@@ -2486,10 +2486,10 @@ struct NowPlayingScrubber: View {
                 .accessibilityIdentifier("nowPlayingElapsedTime")
             Spacer()
             if showsRemainingTime {
-                Text("−" + Formatters.duration(max(0, player.duration - elapsed)))
+                Text(player.duration > 0 ? "−" + Formatters.duration(max(0, player.duration - elapsed)) : "")
                     .accessibilityIdentifier("nowPlayingRemainingTime")
             } else {
-                Text(Formatters.duration(player.duration))
+                Text(Formatters.trackDuration(player.duration))
             }
         }
         .font(Theme.Typography.caption.monospacedDigit())

@@ -113,6 +113,7 @@ struct AlbumDetailView: View {
                                                       subtitle: Formatters.date(fromMS: item.publishTime))
                                     }
                                     .buttonStyle(.interactiveCard)
+                                    .homeCoverPlayButton(context: .album(id: item.id, name: item.name), title: item.name)
                                 }
                             }
                         }

@@ -484,12 +484,12 @@ private struct ReportSongRow: View {
         }
         .padding(.horizontal, Theme.Spacing.component)
         .padding(.vertical, featured ? 14 : 10)
-        .background(.primary.opacity(isHovering ? 0.05 : 0),
+        .background(.primary.opacity(isHovering ? 0.07 : 0),
                     in: RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
         .contentShape(Rectangle())
         #if os(macOS)
         .onTapGesture(count: 2) { onPlay() }
-        .scrollAwareHover { isHovering = $0 }
+        .scrollAwareHover(pointingHand: true) { isHovering = $0 }
         .onAppear { isHovering = false }
         #else
         .onTapGesture { onPlay() }

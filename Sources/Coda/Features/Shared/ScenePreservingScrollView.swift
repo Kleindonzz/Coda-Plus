@@ -112,9 +112,10 @@ struct ScenePreservingScrollView<Content: View>: View {
                 #endif
                 #if os(macOS)
                 // Inside the content, so the probe's enclosing scroll view
-                // is this shelf: a plain wheel over it scrolls sideways.
+                // is this scroller: shelves drag sideways, pages drag
+                // vertically from anywhere in the content area.
                 .background {
-                    if axes == .horizontal { HorizontalWheelProbe() }
+                    HorizontalWheelProbe(isHorizontal: axes == .horizontal)
                 }
                 #endif
                 .padding(.vertical, verticalClearance)

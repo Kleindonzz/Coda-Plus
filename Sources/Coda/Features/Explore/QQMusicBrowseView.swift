@@ -46,6 +46,7 @@ struct QQMusicBrowseView: View {
                                 CoverCardBody(coverURL: item.coverURL.flatMap(URL.init(string:)), title: item.name, subtitle: nil)
                             }
                             .buttonStyle(.interactiveCard)
+                            .homeCoverPlayButton(context: .playlist(id: item.id, name: item.name), title: item.name)
                         }
                     }
                 }

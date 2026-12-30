@@ -27,13 +27,18 @@ extension View {
 }
 
 private struct PageFormRows: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ObservedObject private var frostedSettings = FrostedPageSettingsStore.shared
+
     func body(content: Content) -> some View {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            content.listRowBackground(Color(uiColor: .secondarySystemBackground))
-        } else {
-            content
-        }
+        // Same card fill as the Mac grouped form: slightly translucent so
+        // the frosted page canvas tints the cards instead of flat opaque
+        // white covering the glass.
+        content.listRowBackground(
+            Theme.LikedMusic.surface(colorScheme)
+                .opacity(reduceTransparency ? 1 : frostedSettings.cardOpacity))
         #else
         content
         #endif
@@ -43,13 +48,12 @@ private struct PageFormRows: ViewModifier {
 private struct PageFormStyleModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            content
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-        } else {
-            content.formStyle(.grouped)
-        }
+        // Hidden on phone too: the frosted canvas behind the page is the
+        // backdrop now, and the grouped form's own opaque scroll
+        // background would cover it.
+        content
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         #else
         content.formStyle(PageGroupedFormStyle())
         #endif
@@ -83,6 +87,8 @@ private struct PageGroupedFormStyle: FormStyle {
 private struct PageFormSection: View {
     let section: SectionConfiguration
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ObservedObject private var frostedSettings = FrostedPageSettingsStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -104,7 +110,11 @@ private struct PageFormSection: View {
                         }
                     }
                 }
-                .background(Theme.LikedMusic.surface(colorScheme),
+                // Slightly translucent so the frosted page canvas (and the
+                // blurred page below it) tints the cards instead of the
+                // cards covering the glass with flat opaque white.
+                .background(Theme.LikedMusic.surface(colorScheme)
+                                .opacity(reduceTransparency ? 1 : frostedSettings.cardOpacity),
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)

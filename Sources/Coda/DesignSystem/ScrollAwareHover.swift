@@ -53,6 +53,79 @@ enum ScrollActivity {
     }
 }
 
+/// Central owner of the pointing-hand cursor. Every hover entry used
+/// to push/pop NSCursor itself, so moving between cards popped the
+/// old card's hand (cursor fell back to the arrow for an instant)
+/// before the new card pushed its own — visible flicker, worse with
+/// the watchdog's exits-before-entries ordering and the independent
+/// onHover channel racing it. Now entries only register claims:
+/// the hand is pushed once when the first claim arrives and popped
+/// only after the last claim ends *and* a short grace period passes
+/// with no new claim, so card-to-card moves and the small gaps
+/// between cards never drop the hand. While the left button is down
+/// the drag router owns the cursor stack (`closedHand`), so syncs
+/// wait for mouse-up instead of popping its cursor.
+@MainActor
+enum PointingHandCursor {
+    private static var owners: Set<ObjectIdentifier> = []
+    private static var pushed = false
+    private static var popWorkItem: DispatchWorkItem?
+    private static var retryScheduled = false
+    /// Bridges inter-card gaps; short enough that leaving clickable
+    /// content still restores the arrow promptly.
+    private static let releaseGrace: TimeInterval = 0.08
+
+    static func setOwner(_ entry: HoverEntry, active: Bool) {
+        if active {
+            owners.insert(ObjectIdentifier(entry))
+        } else {
+            owners.remove(ObjectIdentifier(entry))
+        }
+        sync()
+    }
+
+    private static func sync() {
+        guard NSEvent.pressedMouseButtons & 1 == 0 else {
+            scheduleRetry()
+            return
+        }
+        if !owners.isEmpty {
+            popWorkItem?.cancel()
+            popWorkItem = nil
+            if !pushed {
+                NSCursor.pointingHand.push()
+                pushed = true
+            }
+        } else if pushed, popWorkItem == nil {
+            let workItem = DispatchWorkItem {
+                MainActor.assumeIsolated {
+                    popWorkItem = nil
+                    guard owners.isEmpty, pushed else { return }
+                    guard NSEvent.pressedMouseButtons & 1 == 0 else {
+                        scheduleRetry()
+                        return
+                    }
+                    NSCursor.pop()
+                    pushed = false
+                }
+            }
+            popWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + releaseGrace, execute: workItem)
+        }
+    }
+
+    private static func scheduleRetry() {
+        guard !retryScheduled else { return }
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            MainActor.assumeIsolated {
+                retryScheduled = false
+                sync()
+            }
+        }
+    }
+}
+
 /// Hover state for one hoverable view, driven by two independent channels
 /// so an exit can never get stuck:
 ///
@@ -77,14 +150,26 @@ enum ScrollActivity {
 /// frame now comes from `GeometryReader`, and the action only fires on
 /// an actual active/inactive transition.
 ///
-/// Entries are still suppressed while content scrolls beneath the
-/// pointer (rows crossed mid-scroll must not flash); the suppressed
-/// entry is remembered and the post-scroll settle check activates the
-/// view actually under the resting pointer. Exits are never suppressed.
+/// Entries are NOT suppressed while content scrolls beneath the
+/// pointer: the hover frame follows the pointer live, switching to
+/// whichever row/card is under it on every scroll step (the registry
+/// re-checks all entries after each scroll event, coalesced to one
+/// pass per runloop turn). A post-scroll settle check still runs as
+/// a final correction once momentum ends.
 @MainActor
 final class HoverEntry {
     var action: ((Bool) -> Void)?
     weak var window: NSWindow?
+    /// The anchor NSView sized exactly to the content. Its AppKit window
+    /// rect is the only frame that stays true inside a nested hosting
+    /// view (`PageSectionHost` sections, scroll-isolated shelves, native
+    /// table cells): SwiftUI's `.global` space there is the hosting
+    /// view's own space, offset from the window by the section's place
+    /// on the page and the scroll position, so converting it as if it
+    /// were window space lit the hover frame on a row away from the
+    /// pointer (frame and cursor visibly separated).
+    weak var anchorView: NSView?
+    var wantsPointingHand = false
     private(set) var isActive = false
     /// SwiftUI global frame of the decorated content, kept current by
     /// the modifier's `GeometryReader` (scrolling moves it).
@@ -94,14 +179,12 @@ final class HoverEntry {
 
     nonisolated init() {}
 
-    /// Channel 1: SwiftUI `onHover`.
+    /// Channel 1: SwiftUI `onHover`. Activates immediately even while
+    /// scrolling, so the frame tracks the pointer instead of waiting
+    /// for the scroll to settle.
     func handleHover(_ hovering: Bool) {
         if hovering {
-            if ScrollActivity.isScrolling {
-                pendingEntry = true
-            } else {
-                activate()
-            }
+            activate()
         } else {
             pendingEntry = false
             deactivate()
@@ -128,12 +211,16 @@ final class HoverEntry {
 
     /// Channel 2: geometry watchdog.
     func reconcile(pointer: NSPoint, eventWindow: NSWindow?, assumeOwnWindow: Bool = false) {
-        if isPointerInside(pointer: pointer, eventWindow: eventWindow, assumeOwnWindow: assumeOwnWindow) {
-            if ScrollActivity.isScrolling {
-                if !isActive { pendingEntry = true }
-            } else {
-                activate()
-            }
+        setInside(isPointerInside(pointer: pointer, eventWindow: eventWindow, assumeOwnWindow: assumeOwnWindow))
+    }
+
+    func pointerInside(pointer: NSPoint, eventWindow: NSWindow?, assumeOwnWindow: Bool = false) -> Bool {
+        isPointerInside(pointer: pointer, eventWindow: eventWindow, assumeOwnWindow: assumeOwnWindow)
+    }
+
+    func setInside(_ inside: Bool) {
+        if inside {
+            activate()
         } else {
             pendingEntry = false
             deactivate()
@@ -150,29 +237,93 @@ final class HoverEntry {
         } else {
             return false
         }
-        // SwiftUI's global space is the hosting view's space: origin at
-        // the content view's top-left, y growing down. Convert the
-        // measured frame into window coordinates (origin bottom-left).
-        let windowRect = CGRect(
-            x: contentView.frame.minX + frame.minX,
-            y: contentView.frame.maxY - frame.maxY,
-            width: frame.width,
-            height: frame.height
-        )
+        // Prefer the anchor's live AppKit rect: it already includes
+        // every hosting-view offset and the current scroll position.
+        // The SwiftUI global frame is only a fallback for the brief
+        // moment before the anchor is in a window, and is exact only
+        // at the window's root hosting view.
+        let windowRect: CGRect
+        if let anchorView, anchorView.window === window,
+           anchorView.bounds.width > 0, anchorView.bounds.height > 0 {
+            guard let live = Self.liveWindowRect(of: anchorView) else { return false }
+            windowRect = live
+        } else {
+            windowRect = CGRect(
+                x: contentView.frame.minX + frame.minX,
+                y: contentView.frame.maxY - frame.maxY,
+                width: frame.width,
+                height: frame.height
+            )
+        }
         let windowPoint = window.convertPoint(fromScreen: pointer)
         return windowRect.contains(windowPoint)
+    }
+
+    /// The anchor's rect in window coordinates, computed by walking
+    /// the superview chain by hand. `convert(_:to:)` cannot be used:
+    /// `PageSectionView` deliberately freezes its window origin while
+    /// the page scrolls (so sections do no per-frame work), which
+    /// froze every anchor rect inside a section at its pre-scroll
+    /// position — the hover frame stayed on the row the pointer had
+    /// started over instead of following it. The manual walk reads
+    /// live frames/bounds only, and intersects clip views that
+    /// actually clip, so a row scrolled out of its viewport (or
+    /// under the player bar) cannot claim the pointer; shelves with
+    /// clipping disabled (`scrollClipDisabled` overflow) keep their
+    /// full rect. Returns nil when the anchor or an ancestor is
+    /// hidden (offscreen sections are hidden by the loader).
+    private static func liveWindowRect(of view: NSView) -> CGRect? {
+        var rect = view.bounds
+        var current: NSView? = view
+        while let node = current {
+            if node.isHidden { return nil }
+            let superview = node.superview
+            rect = map(rect, from: node, superviewFlipped: superview?.isFlipped ?? false)
+            if let clip = superview as? NSClipView, clip.clipsToBounds {
+                rect = rect.intersection(clip.bounds)
+                if rect.isNull || rect.width <= 0 || rect.height <= 0 { return nil }
+            }
+            current = superview
+        }
+        return rect
+    }
+
+    /// Maps a rect from `view`'s coordinates into its superview's
+    /// (or the window's, for the topmost view). A flipped axis on
+    /// exactly one side mirrors y within the frame.
+    private static func map(_ rect: CGRect, from view: NSView, superviewFlipped: Bool) -> CGRect {
+        let bounds = view.bounds
+        let frame = view.frame
+        let scaleX = bounds.width > 0 ? frame.width / bounds.width : 1
+        let scaleY = bounds.height > 0 ? frame.height / bounds.height : 1
+        let x = frame.minX + (rect.minX - bounds.minX) * scaleX
+        let y: CGFloat
+        if view.isFlipped == superviewFlipped {
+            y = frame.minY + (rect.minY - bounds.minY) * scaleY
+        } else {
+            y = frame.maxY - (rect.maxY - bounds.minY) * scaleY
+        }
+        return CGRect(x: x, y: y, width: rect.width * scaleX, height: rect.height * scaleY)
     }
 
     private func activate() {
         pendingEntry = false
         guard !isActive else { return }
         isActive = true
+        syncCursor()
         action?(true)
+    }
+
+    /// Reports this entry's pointing-hand claim to the central
+    /// arbiter; entries never push/pop the cursor themselves.
+    func syncCursor() {
+        PointingHandCursor.setOwner(self, active: isActive && wantsPointingHand)
     }
 
     private func deactivate() {
         guard isActive else { return }
         isActive = false
+        syncCursor()
         action?(false)
     }
 
@@ -189,6 +340,7 @@ final class HoverEntry {
         pendingEntry = false
         guard isActive else { return }
         isActive = false
+        syncCursor()
         if let action {
             DispatchQueue.main.async { action(false) }
         }
@@ -218,11 +370,33 @@ enum HoverRegistry {
         entries.remove(entry)
     }
 
+    private static var liveReconcileScheduled = false
+
     static func noteScroll(event: NSEvent? = nil) {
         if let event, let window = event.window {
             lastEventWindow = window
         }
+        scheduleLiveReconcile()
         scheduleSettleReconcile()
+    }
+
+    /// Re-checks every entry against the stationary pointer right
+    /// after the current scroll event has been applied, so the hover
+    /// frame switches rows live while scrolling instead of only on
+    /// settle. Coalesced to one pass per runloop turn: wheel,
+    /// momentum, drag-scroll and inertia ticks can all fire far
+    /// faster than frames are drawn. The async hop matters — a local
+    /// monitor runs before dispatch, so at monitor time the content
+    /// has not moved yet; by the time this runs it has.
+    private static func scheduleLiveReconcile() {
+        guard !liveReconcileScheduled else { return }
+        liveReconcileScheduled = true
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                liveReconcileScheduled = false
+                reconcileAll(pointer: NSEvent.mouseLocation, eventWindow: fallbackEventWindow())
+            }
+        }
     }
 
     /// After scrolling stops, activate the entry actually under the
@@ -251,8 +425,19 @@ enum HoverRegistry {
     }
 
     static func reconcileAll(pointer: NSPoint, eventWindow: NSWindow?, assumeOwnWindow: Bool = false) {
-        for entry in entries.allObjects {
-            entry.reconcile(pointer: pointer, eventWindow: eventWindow, assumeOwnWindow: assumeOwnWindow)
+        // Two phases: exits before entries. Rows sharing one hovered-id
+        // state would otherwise clear the new row's highlight when the
+        // old row's exit lands after the new row's entry — exactly
+        // what happens on every row switch while scrolling.
+        let all = entries.allObjects
+        let inside = all.map {
+            $0.pointerInside(pointer: pointer, eventWindow: eventWindow, assumeOwnWindow: assumeOwnWindow)
+        }
+        for (entry, isInside) in zip(all, inside) where !isInside {
+            entry.setInside(false)
+        }
+        for (entry, isInside) in zip(all, inside) where isInside {
+            entry.setInside(true)
         }
     }
 
@@ -261,13 +446,22 @@ enum HoverRegistry {
         ScrollActivity.installIfNeeded()
         let types: NSEvent.EventTypeMask = [
             .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-            .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp,
         ]
         monitor = NSEvent.addLocalMonitorForEvents(matching: types) { event in
             guard let window = event.window else { return event }
             HoverRegistry.lastEventWindow = window
             let pointer = window.convertPoint(toScreen: event.locationInWindow)
             HoverRegistry.reconcileAll(pointer: pointer, eventWindow: window)
+            if event.type == .leftMouseUp {
+                // Flush cursor syncs deferred during a drag, after the
+                // drag router has popped its closedHand.
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        for entry in HoverRegistry.entries.allObjects { entry.syncCursor() }
+                    }
+                }
+            }
             return event
         }
         let center = NotificationCenter.default
@@ -358,15 +552,29 @@ private struct HoverAnchorRepresentable: NSViewRepresentable {
         let view = HoverAnchorView()
         view.entry = entry
         view.setAccessibilityElement(false)
-        MainActor.assumeIsolated { entry.action = action }
+        MainActor.assumeIsolated {
+            entry.action = action
+            entry.anchorView = view
+        }
         return view
+    }
+
+    /// Take exactly the proposed size (the content's size, from the
+    /// modifier's GeometryReader) so the anchor's window rect is the
+    /// content's rect, never a stretched background.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HoverAnchorView,
+                      context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
     }
 
     func updateNSView(_ view: HoverAnchorView, context: Context) {
         // Refresh the closure only. Deliberately no re-emit/reconcile
         // here: emitting on every update fed back into @State writes
         // and re-rendered the hovered view in a loop.
-        MainActor.assumeIsolated { entry.action = action }
+        MainActor.assumeIsolated {
+            entry.action = action
+            entry.anchorView = view
+        }
     }
 
     static func dismantleNSView(_ view: HoverAnchorView, coordinator: ()) {
@@ -375,12 +583,14 @@ private struct HoverAnchorRepresentable: NSViewRepresentable {
             HoverRegistry.unregister(entry)
             entry.deferDeactivate()
             entry.action = nil
+            if entry.anchorView === view { entry.anchorView = nil }
             view.entry = nil
         }
     }
 }
 
 private struct ScrollAwareHoverModifier: ViewModifier {
+    let pointingHand: Bool
     let action: (Bool) -> Void
     @State private var entry = HoverEntry()
 
@@ -388,14 +598,28 @@ private struct ScrollAwareHoverModifier: ViewModifier {
         content
             .background {
                 GeometryReader { geo in
-                    Color.clear
-                        .onAppear { entry.frameChanged(geo.frame(in: .global)) }
+                    // The anchor is sized to the content so its AppKit
+                    // window rect can drive the watchdog (see HoverEntry).
+                    HoverAnchorRepresentable(entry: entry, action: action)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        // Sized to the content for geometry only. Without
+                        // this the full-size background representable
+                        // joins SwiftUI hit testing over the whole
+                        // card/row and breaks press-and-drag scrolling
+                        // of horizontal shelves (and any drag gesture
+                        // under it); the NSView's hitTest returning nil
+                        // is not enough on the SwiftUI side.
+                        .allowsHitTesting(false)
+                        .onAppear {
+                            entry.wantsPointingHand = pointingHand
+                            entry.syncCursor()
+                            entry.frameChanged(geo.frame(in: .global))
+                        }
                         .onChange(of: geo.frame(in: .global)) { _, newFrame in
                             entry.frameChanged(newFrame)
                         }
                 }
             }
-            .background { HoverAnchorRepresentable(entry: entry, action: action) }
             .onHover { entry.handleHover($0) }
     }
 }
@@ -405,12 +629,13 @@ extension View {
     /// Pointer hover that cannot get stuck on: on macOS, SwiftUI
     /// `onHover` drives enter/exit against the exact content frame,
     /// backed by a geometry watchdog (measured frame vs. live pointer
-    /// position) that clears any exit the system drops. Entries are
-    /// suppressed while content scrolls beneath a stationary pointer
-    /// so crossed rows do not flash; exits are never suppressed.
-    func scrollAwareHover(perform action: @escaping (Bool) -> Void) -> some View {
+    /// position) that clears any exit the system drops. While content
+    /// scrolls beneath a stationary pointer the frame follows live,
+    /// switching to the row/card currently under the pointer.
+    func scrollAwareHover(pointingHand: Bool = false,
+                          perform action: @escaping (Bool) -> Void) -> some View {
         #if os(macOS)
-        modifier(ScrollAwareHoverModifier(action: action))
+        modifier(ScrollAwareHoverModifier(pointingHand: pointingHand, action: action))
         #else
         onHover(perform: action)
         #endif

@@ -260,10 +260,26 @@ extension View {
     /// hover play overlay and is untouched.
     @ViewBuilder
     func homeCoverPlayButton(context: PlayContext, title: String) -> some View {
+        coverPlayButton(title: title,
+                        isCurrent: { $0.currentContext == context },
+                        play: { PlayerService.shared.play(context: context) })
+    }
+
+    /// Same button for covers with no PlayContext (Coda local playlists):
+    /// current-ness is judged by play source, playback is the caller's.
+    @ViewBuilder
+    func coverPlayButton(title: String, source: PlaySource, play: @escaping () -> Void) -> some View {
+        coverPlayButton(title: title, isCurrent: { $0.source == source }, play: play)
+    }
+
+    @ViewBuilder
+    private func coverPlayButton(title: String,
+                                 isCurrent: @escaping (PlayerService) -> Bool,
+                                 play: @escaping () -> Void) -> some View {
         #if os(iOS)
         overlay {
             GeometryReader { geometry in
-                HomeCoverPlayButton(context: context, title: title)
+                HomeCoverPlayButton(title: title, isCurrent: isCurrent, play: play)
                     .position(x: geometry.size.width - 30, y: geometry.size.width - 30)
             }
         }
@@ -277,16 +293,17 @@ extension View {
 /// context playback as the detail pages (queue, source, recents). When this
 /// card is the current context the button toggles pause instead.
 private struct HomeCoverPlayButton: View {
-    let context: PlayContext
     let title: String
+    let isCurrent: (PlayerService) -> Bool
+    let play: () -> Void
     @ObservedObject private var player = PlayerService.shared
 
-    private var isCurrent: Bool { player.currentContext == context }
-    private var showsPause: Bool { isCurrent && player.isPlaying }
+    private var current: Bool { isCurrent(player) }
+    private var showsPause: Bool { current && player.isPlaying }
 
     var body: some View {
         Button {
-            if isCurrent { player.togglePlayPause() } else { player.play(context: context) }
+            if current { player.togglePlayPause() } else { play() }
         } label: {
             Image(systemName: showsPause ? "pause.fill" : "play.fill")
                 .font(.system(size: 15, weight: .bold))

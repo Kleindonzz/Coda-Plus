@@ -90,6 +90,7 @@ struct PlatformPlaylistsView: View {
                                                   badgeLabel: String(localized: "\(playlist.trackCount) 首"))
                             }
                             .buttonStyle(.interactiveCard)
+                            .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
                         }
                     }
                     .padding(.horizontal, Theme.Layout.contentInset)
@@ -130,6 +131,30 @@ struct LibraryPlaylistEntry: Identifiable {
     var id: String {
         if let codaID { return "coda:\(codaID.uuidString)" }
         return "\(provider?.rawValue ?? ""):\(playlist.id)"
+    }
+}
+
+/// iOS cover play button for a library playlist card: platform lists play by
+/// context, Coda local lists play their stored tracks by source.
+private struct LibraryCardPlayButton: ViewModifier {
+    let entry: LibraryPlaylistEntry
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let codaID = entry.codaID {
+            content.coverPlayButton(title: entry.playlist.name, source: .codaPlaylist(codaID)) {
+                guard let playlist = CodaPlaylistStore.shared.playlist(codaID),
+                      !playlist.tracks.isEmpty else {
+                    ToastCenter.shared.show(String(localized: "暂无可播放歌曲"))
+                    return
+                }
+                PlayerService.shared.play(tracks: playlist.tracks, source: .codaPlaylist(codaID))
+            }
+        } else {
+            content.homeCoverPlayButton(
+                context: .playlist(id: entry.playlist.id, name: entry.playlist.name),
+                title: entry.playlist.name)
+        }
     }
 }
 
@@ -261,6 +286,7 @@ struct AggregateLibrarySections: View {
             }
         }
         .buttonStyle(.interactiveCard)
+        .modifier(LibraryCardPlayButton(entry: entry))
         .contextMenu { playlistMenu(entry) }
     }
 
@@ -671,6 +697,7 @@ struct AggregateLibrarySections: View {
                     AlbumWallCard(album: album.shown, providers: album.providers)
                 }
                 .buttonStyle(.interactiveCard)
+                .homeCoverPlayButton(context: .album(id: album.shown.id, name: album.shown.name), title: album.shown.name)
             }
         }
         .accessibilityElement(children: .contain)
@@ -728,7 +755,7 @@ private struct PlatformSectionHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.headerPress)
-            .scrollAwareHover { hovering in
+            .scrollAwareHover(pointingHand: true) { hovering in
                 withAnimation(AppAnimation.quick) { isHovering = hovering }
             }
             .accessibilityLabel(provider.name)

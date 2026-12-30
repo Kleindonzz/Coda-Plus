@@ -42,6 +42,7 @@ struct AboutSections: View {
             NavigationLink(value: Destination.settings(.licenses)) {
                 Label("开源许可与致谢", systemImage: "doc.text")
             }
+            .captureFrostedBackdropOnTap()
             .pageFormNavigationRow()
 
             Button {

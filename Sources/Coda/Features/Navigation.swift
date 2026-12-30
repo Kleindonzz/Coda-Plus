@@ -63,7 +63,18 @@ struct OpenDestinationAction: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.router === rhs.router }
 }
 
+private struct FrostedBackdropTabKey: EnvironmentKey {
+    static let defaultValue: IOSTab? = nil
+}
+
 extension EnvironmentValues {
+    /// Which tab stack a pushed page belongs to, so its frosted
+    /// backdrop snapshot is keyed to that stack.
+    var frostedBackdropTab: IOSTab? {
+        get { self[FrostedBackdropTabKey.self] }
+        set { self[FrostedBackdropTabKey.self] = newValue }
+    }
+
     var popDestination: EnvironmentAction? {
         get { self[PopDestinationKey.self] }
         set { self[PopDestinationKey.self] = newValue }
@@ -184,6 +195,16 @@ extension Destination {
     }
 }
 
+extension Destination {
+    /// Settings root and subpages paint their own page background.
+    var isSettingsPage: Bool {
+        switch self {
+        case .sidebar(.settings), .settings: return true
+        default: return false
+        }
+    }
+}
+
 extension Array where Element == Destination {
     mutating func appendIfNotCurrent(_ destination: Destination) {
         guard last != destination else { return }
@@ -215,6 +236,26 @@ struct DestinationsModifier: ViewModifier {
             // Detail pages fade in place on macOS, never slide in whole.
             .transition(destination.isFadeDetail ? .opacity : .identity)
             #endif
+            // Every pushed page carries the frosted page canvas: a blurred
+            // snapshot of the page directly underneath it (captured by the
+            // path binding before the stack swaps pages — after the push
+            // the previous page is no longer rendered underneath, so a
+            // live within-window blur only sees the root's flat
+            // background). Settings, plugins, account, search, explore
+            // categories and every other destination show the page below
+            // as blurred color and shape; detail pages tint this canvas
+            // with their artwork palette instead of covering it.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                // Settings pages carry the same frosted canvas in their
+                // own modifier (the compact-window sheet presents them
+                // outside this stack); painting it here too stacked two
+                // blur layers and two veils, which read as opaque.
+                if !destination.isSettingsPage {
+                    FrostedPageBackground()
+                        .ignoresSafeArea(.container)
+                }
+            }
             .environment(\.pushedDestination, destination)
             .playerContentInset()
             .appNavigationBarBackground()

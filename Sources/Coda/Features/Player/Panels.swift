@@ -295,7 +295,7 @@ private struct QueueRow: View {
                     .accessibilityLabel("移除")
                     .help("移除")
                 } else {
-                    Text(Formatters.duration(track.duration))
+                    Text(Formatters.trackDuration(track.duration))
                         .font(Theme.Typography.caption.monospacedDigit())
                         .foregroundStyle(.quaternary)
                 }
@@ -304,7 +304,7 @@ private struct QueueRow: View {
         }
         .padding(.horizontal, Theme.Spacing.small)
         .padding(.vertical, Theme.Spacing.tight)
-        .background(.primary.opacity(isHovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: Theme.Radius.standard))
+        .background(.primary.opacity(isHovering ? 0.07 : 0), in: RoundedRectangle(cornerRadius: Theme.Radius.standard))
         .contentShape(Rectangle())
         #if os(macOS)
         // Same as every other macOS song row: double-click to play.
@@ -312,7 +312,7 @@ private struct QueueRow: View {
         #else
         .onTapGesture { playQueueTrack() }
         #endif
-        .scrollAwareHover { isHovering = $0 }
+        .scrollAwareHover(pointingHand: true) { isHovering = $0 }
         .onAppear { isHovering = false }
         .onChange(of: track.id) { _ in isHovering = false }
         .overlay(alignment: .top) {

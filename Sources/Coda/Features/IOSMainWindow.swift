@@ -1404,6 +1404,7 @@ public struct IOSMainWindow: View {
             content()
                 .appDestinations()
         }
+        .environment(\.frostedBackdropTab, tab)
         // The title bar goes too; `landscapeBackButton` stands in for its back button.
         .environment(\.phoneLandscapeChrome, isPhoneLandscape)
     }
@@ -1437,8 +1438,19 @@ public struct IOSMainWindow: View {
         case .library: $libraryPath
         }
         // iOS keeps the system slide for every page, detail pages included;
-        // the in-place fade is macOS-only (see DetailNavigationFade).
-        return base
+        // the in-place fade is macOS-only (see DetailNavigationFade). The
+        // binding still captures the page being left before the push, so
+        // the pushed page's frosted backdrop can blur it (after the push
+        // that page is no longer rendered underneath).
+        return Binding(
+            get: { base.wrappedValue },
+            set: { newValue in
+                FrostedBackdropStore.shared.pathWillChange(tab: tab,
+                                                          from: base.wrappedValue,
+                                                          to: newValue)
+                base.wrappedValue = newValue
+            }
+        )
     }
 }
 

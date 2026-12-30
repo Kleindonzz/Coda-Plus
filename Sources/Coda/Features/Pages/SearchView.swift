@@ -1269,6 +1269,7 @@ private struct SearchResultsView: View {
                 )
             }
             .buttonStyle(.cardPress)
+            .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
             .contextMenu { versionMenu(aggregate.versions.albums[album.id]) { .album($0.id) } }
         }
     }
@@ -1279,6 +1280,7 @@ private struct SearchResultsView: View {
                 PlaylistCoverCard(playlist: playlist, badge: merged == nil ? nil : PlatformCatalogStore.shared.provider(ofID: playlist.id), hoverZoomsArtwork: true)
             }
             .buttonStyle(.cardPress)
+            .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
         }
     }
 
@@ -1322,7 +1324,7 @@ private struct SearchArtistCard: View {
         .frame(maxWidth: flexibleCardWidth ? .infinity : nil)
         .contentShape(Rectangle())
         #if os(macOS)
-        .scrollAwareHover { isHovering = $0 }
+        .scrollAwareHover(pointingHand: true) { isHovering = $0 }
         #endif
     }
 

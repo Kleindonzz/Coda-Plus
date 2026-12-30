@@ -274,7 +274,7 @@ struct TrackRow: View {
         .animation(AppAnimation.standard, value: isHighlighted)
         .animation(.easeOut(duration: 0.12), value: isHovering)
         .contentShape(Rectangle())
-        .scrollAwareHover { hovering in
+        .scrollAwareHover(pointingHand: true) { hovering in
             // Scrolling moves many rows beneath the pointer. Avoid starting a
             // new implicit animation for every row crossed during a scroll.
             hoveredTrackID = hovering ? track.id : nil
@@ -312,7 +312,7 @@ struct TrackRow: View {
         return .primary.opacity(tapHighlightTrackID == track.id ? 0.08 : 0)
         #else
         // Every macOS song row shows the pointer hover frame.
-        return .primary.opacity(isHovering ? 0.05 : 0)
+        return .primary.opacity(isHovering ? 0.07 : 0)
         #endif
     }
 
@@ -474,7 +474,7 @@ struct TrackRow: View {
                 // trailing inset, mirroring the artwork on the leading inset,
                 // so both columns of a two-column list look the same width.
                 ZStack(alignment: .trailing) {
-                    Text(Formatters.duration(track.duration))
+                    Text(Formatters.trackDuration(track.duration))
                         .font(Theme.Typography.caption.monospacedDigit())
                         .foregroundStyle(!isCompact && style == .likedMusic ? .secondary : .tertiary)
                         .opacity(isCompact && isCurrent ? 0 : 1)

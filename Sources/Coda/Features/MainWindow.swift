@@ -142,9 +142,20 @@ struct MainWindow: View {
         case .search: $searchPath
         case .library: $libraryPath
         }
-        // macOS: playlist/album/artist detail pages fade in place.
-        // iOS (iPad here): untouched binding, system slide. See DetailNavigationFade.
-        return base.detailFadeTransition()
+        // Capture the page being left before the stack swaps it out: after
+        // the push the previous page is no longer rendered underneath, so
+        // the pushed page's frosted backdrop blurs this snapshot instead.
+        // iPad keeps the system slide; only the capture is shared with Mac.
+        let frosted = Binding(
+            get: { base.wrappedValue },
+            set: { newValue in
+                FrostedBackdropStore.shared.pathWillChange(tab: tab,
+                                                          from: base.wrappedValue,
+                                                          to: newValue)
+                base.wrappedValue = newValue
+            }
+        )
+        return frosted.detailFadeTransition()
     }
 
     private static func order(of tab: IOSTab) -> Int {
@@ -630,6 +641,7 @@ struct MainWindow: View {
                 .appDestinations()
         }
         .detailFadeStackTransaction(path: path.wrappedValue)
+        .environment(\.frostedBackdropTab, tab)
         .environment(\.mainColumnGeometry, mainColumnGeometry)
         .environment(\.musicLibraryContentWidth, width)
         .environment(\.popDestination, popRouters[tab]?.action {

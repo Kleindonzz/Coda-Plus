@@ -33,7 +33,9 @@ struct LibraryShortcut: Identifiable {
 
 /// Every signed-in platform at the top of the library at once: the avatars on
 /// the left, the platforms' marks and the first account's name on the right,
-/// then the shortcuts. The accounts are shown, not tapped.
+/// then the shortcuts. On iOS tapping the identity cycles to the next
+/// account and long-pressing it opens the account switcher; on macOS the
+/// accounts are shown, not tapped (upstream layout).
 struct LibraryAccountHeader: View {
     typealias Entry = LibraryAccountEntry
 
@@ -46,6 +48,14 @@ struct LibraryAccountHeader: View {
     /// Shortcuts that sit behind "more" where the row is narrow.
     let extras: [LibraryShortcut]
 
+    #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showAccountSwitcher = false
+    /// Set when a long press opens the switcher, so the tap that ends the
+    /// same touch does not also cycle the account.
+    @State private var suppressNextTap = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var width: CGFloat = 0
     @State private var shortcutsWidth: CGFloat = 0
     /// The labeled rows' natural widths, read off `shortcutRulers`.
@@ -60,7 +70,62 @@ struct LibraryAccountHeader: View {
 
     private var isWide: Bool { width >= Self.wideWidth }
 
+    #if os(iOS)
+
+    /// Signed in somewhere, even if every platform is currently disabled:
+    /// tapping still cycles (and enables), it does not go to login.
+    private var hasAccount: Bool { !MusicAccountManager.shared.accounts.isEmpty }
+
+    /// A tap cycles straight to the next account; no account at all goes to
+    /// login, and a single account only earns a hint.
+    private func tapIdentity() {
+        if suppressNextTap {
+            suppressNextTap = false
+            return
+        }
+        // Synchronous: the header reorders (and animates) on the tap
+        // itself; the account switch follows in the background.
+        switch AggregateMode.shared.cycleToNextAccount() {
+        case .noAccount:
+            onLogin()
+        case .singleAccount:
+            ToastCenter.shared.show(String(localized: "只有一个账号，长按头像管理账号"))
+        case .switched(let item):
+            ToastCenter.shared.show(String(localized: "已切换到 \(item.provider.name) · \(item.nickname)"))
+        }
+    }
+
+    /// A long press keeps the switcher panel, where each platform and guest
+    /// can still be enabled or disabled.
+    private func longPressIdentity() {
+        suppressNextTap = true
+        // If the ending tap never fires, do not eat the next genuine one.
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            suppressNextTap = false
+        }
+        if entries.isEmpty && MusicAccountManager.shared.accounts.isEmpty {
+            onLogin()
+        } else {
+            showAccountSwitcher = true
+        }
+    }
+
+    /// Compact iOS widths present the switcher as a sheet: forcing a popover
+    /// there (the popover content's compact adaptation) anchored under the
+    /// page-top avatar with the arrow on its bottom edge left no room above
+    /// the anchor, and the tap appeared to do nothing on iPhone.
+    private var presentsSwitcherAsSheet: Bool {
+        horizontalSizeClass == .compact
+    }
+    #endif
+
     var body: some View {
+        #if os(iOS)
+        interactiveHeader
+        #else
+        // macOS: upstream header, avatars and name are display only; account
+        // switching stays on the platform capsules and sidebar entries.
         HStack(alignment: .center, spacing: Theme.Spacing.component) {
             LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
             VStack(alignment: .leading, spacing: 0) {
@@ -74,7 +139,68 @@ struct LibraryAccountHeader: View {
         }
         .frame(height: Self.height)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        #endif
     }
+
+    #if os(iOS)
+    private var interactiveHeader: some View {
+        HStack(alignment: .center, spacing: Theme.Spacing.component) {
+            Button(action: tapIdentity) {
+                LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable)
+            .onLongPressGesture(minimumDuration: 0.45) { longPressIdentity() }
+            .accessibilityLabel(hasAccount ? String(localized: "切换到下一个账号") : String(localized: "登录 Coda"))
+            .accessibilityHint(String(localized: "长按管理启用的账号"))
+            .accessibilityIdentifier("libraryAvatarSwitcher")
+            VStack(alignment: .leading, spacing: 0) {
+                // The platform line and name are part of the same tap target
+                // as the avatars, so the whole identity block switches.
+                Button(action: tapIdentity) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        platformLine
+                        nameLine
+                    }
+                    #if os(iOS)
+                    // The name and platform marks shuffle with the avatar
+                    // stack, on the same spring.
+                    .animation(
+                        reduceMotion ? .easeInOut(duration: 0.15)
+                            : .spring(response: 0.30, dampingFraction: 0.88),
+                        value: entries
+                    )
+                    #endif
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onLongPressGesture(minimumDuration: 0.45) { longPressIdentity() }
+                .accessibilityLabel(hasAccount ? String(localized: "切换到下一个账号") : String(localized: "登录 Coda"))
+                .accessibilityHint(String(localized: "长按管理启用的账号"))
+                Spacer(minLength: 2)
+                shortcuts
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .frame(height: Self.height)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .sheet(isPresented: Binding(
+            get: { showAccountSwitcher && presentsSwitcherAsSheet },
+            set: { showAccountSwitcher = $0 }
+        )) {
+            AccountSwitcherPopover(fillsWidth: true)
+                .presentationDetents([.fraction(0.65), .large])
+                .presentationDragIndicator(.visible)
+        }
+        .popover(isPresented: Binding(
+            get: { showAccountSwitcher && !presentsSwitcherAsSheet },
+            set: { showAccountSwitcher = $0 }
+        ), arrowEdge: .top) {
+            AccountSwitcherPopover()
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var platformLine: some View {
@@ -117,7 +243,25 @@ struct LibraryAccountHeader: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .truncationMode(.tail)
+                #if os(iOS)
+                // A new front account rolls its name in from below while the
+                // old one rolls out above; reduced motion only crossfades.
+                .id(first.id)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .move(edge: .bottom).combined(with: .opacity),
+                    removal: .move(edge: .top).combined(with: .opacity)
+                ))
+                #endif
         } else {
+            #if os(iOS)
+            // Plain text: the identity block's own button handles the tap
+            // (a nested button here would swallow it).
+            Text("登录 Coda")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Theme.accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            #else
             Button(action: onLogin) {
                 Text("登录 Coda")
                     .font(.system(size: 20, weight: .bold))
@@ -126,6 +270,7 @@ struct LibraryAccountHeader: View {
                     .minimumScaleFactor(0.8)
             }
             .buttonStyle(.plain)
+            #endif
         }
     }
 
@@ -310,8 +455,7 @@ extension View {
 }
 
 /// Every signed-in account's avatar, the first one in front. Wide, they all sit
-/// side by side; narrow, at most two peek out from behind the first. Shown only:
-/// the stack takes no taps.
+/// side by side; narrow, at most two peek out from behind the first.
 private struct LibraryAvatarStack: View {
     typealias Entry = LibraryAccountEntry
 
@@ -319,7 +463,38 @@ private struct LibraryAvatarStack: View {
     let side: CGFloat
     let fansOut: Bool
 
+    #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
+
     private var step: CGFloat { fansOut ? side * 0.4 : 14 }
+
+    /// iOS stack-switch motion: cards behind the front sit turned away, so
+    /// cycling reads as the front card receding into the stack while the
+    /// next one swings flat and grows to the top. macOS keeps the flat
+    /// stack, and reduced motion drops the turn entirely.
+    private func turn(for depth: Int) -> Double {
+        #if os(iOS)
+        reduceMotion || depth == 0 || fansOut ? 0 : -16
+        #else
+        0
+        #endif
+    }
+
+    /// Cards entering or leaving the shown stack (more accounts than peek
+    /// out): the outgoing front slides off the leading edge and fades, the
+    /// incoming tail slips in from behind. Reduced motion crossfades.
+    private var cardTransition: AnyTransition {
+        #if os(iOS)
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .offset(x: step * 2).combined(with: .scale(scale: 0.7)).combined(with: .opacity),
+            removal: .offset(x: -side * 0.35).combined(with: .scale(scale: 0.85)).combined(with: .opacity)
+        )
+        #else
+        return .identity
+        #endif
+    }
     private var shownBehind: Int { min(max(entries.count - 1, 0), fansOut ? entries.count : 2) }
 
     var body: some View {
@@ -336,13 +511,35 @@ private struct LibraryAvatarStack: View {
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(.background, lineWidth: depth == 0 ? 0 : 2))
                     .scaleEffect(fansOut ? 1 : 1 - CGFloat(depth) * 0.12, anchor: .trailing)
+                    .rotation3DEffect(
+                        .degrees(turn(for: depth)),
+                        axis: (x: 0, y: 1, z: 0),
+                        anchor: .leading,
+                        perspective: 0.6
+                    )
                     .offset(x: CGFloat(depth) * step)
                     .opacity(fansOut || depth == 0 ? 1 : 0.75 - Double(depth) * 0.15)
                     .zIndex(Double(entries.count - depth))
+                    .transition(cardTransition)
             }
         }
         .frame(width: side + CGFloat(behind) * step, height: side, alignment: .leading)
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: fansOut)
+        #if os(iOS)
+        // Cycling reorders `entries` synchronously on the tap; each card
+        // springs to its new depth (offset, scale, turn, opacity), so the
+        // old front recedes into the stack as the next rises to the top.
+        // The spring is short and well damped so the switch feels quick
+        // without overshoot, and a tap mid-flight retargets it from the
+        // current presentation values one more step: rapid taps are never
+        // dropped or queued, and the account switch runs behind the
+        // animation, coalescing to the latest target.
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.15)
+                : .spring(response: 0.30, dampingFraction: 0.88),
+            value: entries
+        )
+        #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entries.isEmpty ? String(localized: "未登录") : entries.map(\.nickname).joined(separator: "、"))
     }

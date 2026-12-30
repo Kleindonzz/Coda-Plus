@@ -267,6 +267,7 @@ struct ArtistDetailView: View {
             )
         }
         .buttonStyle(.interactiveCard)
+        .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
     }
 
     private func toggleFollow() {
@@ -342,6 +343,7 @@ struct ArtistSectionView: View {
                                     CoverCardBody(coverURL: album.picUrl?.resizedImageURL(384),
                                                   title: album.name, subtitle: album.publishYear)
                                 }.buttonStyle(.interactiveCard)
+                                .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
                             }
                         }
                     }.padding(.horizontal, Theme.Layout.contentInset)
