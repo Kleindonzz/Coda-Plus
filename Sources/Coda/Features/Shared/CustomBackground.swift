@@ -303,13 +303,14 @@ struct CustomBackgroundSettingsSection: View {
     }
 }
 #else
-/// macOS keeps the system base color; the custom background is an iOS
-/// portrait feature. This is the same canvas those pages drew before.
+/// macOS pages draw no base of their own: the window root paints the theme
+/// base color, and every pushed page carries the frosted canvas (the blurred
+/// snapshot of the page it was pushed from) behind it. Painting the opaque
+/// base here would cover that glass, so this stays clear and lets whichever
+/// canvas is underneath show through exactly once.
 struct PageBaseBackground: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        Theme.LikedMusic.background(colorScheme)
+        Color.clear
             .allowsHitTesting(false)
     }
 }
@@ -334,58 +335,71 @@ private struct SettingsPageBackgroundModifier: ViewModifier {
     }
 }
 
-/// Snapshots of the page a frosted macOS page was pushed from.
+/// Snapshots of the page each pushed macOS page was pushed from.
 ///
-/// Why a snapshot: settings and the other frosted pages are ordinary
-/// `NavigationStack` destinations (only playlist/album/artist details fade
-/// in place). Once the system push finishes, the previous page is no longer
-/// rendered underneath — the only thing below the destination in the window
-/// is the root's opaque theme background. A within-window
-/// `NSVisualEffectView` therefore had nothing but flat gray to blur, which
-/// is why two rounds of material/veil tuning still read as a solid page.
-/// So the stack's path binding captures the window *before* the push swaps
-/// pages, and the pushed page blurs that bitmap under itself. Subpages
-/// pushed from a frosted page reuse the same snapshot; popping back to the
-/// root releases it.
+/// Why a snapshot: pushed pages are ordinary `NavigationStack` destinations.
+/// Once the push finishes, the previous page is no longer rendered
+/// underneath — the only thing below the destination in the window is the
+/// root's opaque theme background. A within-window `NSVisualEffectView`
+/// therefore had nothing but flat gray to blur, which is why material/veil
+/// tuning still read as a solid page. So the stack's path binding captures
+/// the window *before* the push swaps pages, and the pushed page blurs that
+/// bitmap under itself.
+///
+/// Every destination gets one, detail pages included, and the snapshot is
+/// always the page directly underneath: pushing settings root -> plugins
+/// captures the settings root, playlist -> artist captures the playlist.
+/// Snapshots are kept parallel to each tab's path (index = stack depth), so
+/// popping restores the level below with its own backdrop intact, and a
+/// destination that appears twice in one stack resolves to its topmost
+/// (visible) entry. Popping to the root releases the whole stack.
 @MainActor
 final class FrostedBackdropStore: ObservableObject {
     static let shared = FrostedBackdropStore()
 
-    private struct Key: Hashable {
-        let tab: IOSTab
-        let destination: Destination
-    }
-
-    @Published private var snapshots: [Key: NSImage] = [:]
+    @Published private var snapshots: [IOSTab: [NSImage?]] = [:]
+    private var paths: [IOSTab: [Destination]] = [:]
 
     private init() {}
 
     func snapshot(tab: IOSTab?, destination: Destination?) -> NSImage? {
-        guard let tab, let destination else { return nil }
-        return snapshots[Key(tab: tab, destination: destination)]
+        guard let tab, let destination,
+              let path = paths[tab],
+              let depth = path.lastIndex(of: destination),
+              let stack = snapshots[tab], depth < stack.count
+        else { return nil }
+        return stack[depth]
     }
 
     /// Called from the path binding setter, before the new path is applied,
     /// while the window still shows the page being left.
     func pathWillChange(tab: IOSTab, from old: [Destination], to new: [Destination]) {
         guard old != new else { return }
-        if let top = new.last, !top.isFadeDetail {
-            let key = Key(tab: tab, destination: top)
-            if new.count > old.count || old.last != top {
-                // Pushed from another frosted page (settings root -> subpage,
-                // settings -> plugins): keep showing the page under the
-                // whole frosted stack, not a snapshot of the frosted page.
-                if let parent = old.last, !parent.isFadeDetail,
-                   let inherited = snapshots[Key(tab: tab, destination: parent)] {
-                    snapshots[key] = inherited
-                } else if snapshots[key] == nil || new.count <= old.count {
-                    snapshots[key] = Self.captureWindow()
-                }
-            }
+        var stack = snapshots[tab] ?? []
+        if new.count > old.count, new.starts(with: old) {
+            // Push: the window still shows the parent page; capture it as
+            // the new top's backdrop. A multi-level jump shares the one
+            // capture across the levels it adds.
+            let capture = Self.captureWindow()
+            stack = Array(stack.prefix(old.count))
+            stack.append(contentsOf: Array(repeating: capture,
+                                           count: new.count - old.count))
+        } else if old.starts(with: new) {
+            // Pop: keep each remaining level's own backdrop.
+            stack = Array(stack.prefix(new.count))
+        } else if new.count == old.count, new.dropLast() == old.dropLast() {
+            // Same-depth swap (platform switch, sidebar replace): the page
+            // underneath is unchanged, so its backdrop stays.
+            stack = Array(stack.prefix(new.count))
+            while stack.count < new.count { stack.append(Self.captureWindow()) }
+        } else {
+            // Stack reset (sidebar jump to a fresh route): the page on
+            // screen is what the new route is pushed over.
+            let capture = Self.captureWindow()
+            stack = Array(repeating: capture, count: new.count)
         }
-        // Release snapshots for pages no longer on this tab's stack.
-        let live = Set(new.map { Key(tab: tab, destination: $0) })
-        snapshots = snapshots.filter { $0.key.tab != tab || live.contains($0.key) }
+        snapshots[tab] = stack
+        paths[tab] = new
     }
 
     /// Half-resolution bitmap of the key window's content. The backdrop is

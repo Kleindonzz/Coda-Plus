@@ -236,16 +236,14 @@ struct DestinationsModifier: ViewModifier {
             // Detail pages fade in place on macOS, never slide in whole.
             .transition(destination.isFadeDetail ? .opacity : .identity)
             // Every pushed page carries the frosted page canvas: a blurred
-            // snapshot of the page it was pushed from (captured by the path
-            // binding before the stack swaps pages — after the push the
-            // previous page is no longer rendered underneath, so a live
-            // within-window blur only sees the root's flat background).
-            // Pages with no backdrop of their own — settings and its
-            // subpages, plugin and account pages — show the page below as
-            // blurred color and shape instead of a solid fill. Pages that
-            // draw their own artwork backdrop paint over this and keep
-            // their ambience; the ambient layer and floating chrome stay
-            // above it.
+            // snapshot of the page directly underneath it (captured by the
+            // path binding before the stack swaps pages — after the push
+            // the previous page is no longer rendered underneath, so a
+            // live within-window blur only sees the root's flat
+            // background). Settings, plugins, account, search, explore
+            // categories and every other destination show the page below
+            // as blurred color and shape; detail pages tint this canvas
+            // with their artwork palette instead of covering it.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 // Settings pages carry the same frosted canvas in their
