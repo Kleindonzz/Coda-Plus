@@ -63,7 +63,18 @@ struct OpenDestinationAction: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.router === rhs.router }
 }
 
+private struct FrostedBackdropTabKey: EnvironmentKey {
+    static let defaultValue: IOSTab? = nil
+}
+
 extension EnvironmentValues {
+    /// Which tab stack a pushed macOS page belongs to, so its frosted
+    /// backdrop snapshot is keyed to that stack. Unused on iOS.
+    var frostedBackdropTab: IOSTab? {
+        get { self[FrostedBackdropTabKey.self] }
+        set { self[FrostedBackdropTabKey.self] = newValue }
+    }
+
     var popDestination: EnvironmentAction? {
         get { self[PopDestinationKey.self] }
         set { self[PopDestinationKey.self] = newValue }
@@ -224,14 +235,17 @@ struct DestinationsModifier: ViewModifier {
             #if os(macOS)
             // Detail pages fade in place on macOS, never slide in whole.
             .transition(destination.isFadeDetail ? .opacity : .identity)
-            // Every pushed page carries the frosted page canvas: the stack
-            // keeps the previous page underneath (and detail pages fade
-            // over it), so a page with no backdrop of its own — settings
-            // and its subpages, plugin and account pages — shows the page
-            // below through blurred glass instead of letting its titles
-            // show through the gaps sharply. Pages that draw their own
-            // artwork backdrop paint over this and keep their ambience;
-            // the ambient layer and the floating chrome stay above it.
+            // Every pushed page carries the frosted page canvas: a blurred
+            // snapshot of the page it was pushed from (captured by the path
+            // binding before the stack swaps pages — after the push the
+            // previous page is no longer rendered underneath, so a live
+            // within-window blur only sees the root's flat background).
+            // Pages with no backdrop of their own — settings and its
+            // subpages, plugin and account pages — show the page below as
+            // blurred color and shape instead of a solid fill. Pages that
+            // draw their own artwork backdrop paint over this and keep
+            // their ambience; the ambient layer and floating chrome stay
+            // above it.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 // Settings pages carry the same frosted canvas in their

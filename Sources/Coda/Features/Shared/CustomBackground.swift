@@ -316,10 +316,10 @@ struct PageBaseBackground: View {
 
 extension View {
     /// Settings pages are frosted glass on Mac: the grouped form is a custom
-    /// scroll view with no backdrop of its own, and the navigation stack
-    /// keeps the previous page underneath. The page below shows through
-    /// blurred — present, but its titles are unreadable and never compete
-    /// with the settings text.
+    /// scroll view with no backdrop of its own, so the frosted canvas (the
+    /// blurred snapshot of the page settings was pushed from) sits behind
+    /// it — the page below shows through as color and shape, its titles
+    /// unreadable and never competing with the settings text.
     func settingsPageBackground() -> some View {
         modifier(SettingsPageBackgroundModifier())
     }
@@ -334,26 +334,116 @@ private struct SettingsPageBackgroundModifier: ViewModifier {
     }
 }
 
-/// Semi-transparent frosted canvas for pushed macOS pages: a within-window
-/// visual-effect blur over the page underneath, veiled with the theme base
-/// color so foreground text stays crisp while the page below dissolves into
-/// color and shape. Detail pages that draw their own artwork backdrop paint
-/// over this and keep their ambience. Reduce Transparency gets the opaque
-/// base color instead.
+/// Snapshots of the page a frosted macOS page was pushed from.
+///
+/// Why a snapshot: settings and the other frosted pages are ordinary
+/// `NavigationStack` destinations (only playlist/album/artist details fade
+/// in place). Once the system push finishes, the previous page is no longer
+/// rendered underneath — the only thing below the destination in the window
+/// is the root's opaque theme background. A within-window
+/// `NSVisualEffectView` therefore had nothing but flat gray to blur, which
+/// is why two rounds of material/veil tuning still read as a solid page.
+/// So the stack's path binding captures the window *before* the push swaps
+/// pages, and the pushed page blurs that bitmap under itself. Subpages
+/// pushed from a frosted page reuse the same snapshot; popping back to the
+/// root releases it.
+@MainActor
+final class FrostedBackdropStore: ObservableObject {
+    static let shared = FrostedBackdropStore()
+
+    private struct Key: Hashable {
+        let tab: IOSTab
+        let destination: Destination
+    }
+
+    @Published private var snapshots: [Key: NSImage] = [:]
+
+    private init() {}
+
+    func snapshot(tab: IOSTab?, destination: Destination?) -> NSImage? {
+        guard let tab, let destination else { return nil }
+        return snapshots[Key(tab: tab, destination: destination)]
+    }
+
+    /// Called from the path binding setter, before the new path is applied,
+    /// while the window still shows the page being left.
+    func pathWillChange(tab: IOSTab, from old: [Destination], to new: [Destination]) {
+        guard old != new else { return }
+        if let top = new.last, !top.isFadeDetail {
+            let key = Key(tab: tab, destination: top)
+            if new.count > old.count || old.last != top {
+                // Pushed from another frosted page (settings root -> subpage,
+                // settings -> plugins): keep showing the page under the
+                // whole frosted stack, not a snapshot of the frosted page.
+                if let parent = old.last, !parent.isFadeDetail,
+                   let inherited = snapshots[Key(tab: tab, destination: parent)] {
+                    snapshots[key] = inherited
+                } else if snapshots[key] == nil || new.count <= old.count {
+                    snapshots[key] = Self.captureWindow()
+                }
+            }
+        }
+        // Release snapshots for pages no longer on this tab's stack.
+        let live = Set(new.map { Key(tab: tab, destination: $0) })
+        snapshots = snapshots.filter { $0.key.tab != tab || live.contains($0.key) }
+    }
+
+    /// Half-resolution bitmap of the key window's content. The backdrop is
+    /// blurred far past legibility, so full resolution would only cost
+    /// memory and blur time.
+    private static func captureWindow() -> NSImage? {
+        guard let view = NSApp.keyWindow?.contentView ?? NSApp.mainWindow?.contentView,
+              view.bounds.width > 1, view.bounds.height > 1,
+              let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: max(1, Int(view.bounds.width / 2)),
+                pixelsHigh: max(1, Int(view.bounds.height / 2)),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0)
+        else { return nil }
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+}
+
+/// Semi-transparent frosted canvas for pushed macOS pages: the blurred
+/// snapshot of the page underneath (see `FrostedBackdropStore`), veiled
+/// with the theme base color so foreground text stays crisp while the page
+/// below dissolves into color and shape. Without a snapshot (compact sheet)
+/// it falls back to the within-window blur. Detail pages that draw their
+/// own artwork backdrop paint over this and keep their ambience. Reduce
+/// Transparency gets the opaque base color instead.
 struct FrostedPageBackground: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.frostedBackdropTab) private var tab
+    @Environment(\.pushedDestination) private var destination
+    @ObservedObject private var backdrop = FrostedBackdropStore.shared
 
     var body: some View {
         ZStack {
             if reduceTransparency {
                 Theme.LikedMusic.background(colorScheme)
+            } else if let snapshot = backdrop.snapshot(tab: tab, destination: destination) {
+                GeometryReader { geometry in
+                    Image(nsImage: snapshot)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        // Overscan so the Gaussian falloff happens off-canvas
+                        // instead of fading the edges toward the veil.
+                        .scaleEffect(1.08)
+                        .blur(radius: 30)
+                        .saturation(1.3)
+                        .clipped()
+                }
+                Theme.LikedMusic.background(colorScheme).opacity(0.28)
             } else {
                 WithinWindowBlur()
-                // A light veil only: the previous 0.45 over the near-opaque
-                // popover material (stacked twice on settings pages, which
-                // carry this background both as a destination and in their
-                // own modifier) left nothing of the page below visible.
                 Theme.LikedMusic.background(colorScheme).opacity(0.22)
             }
         }
@@ -365,12 +455,11 @@ struct FrostedPageBackground: View {
 private struct WithinWindowBlur: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        // Sidebar material is the translucent within-window blur: it
-        // samples the page below in the same window (the stack keeps that
-        // page rendered underneath — it used to bleed through the gaps
-        // sharply) and blurs it past legibility, while still letting its
-        // colors and shapes show. Popover material is near-opaque in
-        // light appearance and hid the page below entirely.
+        // Fallback only, for frosted pages presented outside the stack
+        // (compact sheet) where no snapshot was captured. On its own this
+        // cannot show the previous page: after a system push that page is
+        // no longer rendered in the window, so within-window blending has
+        // only the root's flat background to blur.
         view.material = .sidebar
         view.blendingMode = .withinWindow
         view.state = .active
