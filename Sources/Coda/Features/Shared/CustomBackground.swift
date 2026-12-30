@@ -558,12 +558,13 @@ private struct WithinWindowBlur: NSViewRepresentable {
 #endif
 
 extension FrostedPageBackground {
-    @ViewBuilder
-    fileprivate func snapshotImage(_ snapshot: FrostedSnapshotImage) -> some View {
+    // Returns Image (not some View) so callers can chain Image-only
+    // modifiers like resizable()/scaledToFill().
+    fileprivate func snapshotImage(_ snapshot: FrostedSnapshotImage) -> Image {
         #if os(macOS)
-        Image(nsImage: snapshot).resizable()
+        Image(nsImage: snapshot)
         #else
-        Image(uiImage: snapshot).resizable()
+        Image(uiImage: snapshot)
         #endif
     }
 }
