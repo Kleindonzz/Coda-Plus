@@ -163,6 +163,41 @@ final class AggregateMode: ObservableObject {
         account.objectWillChange.send()
     }
 
+    /// Outcome of tapping the library avatar to cycle accounts.
+    enum CycleResult {
+        case noAccount
+        case singleAccount
+        case switched(MusicAccount)
+        /// A switch is already running; the tap is dropped.
+        case busy
+    }
+
+    /// Cycles the current account to the next signed-in one, wrapping to the
+    /// first. The list is every saved account in account-management order
+    /// (platform order, then saved order within a platform), disabled ones
+    /// included: arriving at one enables it. Guests never join the cycle.
+    /// Other accounts stay enabled, as aggregation uses them all; the new
+    /// account becomes the base one, and the platform order rotates so its
+    /// platform leads (the header shows the first account) while the cyclic
+    /// sequence itself is preserved for the next tap.
+    func cycleToNextAccount() async throws -> CycleResult {
+        let list = order.flatMap { provider in manager.accounts.filter { $0.provider == provider } }
+        guard let first = list.first else { return .noAccount }
+        guard list.count > 1 else { return .singleAccount }
+        guard !manager.isSwitching else { return .busy }
+        let current = manager.currentID.flatMap { id in list.firstIndex { $0.id == id } }
+            ?? list.firstIndex { $0.provider == account.provider }
+        let next = current.map { list[($0 + 1) % list.count] } ?? first
+        try await manager.makeBase(next)
+        setEnabled(true, provider: next.provider)
+        if let index = order.firstIndex(of: next.provider), index > 0 {
+            setOrder(Array(order[index...]) + Array(order[..<index]))
+        }
+        account.objectWillChange.send()
+        await refresh(force: true)
+        return .switched(next)
+    }
+
     func setEnabled(_ enabled: Bool, provider: MusicProvider) {
         guard enabled != isEnabled(provider) else { return }
         if enabled { disabledProviders.remove(provider) } else { disabledProviders.insert(provider) }

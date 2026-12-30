@@ -33,7 +33,8 @@ struct LibraryShortcut: Identifiable {
 
 /// Every signed-in platform at the top of the library at once: the avatars on
 /// the left, the platforms' marks and the first account's name on the right,
-/// then the shortcuts. Tapping the avatars opens the account switcher.
+/// then the shortcuts. Tapping the identity cycles to the next account;
+/// long-pressing it opens the account switcher.
 struct LibraryAccountHeader: View {
     typealias Entry = LibraryAccountEntry
 
@@ -47,6 +48,9 @@ struct LibraryAccountHeader: View {
     let extras: [LibraryShortcut]
 
     @State private var showAccountSwitcher = false
+    /// Set when a long press opens the switcher, so the tap that ends the
+    /// same touch does not also cycle the account.
+    @State private var suppressNextTap = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -64,8 +68,49 @@ struct LibraryAccountHeader: View {
 
     private var isWide: Bool { width >= Self.wideWidth }
 
-    private func activateAccountSwitcher() {
-        if entries.isEmpty { onLogin() } else { showAccountSwitcher = true }
+    /// Signed in somewhere, even if every platform is currently disabled:
+    /// tapping still cycles (and enables), it does not go to login.
+    private var hasAccount: Bool { !MusicAccountManager.shared.accounts.isEmpty }
+
+    /// A tap cycles straight to the next account; no account at all goes to
+    /// login, and a single account only earns a hint.
+    private func tapIdentity() {
+        if suppressNextTap {
+            suppressNextTap = false
+            return
+        }
+        Task {
+            do {
+                switch try await AggregateMode.shared.cycleToNextAccount() {
+                case .noAccount:
+                    onLogin()
+                case .singleAccount:
+                    ToastCenter.shared.show(String(localized: "只有一个账号，长按头像管理账号"))
+                case .busy:
+                    break
+                case .switched(let item):
+                    ToastCenter.shared.show(String(localized: "已切换到 \(item.provider.name) · \(item.nickname)"))
+                }
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+    }
+
+    /// A long press keeps the switcher panel, where each platform and guest
+    /// can still be enabled or disabled.
+    private func longPressIdentity() {
+        suppressNextTap = true
+        // If the ending tap never fires, do not eat the next genuine one.
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            suppressNextTap = false
+        }
+        if entries.isEmpty && MusicAccountManager.shared.accounts.isEmpty {
+            onLogin()
+        } else {
+            showAccountSwitcher = true
+        }
     }
 
     /// Compact iOS widths present the switcher as a sheet: forcing a popover
@@ -82,17 +127,19 @@ struct LibraryAccountHeader: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.component) {
-            Button(action: activateAccountSwitcher) {
+            Button(action: tapIdentity) {
                 LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
-            .accessibilityLabel(entries.isEmpty ? String(localized: "登录 Coda") : String(localized: "切换账号"))
+            .onLongPressGesture(minimumDuration: 0.45) { longPressIdentity() }
+            .accessibilityLabel(hasAccount ? String(localized: "切换到下一个账号") : String(localized: "登录 Coda"))
+            .accessibilityHint(String(localized: "长按管理启用的账号"))
             .accessibilityIdentifier("libraryAvatarSwitcher")
             VStack(alignment: .leading, spacing: 0) {
                 // The platform line and name are part of the same tap target
                 // as the avatars, so the whole identity block switches.
-                Button(action: activateAccountSwitcher) {
+                Button(action: tapIdentity) {
                     VStack(alignment: .leading, spacing: 6) {
                         platformLine
                         nameLine
@@ -101,7 +148,9 @@ struct LibraryAccountHeader: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(entries.isEmpty ? String(localized: "登录 Coda") : String(localized: "切换账号"))
+                .onLongPressGesture(minimumDuration: 0.45) { longPressIdentity() }
+                .accessibilityLabel(hasAccount ? String(localized: "切换到下一个账号") : String(localized: "登录 Coda"))
+                .accessibilityHint(String(localized: "长按管理启用的账号"))
                 Spacer(minLength: 2)
                 shortcuts
             }
