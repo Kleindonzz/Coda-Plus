@@ -421,6 +421,9 @@ struct FloatingGlassCircleButton: View {
                 .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary))
                 .frame(width: diameter, height: diameter)
                 .modifier(FloatingGlassSurface(shape: Circle(), interactive: true))
+                #if os(macOS)
+                .modifier(MacGlassCircleHoverAnimation())
+                #endif
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -431,6 +434,71 @@ struct FloatingGlassCircleButton: View {
         #endif
     }
 }
+
+#if os(macOS)
+/// Hover/press life for the circular glass toolbar buttons (search, settings,
+/// back, Cover Flow toggle, locate). Native interactive glass only reacts to
+/// the press itself, so on macOS 26+ the button sat flat under the pointer;
+/// the legacy surface already glows and swells, and this layer adds the same
+/// swell-and-settle on top of either. Layout size never changes — the scale
+/// is visual only — and the pointing hand goes through the central cursor
+/// arbiter so moving between buttons cannot flicker it.
+private struct MacGlassCircleHoverAnimation: ViewModifier {
+    @State private var hovering = false
+    @StateObject private var press = GlassPressMonitor()
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var scale: CGFloat {
+        if reduceMotion { return 1 }
+        if press.pressed { return 0.92 }
+        return hovering ? 1.08 : 1
+    }
+
+    private var highlight: Double {
+        if press.pressed { return 1 }
+        return hovering ? 0.7 : 0
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                // Specular sheen gathering at the top of the disc plus a
+                // brighter rim, fading in with the pointer.
+                Circle()
+                    .fill(RadialGradient(
+                        colors: [.white.opacity((colorScheme == .dark ? 0.28 : 0.45) * highlight),
+                                 .white.opacity(0)],
+                        center: UnitPoint(x: 0.5, y: 0.18),
+                        startRadius: 0, endRadius: 26))
+                    .overlay {
+                        Circle().stroke(
+                            LinearGradient(
+                                colors: [.white.opacity(0.85 * highlight),
+                                         .white.opacity(0.10 * highlight),
+                                         .white.opacity(0.45 * highlight)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 1.2)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .scaleEffect(scale)
+            .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                    : .spring(response: 0.32, dampingFraction: 0.55),
+                       value: scale)
+            .animation(.easeOut(duration: 0.18), value: highlight)
+            .scrollAwareHover(pointingHand: true) { isHovering in
+                hovering = isHovering
+                press.track(hovering: isHovering)
+            }
+            .onDisappear {
+                hovering = false
+                press.track(hovering: false)
+            }
+    }
+}
+#endif
 
 private struct OptionalAccessibilityID: ViewModifier {
     let id: String?
