@@ -47,6 +47,9 @@ struct LibraryAccountHeader: View {
     let extras: [LibraryShortcut]
 
     @State private var showAccountSwitcher = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var width: CGFloat = 0
     @State private var shortcutsWidth: CGFloat = 0
     /// The labeled rows' natural widths, read off `shortcutRulers`.
@@ -61,24 +64,44 @@ struct LibraryAccountHeader: View {
 
     private var isWide: Bool { width >= Self.wideWidth }
 
+    private func activateAccountSwitcher() {
+        if entries.isEmpty { onLogin() } else { showAccountSwitcher = true }
+    }
+
+    /// Compact iOS widths present the switcher as a sheet: forcing a popover
+    /// there (the popover content's compact adaptation) anchored under the
+    /// page-top avatar with the arrow on its bottom edge left no room above
+    /// the anchor, and the tap appeared to do nothing on iPhone.
+    private var presentsSwitcherAsSheet: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.component) {
-            Button {
-                if entries.isEmpty { onLogin() } else { showAccountSwitcher = true }
-            } label: {
+            Button(action: activateAccountSwitcher) {
                 LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
             .accessibilityLabel(entries.isEmpty ? String(localized: "登录 Coda") : String(localized: "切换账号"))
             .accessibilityIdentifier("libraryAvatarSwitcher")
-            .popover(isPresented: $showAccountSwitcher, arrowEdge: .bottom) {
-                AccountSwitcherPopover()
-            }
             VStack(alignment: .leading, spacing: 0) {
-                platformLine
-                Spacer(minLength: 2)
-                nameLine
+                // The platform line and name are part of the same tap target
+                // as the avatars, so the whole identity block switches.
+                Button(action: activateAccountSwitcher) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        platformLine
+                        nameLine
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(entries.isEmpty ? String(localized: "登录 Coda") : String(localized: "切换账号"))
                 Spacer(minLength: 2)
                 shortcuts
             }
@@ -86,6 +109,20 @@ struct LibraryAccountHeader: View {
         }
         .frame(height: Self.height)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .sheet(isPresented: Binding(
+            get: { showAccountSwitcher && presentsSwitcherAsSheet },
+            set: { showAccountSwitcher = $0 }
+        )) {
+            AccountSwitcherPopover(fillsWidth: true)
+                .presentationDetents([.fraction(0.65), .large])
+                .presentationDragIndicator(.visible)
+        }
+        .popover(isPresented: Binding(
+            get: { showAccountSwitcher && !presentsSwitcherAsSheet },
+            set: { showAccountSwitcher = $0 }
+        ), arrowEdge: .top) {
+            AccountSwitcherPopover()
+        }
     }
 
     @ViewBuilder
@@ -130,14 +167,13 @@ struct LibraryAccountHeader: View {
                 .minimumScaleFactor(0.8)
                 .truncationMode(.tail)
         } else {
-            Button(action: onLogin) {
-                Text("登录 Coda")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(Theme.accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .buttonStyle(.plain)
+            // Plain text: the identity block's own button handles the tap
+            // (a nested button here would swallow it).
+            Text("登录 Coda")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Theme.accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
     }
 

@@ -889,6 +889,9 @@ struct AccountDetailsView: View {
 
 /// Shared account/platform toggle list presented from the floating switcher pill (or sidebar).
 struct AccountSwitcherPopover: View {
+    /// Presented as a sheet (compact iOS): fill its width instead of the
+    /// popover's fixed 300pt column.
+    var fillsWidth = false
     @ObservedObject private var accountManager = MusicAccountManager.shared
     @ObservedObject private var aggregateMode = AggregateMode.shared
 
@@ -910,12 +913,14 @@ struct AccountSwitcherPopover: View {
             }
             .padding(12)
         }
-        .frame(width: 300)
-        .frame(maxHeight: 460)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: fillsWidth ? nil : 300)
+        .frame(maxWidth: fillsWidth ? .infinity : nil, maxHeight: fillsWidth ? .infinity : 460)
+        .fixedSize(horizontal: false, vertical: !fillsWidth)
         .tint(Theme.accent)
         .task { await accountManager.refreshMemberships() }
-        .modifier(PopoverOnCompact())
+        // Only popover presentations keep the compact-popover adaptation;
+        // in a sheet it would turn the sheet back into a popover.
+        .modifier(PopoverOnCompact(enabled: !fillsWidth))
     }
 
     private func switcherRow(_ identity: AccountCardIdentity, isOn: Bool, action: @escaping () -> Void) -> some View {
@@ -1152,9 +1157,10 @@ private struct PlatformChip: View {
 
 /// Keeps the account switcher a popover in compact widths (iPad Slide Over/Split View).
 private struct PopoverOnCompact: ViewModifier {
+    var enabled = true
     func body(content: Content) -> some View {
         #if os(iOS)
-        if #available(iOS 16.4, *) { content.presentationCompactAdaptation(.popover) } else { content }
+        if enabled, #available(iOS 16.4, *) { content.presentationCompactAdaptation(.popover) } else { content }
         #else
         content
         #endif
