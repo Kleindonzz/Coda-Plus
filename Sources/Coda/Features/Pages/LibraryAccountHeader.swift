@@ -33,8 +33,9 @@ struct LibraryShortcut: Identifiable {
 
 /// Every signed-in platform at the top of the library at once: the avatars on
 /// the left, the platforms' marks and the first account's name on the right,
-/// then the shortcuts. Tapping the identity cycles to the next account;
-/// long-pressing it opens the account switcher.
+/// then the shortcuts. On iOS tapping the identity cycles to the next
+/// account and long-pressing it opens the account switcher; on macOS the
+/// accounts are shown, not tapped (upstream layout).
 struct LibraryAccountHeader: View {
     typealias Entry = LibraryAccountEntry
 
@@ -49,12 +50,10 @@ struct LibraryAccountHeader: View {
 
     #if os(iOS)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    #endif
     @State private var showAccountSwitcher = false
     /// Set when a long press opens the switcher, so the tap that ends the
     /// same touch does not also cycle the account.
     @State private var suppressNextTap = false
-    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var width: CGFloat = 0
@@ -70,6 +69,8 @@ struct LibraryAccountHeader: View {
     private static let wideWidth: CGFloat = 600
 
     private var isWide: Bool { width >= Self.wideWidth }
+
+    #if os(iOS)
 
     /// Signed in somewhere, even if every platform is currently disabled:
     /// tapping still cycles (and enables), it does not go to login.
@@ -121,14 +122,34 @@ struct LibraryAccountHeader: View {
     /// page-top avatar with the arrow on its bottom edge left no room above
     /// the anchor, and the tap appeared to do nothing on iPhone.
     private var presentsSwitcherAsSheet: Bool {
-        #if os(iOS)
         horizontalSizeClass == .compact
+    }
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        interactiveHeader
         #else
-        false
+        // macOS: upstream header, avatars and name are display only; account
+        // switching stays on the platform capsules and sidebar entries.
+        HStack(alignment: .center, spacing: Theme.Spacing.component) {
+            LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
+            VStack(alignment: .leading, spacing: 0) {
+                platformLine
+                Spacer(minLength: 2)
+                nameLine
+                Spacer(minLength: 2)
+                shortcuts
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .frame(height: Self.height)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         #endif
     }
 
-    var body: some View {
+    #if os(iOS)
+    private var interactiveHeader: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.component) {
             Button(action: tapIdentity) {
                 LibraryAvatarStack(entries: entries, side: Self.height, fansOut: isWide)
@@ -185,6 +206,7 @@ struct LibraryAccountHeader: View {
             AccountSwitcherPopover()
         }
     }
+    #endif
 
     @ViewBuilder
     private var platformLine: some View {
@@ -237,6 +259,7 @@ struct LibraryAccountHeader: View {
                 ))
                 #endif
         } else {
+            #if os(iOS)
             // Plain text: the identity block's own button handles the tap
             // (a nested button here would swallow it).
             Text("登录 Coda")
@@ -244,6 +267,16 @@ struct LibraryAccountHeader: View {
                 .foregroundStyle(Theme.accent)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+            #else
+            Button(action: onLogin) {
+                Text("登录 Coda")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(Theme.accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .buttonStyle(.plain)
+            #endif
         }
     }
 
