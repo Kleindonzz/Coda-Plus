@@ -34,7 +34,7 @@ struct SettingsView: View {
             settingsForm
                 .accessibilityIdentifier("settingsForm")
         }
-        .opaqueSettingsBackground()
+        .settingsPageBackground()
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
     }
 
@@ -83,7 +83,7 @@ struct SettingsPageView: View {
         Group {
             pageContent
         }
-        .opaqueSettingsBackground()
+        .settingsPageBackground()
     }
 
     @ViewBuilder

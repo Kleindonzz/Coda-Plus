@@ -1,5 +1,9 @@
 import SwiftUI
 
+#if os(macOS)
+import AppKit
+#endif
+
 #if os(iOS)
 import PhotosUI
 import UIKit
@@ -186,12 +190,12 @@ extension View {
     /// Settings pages stay opaque over the custom background: the grouped
     /// form already is on iPhone, but on iPad its scroll backdrop is hidden
     /// and the window photo would otherwise show through.
-    func opaqueSettingsBackground() -> some View {
-        modifier(OpaqueSettingsBackground())
+    func settingsPageBackground() -> some View {
+        modifier(SettingsPageBackgroundModifier())
     }
 }
 
-private struct OpaqueSettingsBackground: ViewModifier {
+private struct SettingsPageBackgroundModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
@@ -311,23 +315,61 @@ struct PageBaseBackground: View {
 }
 
 extension View {
-    /// Settings pages stay opaque on Mac too: the grouped form is a custom
+    /// Settings pages are frosted glass on Mac: the grouped form is a custom
     /// scroll view with no backdrop of its own, and the navigation stack
-    /// keeps the previous page underneath, so without this the page below
-    /// shows through the gaps between section cards.
-    func opaqueSettingsBackground() -> some View {
-        modifier(OpaqueSettingsBackground())
+    /// keeps the previous page underneath. The page below shows through
+    /// blurred — present, but its titles are unreadable and never compete
+    /// with the settings text.
+    func settingsPageBackground() -> some View {
+        modifier(SettingsPageBackgroundModifier())
     }
 }
 
-private struct OpaqueSettingsBackground: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
+private struct SettingsPageBackgroundModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
-            Theme.LikedMusic.background(colorScheme)
+            FrostedPageBackground()
                 .ignoresSafeArea(.container)
         }
     }
+}
+
+/// Semi-transparent frosted canvas for pushed macOS pages: a within-window
+/// visual-effect blur over the page underneath, veiled with the theme base
+/// color so foreground text stays crisp while the page below dissolves into
+/// color and shape. Detail pages that draw their own artwork backdrop paint
+/// over this and keep their ambience. Reduce Transparency gets the opaque
+/// base color instead.
+struct FrostedPageBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        ZStack {
+            if reduceTransparency {
+                Theme.LikedMusic.background(colorScheme)
+            } else {
+                WithinWindowBlur()
+                Theme.LikedMusic.background(colorScheme).opacity(0.45)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct WithinWindowBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        // Popover material blurs hard enough that titles underneath become
+        // illegible; within-window blending samples the page below in the
+        // same window rather than the desktop behind it.
+        view.material = .popover
+        view.blendingMode = .withinWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 #endif
