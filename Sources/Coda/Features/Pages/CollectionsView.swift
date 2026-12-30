@@ -222,6 +222,7 @@ struct CollectionsView: View {
                                   cornerRadius: phoneLayout.isEnabled ? 16 : Theme.Radius.cover)
                 }
                 .buttonStyle(.interactiveCard)
+                .homeCoverPlayButton(context: .album(id: item.id, name: item.name), title: item.name)
                 .contextMenu {
                     versionMenu(album) { hit in
                         page.focusedAlbum = album.id
@@ -351,6 +352,7 @@ struct LibrarySectionView: View {
                                     PlaylistCoverCard(playlist: playlist, badge: account.provider,
                                                       badgeLabel: String(localized: "\(playlist.trackCount) 首"))
                                 }.buttonStyle(.interactiveCard)
+                                .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
                             }
                         case .albums:
                             ForEach(account.likedAlbums) { album in
@@ -358,6 +360,7 @@ struct LibrarySectionView: View {
                                     CoverCardBody(coverURL: album.picUrl?.resizedImageURL(384),
                                                   title: album.name, subtitle: album.artistName)
                                 }.buttonStyle(.interactiveCard)
+                                .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
                             }
                         case .artists:
                             ForEach(account.likedArtists) { artist in
