@@ -823,6 +823,14 @@ public struct IOSMainWindow: View {
 
     /// The Safari bottom bar stands in for the tab bar, its mini-player
     /// accessory and the scroll collapse, on iPhone portrait only.
+    /// Floating top capsule instead of the tab roots' large titles,
+    /// on iPhone portrait only, like the Safari bottom bar.
+    private var usesFloatingTopCapsule: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+            && !isPhoneLandscape
+            && settings.topBarStyle == .floatingCapsule
+    }
+
     private var usesSafariBottomBar: Bool {
         UIDevice.current.userInterfaceIdiom == .phone
             && !isPhoneLandscape
@@ -1123,6 +1131,29 @@ public struct IOSMainWindow: View {
                 }
             }
         }
+        .environment(\.topCapsuleActive, usesFloatingTopCapsule)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // Room for the capsule above the root pages' own headers
+            // (the 探索 search row especially); pushed pages keep their bar.
+            if usesFloatingTopCapsule && binding(for: selectedTab).wrappedValue.isEmpty {
+                Color.clear.frame(height: 56)
+            }
+        }
+        .overlay(alignment: .top) {
+            if usesFloatingTopCapsule && binding(for: selectedTab).wrappedValue.isEmpty {
+                FloatingTopCapsule(
+                    selection: selectedTab,
+                    onSelect: { tabSelection.wrappedValue = $0 },
+                    onReselect: handleReselect
+                )
+                .padding(.top, 6)
+                .zIndex(6)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                : .spring(response: 0.34, dampingFraction: 0.82),
+                   value: usesFloatingTopCapsule)
         .modifier(MiniPlayerAccessoryModifier(
             transitionNamespace: nowPlayingTransition,
             // The Safari capsule carries the player itself.

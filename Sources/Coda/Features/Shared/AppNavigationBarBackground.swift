@@ -59,6 +59,10 @@ private struct AppTabRootTitleKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
 
+private struct TopCapsuleActiveKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private struct PhoneLandscapeChromeKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -68,6 +72,12 @@ extension EnvironmentValues {
     var phoneLandscapeChrome: Bool {
         get { self[PhoneLandscapeChromeKey.self] }
         set { self[PhoneLandscapeChromeKey.self] = newValue }
+    }
+
+    /// The floating top capsule replaces the tab roots' large titles.
+    var topCapsuleActive: Bool {
+        get { self[TopCapsuleActiveKey.self] }
+        set { self[TopCapsuleActiveKey.self] = newValue }
     }
 
     var appMainTitleHidden: Bool {
@@ -93,6 +103,7 @@ struct AppTabRootTitleHeader: View {
     /// Space the page already puts between the title and the next row.
     var pageGapBelow: CGFloat = 0
     @Environment(\.appTabRootTitle) private var title
+    @Environment(\.topCapsuleActive) private var topCapsuleActive
     private var phoneLayout = PhonePageLayout()
 
     init(pageGapBelow: CGFloat = 0) {
@@ -116,6 +127,10 @@ struct AppTabRootTitleHeader: View {
                 .padding(.horizontal, phoneLayout.contentInset)
                 .padding(.bottom, Self.gapBelow - pageGapBelow)
                 .allowsHitTesting(false)
+                // Capsule mode: keep the layout space, hide the title
+                // itself; the floating capsule sits in its place.
+                .opacity(topCapsuleActive ? 0 : 1)
+                .accessibilityHidden(topCapsuleActive)
         }
     }
 }

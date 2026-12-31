@@ -249,8 +249,13 @@ private struct GeneralSettingsPage: View {
                             Text(style.displayName).tag(style)
                         }
                     }
+                    Picker("顶部样式", selection: $settings.topBarStyle) {
+                        ForEach(TopBarStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
                 } footer: {
-                    Text("滚动收缩：滚动时底栏收起为推荐与播放条。Safari：左推荐、右音乐库，中间播放胶囊上划进探索、左右滑切歌、点按进播放页。仅竖屏生效。")
+                    Text("滚动收缩：滚动时底栏收起为推荐与播放条。Safari：左推荐、右音乐库，中间播放胶囊上划进探索、左右滑切歌、点按进播放页。顶部样式选「悬浮顶栏胶囊」时，推荐/探索/音乐库顶部改为悬浮液态玻璃胶囊切换，可点按或拖动。仅竖屏生效。")
                 }
             }
             Section {

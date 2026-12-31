@@ -342,6 +342,7 @@ struct SearchView: View {
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
     @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
+    @Environment(\.topCapsuleActive) private var topCapsuleActive
     @Environment(\.pushedDestination) private var pushedDestination
     /// Phone portrait tab root: the 探索/search row sits where the
     /// navigation bar would be, so the bar itself is hidden (below) and
@@ -571,6 +572,11 @@ struct SearchView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(.isHeader)
             .accessibilityHint("回到页面顶部")
+            // Capsule mode: the floating top capsule carries the title;
+            // keep the space so the search field does not jump.
+            .opacity(topCapsuleActive ? 0 : 1)
+            .allowsHitTesting(!topCapsuleActive)
+            .accessibilityHidden(topCapsuleActive)
             glassSearchField
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)

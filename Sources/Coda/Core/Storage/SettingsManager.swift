@@ -132,6 +132,22 @@ enum BottomBarStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// The iPhone portrait top chrome of the three tab roots: the official
+/// large titles, or a floating liquid-glass capsule switching 推荐/探索/音乐库.
+enum TopBarStyle: String, CaseIterable, Identifiable {
+    case official
+    case floatingCapsule
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .official: return String(localized: "官方样式")
+        case .floatingCapsule: return String(localized: "悬浮顶栏胶囊")
+        }
+    }
+}
+
 /// When opening the app resumes the song that was left paused.
 enum AutoPlayMode: String, CaseIterable, Identifiable, Sendable {
     /// Never resume on its own.
@@ -324,6 +340,7 @@ final class SettingsManager: ObservableObject {
         static let shakeToRotate = "settings.shakeToRotate"
         static let bottomBarStyle = "settings.bottomBarStyle"
         static let lyricsAutoFullscreen = "settings.lyricsAutoFullscreen"
+        static let topBarStyle = "settings.topBarStyle"
         #endif
         #if os(macOS)
         static let systemNowPlaying = "settings.systemNowPlayingEnabled"
@@ -598,6 +615,11 @@ final class SettingsManager: ObservableObject {
     @Published var lyricsAutoFullscreen: Bool {
         didSet { RunLog.setting("歌词自动全屏", oldValue, lyricsAutoFullscreen); UserDefaults.standard.set(lyricsAutoFullscreen, forKey: Keys.lyricsAutoFullscreen) }
     }
+
+    /// iPhone portrait top style; official large titles until chosen otherwise.
+    @Published var topBarStyle: TopBarStyle {
+        didSet { RunLog.setting("顶部样式", oldValue, topBarStyle); UserDefaults.standard.set(topBarStyle.rawValue, forKey: Keys.topBarStyle) }
+    }
     #endif
 
     #if os(macOS)
@@ -696,6 +718,8 @@ final class SettingsManager: ObservableObject {
         bottomBarStyle = defaults.string(forKey: Keys.bottomBarStyle)
             .flatMap(BottomBarStyle.init) ?? .scrollCollapse
         lyricsAutoFullscreen = defaults.object(forKey: Keys.lyricsAutoFullscreen) as? Bool ?? true
+        topBarStyle = defaults.string(forKey: Keys.topBarStyle)
+            .flatMap(TopBarStyle.init) ?? .official
         #endif
         #if os(macOS)
         systemNowPlayingEnabled = defaults.object(forKey: Keys.systemNowPlaying) as? Bool ?? true

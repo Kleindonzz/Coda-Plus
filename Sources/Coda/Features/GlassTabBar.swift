@@ -1176,3 +1176,111 @@ private struct MiniPlayerZoomSource: ViewModifier {
         #endif
     }
 }
+
+#if os(iOS)
+/// Floating liquid-glass top capsule switching 推荐/探索/音乐库, replacing
+/// the tab roots' large titles when 顶部样式 is 悬浮顶栏胶囊. The selected
+/// segment is a glass slider that springs between segments, follows a drag
+/// and snaps on release; pressing squashes the capsule slightly and it
+/// springs back, after the iOS 27 Liquid Glass behaviour.
+struct FloatingTopCapsule: View {
+    let selection: IOSTab
+    let onSelect: (IOSTab) -> Void
+    let onReselect: (IOSTab) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dragOffset: CGFloat = 0
+    @State private var dragging = false
+    @State private var pressed = false
+
+    private static let segmentWidth: CGFloat = 88
+    private static let height: CGFloat = 48
+    private static let inset: CGFloat = 4
+    private var tabs: [IOSTab] { IOSTab.barItems.map(\.tab) }
+    private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
+    private var sliderX: CGFloat {
+        let base = CGFloat(selectedIndex) * Self.segmentWidth
+        return min(max(base + dragOffset, 0), CGFloat(tabs.count - 1) * Self.segmentWidth)
+    }
+    private var spring: Animation? {
+        reduceMotion ? .easeOut(duration: 0.15)
+                     : .spring(response: 0.34, dampingFraction: 0.78)
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            // Selected-segment glass slider.
+            Capsule()
+                .fill(.white.opacity(0.22))
+                .overlay {
+                    Capsule().stroke(
+                        LinearGradient(colors: [.white.opacity(0.75), .white.opacity(0.12),
+                                                .white.opacity(0.45)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1)
+                }
+                .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
+                .offset(x: Self.inset + sliderX)
+                .animation(dragging ? nil : spring, value: sliderX)
+                .allowsHitTesting(false)
+            HStack(spacing: 0) {
+                ForEach(IOSTab.barItems, id: \.tab) { item in
+                    segment(item)
+                }
+            }
+            .padding(Self.inset)
+        }
+        .frame(width: Self.segmentWidth * CGFloat(tabs.count) + Self.inset * 2,
+               height: Self.height)
+        .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
+        .contentShape(Capsule())
+        .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+        .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                : .spring(response: 0.30, dampingFraction: 0.55),
+                   value: pressed)
+        .gesture(dragGesture)
+        .blocksTouchPassThrough(in: Capsule())
+        .accessibilityElement(children: .contain)
+    }
+
+    private func segment(_ item: GlassTabBar.Item) -> some View {
+        let isSelected = item.tab == selection
+        return Button {
+            if isSelected { onReselect(item.tab) } else { onSelect(item.tab) }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(item.title)
+                    .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? AnyShapeStyle(.primary)
+                                        : AnyShapeStyle(.secondary))
+            .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .animation(spring, value: isSelected)
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                dragging = true
+                pressed = true
+                dragOffset = value.translation.width
+            }
+            .onEnded { value in
+                dragging = false
+                pressed = false
+                let target = Int((sliderX / Self.segmentWidth).rounded())
+                dragOffset = 0
+                let tab = tabs[min(max(target, 0), tabs.count - 1)]
+                if tab != selection { onSelect(tab) }
+            }
+    }
+}
+#endif
