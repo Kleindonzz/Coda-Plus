@@ -152,6 +152,8 @@ struct PluginsView: View {
                                 }
                         } label: {
                             PluginRow(plugin: plugin)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         .captureFrostedBackdropOnTap()
                     }
@@ -178,6 +180,8 @@ struct PluginsView: View {
                             }
                     } label: {
                         Label("插件源", systemImage: "tray.full")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .captureFrostedBackdropOnTap()
                     if flow.isWorking { ProgressView("正在读取插件…") }

@@ -124,6 +124,10 @@ struct SettingsPageLink<Status: View>: View {
                 Spacer()
                 status.foregroundStyle(.secondary)
             }
+            // Whole row tappable, label text included: without an explicit
+            // hit shape the link only answers on part of the row.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .captureFrostedBackdropOnTap()
         .pageFormNavigationRow()

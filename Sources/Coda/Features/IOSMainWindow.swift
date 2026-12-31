@@ -1132,13 +1132,11 @@ public struct IOSMainWindow: View {
             }
         }
         .environment(\.topCapsuleActive, usesFloatingTopCapsule)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            // Room for the capsule above the root pages' own headers
-            // (the 探索 search row especially); pushed pages keep their bar.
-            if usesFloatingTopCapsule && binding(for: selectedTab).wrappedValue.isEmpty {
-                Color.clear.frame(height: 56)
-            }
-        }
+        // No top safe-area band for the capsule: a reserved empty strip
+        // left only flat background under the glass, so it read as a solid
+        // pill with no refraction. Root pages reserve their own header
+        // room instead （探索 search row shifts down, tab titles keep their
+        // space), and scrolled content passes under the capsule.
         .overlay(alignment: .top) {
             if usesFloatingTopCapsule && binding(for: selectedTab).wrappedValue.isEmpty {
                 FloatingTopCapsule(

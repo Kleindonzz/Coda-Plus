@@ -507,6 +507,7 @@ struct SearchView: View {
                              : hidesNavigationBarForHeader
                                 ? exploreHeaderTopPadding + 48
                                     + AppTabRootTitleHeader.gapBelow - Theme.Spacing.component
+                                    + (topCapsuleActive ? 56 : 0)
                                 : Theme.Spacing.small + 48 + AppTabRootTitleHeader.gapBelow)
             }
             .overlay(alignment: .top) { exploreStickyHeader }
@@ -587,7 +588,11 @@ struct SearchView: View {
         // symmetric. The top padding above still lands the 探索 text
         // on the same line as the other tab roots' titles.
         .padding(.horizontal, phoneLayout.contentInset)
-        .padding(.top, exploreHeaderTopPadding)
+        // Capsule mode: the floating top capsule sits above this row, so
+        // the search row (and the content padding above) shift down by
+        // the capsule's height instead of hiding under it.
+        .padding(.top, exploreHeaderTopPadding
+                 + (topCapsuleActive && hidesNavigationBarForHeader ? 56 : 0))
         // No upward offset into the navigation bar row: an offset row
         // sits outside the scroll view's bounds, hit testing stops at
         // those bounds, and the transparent system bar above it takes

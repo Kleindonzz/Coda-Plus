@@ -1211,11 +1211,18 @@ struct FloatingTopCapsule: View {
         ZStack(alignment: .leading) {
             // Selected-segment glass slider.
             Capsule()
-                .fill(.white.opacity(0.22))
+                // Barely-there fill: the capsule's own Liquid Glass does
+                // the refracting, a heavier white fill read as solid.
+                .fill(.white.opacity(0.13))
+                .overlay {
+                    Capsule().fill(LinearGradient(
+                        colors: [.white.opacity(0.28), .white.opacity(0.02)],
+                        startPoint: .top, endPoint: .bottom))
+                }
                 .overlay {
                     Capsule().stroke(
-                        LinearGradient(colors: [.white.opacity(0.75), .white.opacity(0.12),
-                                                .white.opacity(0.45)],
+                        LinearGradient(colors: [.white.opacity(0.9), .white.opacity(0.15),
+                                                .white.opacity(0.55)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing),
                         lineWidth: 1)
                 }

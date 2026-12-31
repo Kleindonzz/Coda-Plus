@@ -125,6 +125,11 @@ struct AppTabRootTitleHeader: View {
                 .anchorPreference(key: AppTabRootTitleBoundsKey.self, value: .bounds) { $0 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, phoneLayout.contentInset)
+                // Capsule mode: the 48pt floating capsule is taller than
+                // the title line it replaces; reserve the difference so
+                // the first content row clears it at rest, while scrolled
+                // content still passes under the glass.
+                .padding(.top, topCapsuleActive ? 14 : 0)
                 .padding(.bottom, Self.gapBelow - pageGapBelow)
                 .allowsHitTesting(false)
                 // Capsule mode: keep the layout space, hide the title
