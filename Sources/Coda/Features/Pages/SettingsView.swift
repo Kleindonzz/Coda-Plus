@@ -9,6 +9,7 @@ enum SettingsPage: Hashable {
     case shortcuts
     #endif
     case autoMix
+    case lyrics
     case customSources
     case plugins
     case storage
@@ -49,6 +50,7 @@ struct SettingsView: View {
                 #else
                 SettingsPageLink(page: .general, title: "通用", systemImage: "gearshape")
                 #endif
+                SettingsPageLink(page: .lyrics, title: "歌词", systemImage: "quote.bubble")
                 AutoMixSettingsLink()
             }
 
@@ -94,6 +96,7 @@ struct SettingsPageView: View {
         case .shortcuts: ShortcutSettingsView()
         #endif
         case .autoMix: AutoMixSettingsPage()
+        case .lyrics: LyricsSettingsPage()
         case .customSources: CustomSourcesSettingsPage()
         case .plugins: PluginsView()
         case .storage: StorageSettingsPage()
@@ -216,16 +219,7 @@ private struct GeneralSettingsPage: View {
                 Text("控制推入页面透出上一级页面的模糊程度与不透明度，拖动立即生效；系统开启「降低透明度」时页面保持不透明。")
             }
             Section {
-                Toggle("桌面歌词", isOn: $settings.showDesktopLyrics)
-                if settings.showDesktopLyrics {
-                    Toggle("桌面歌词水平居中", isOn: $settings.desktopLyricsCentered)
-                }
-            } footer: {
-                Text("在屏幕上悬浮显示当前歌词，可拖动调整位置")
-            }
-            Section {
                 Toggle("系统歌曲播放通知栏", isOn: $settings.systemNowPlayingEnabled)
-                Toggle("底栏歌词", isOn: $settings.showBottomBarLyrics)
                 Toggle("相似推荐续播", isOn: $settings.similarAutoPlayEnabled)
                 autoPlayPicker
             } header: {
@@ -274,7 +268,6 @@ private struct GeneralSettingsPage: View {
                 Text("竖屏时作为页面背景，横屏恢复系统底色；浅色与深色共用同一张图片，设置页保持不透明。")
             }
             Section {
-                toggle("底栏歌词", detail: "在底部播放条的歌手名位置显示当前歌词行", isOn: $settings.showBottomBarLyrics)
                 toggle("相似推荐续播", detail: "待播清单没有下一首时，自动添加与当前歌曲相似的推荐继续播放", isOn: $settings.similarAutoPlayEnabled)
                 autoPlayPicker
             } header: {
@@ -347,6 +340,64 @@ private struct GeneralSettingsPage: View {
         .accessibilityHint(detail)
     }
     #endif
+}
+
+/// All lyrics options in one place: the iOS auto-fullscreen switch, what
+/// the lyrics page shows, and the bottom-bar / desktop lyric lines.
+private struct LyricsSettingsPage: View {
+    @EnvironmentObject private var settings: SettingsManager
+
+    var body: some View {
+        SettingsPageForm {
+            #if os(iOS)
+            Section {
+                toggle("歌词自动全屏", detail: "歌词页播放中无操作 3 秒后自动收起播放控件，歌词占满全屏；关掉后控件常显", isOn: $settings.lyricsAutoFullscreen)
+            } header: {
+                Text("歌词页")
+            } footer: {
+                Text("关掉后仍可点按歌词空白处或滑动浏览歌词手动收起控件，再点按恢复。")
+            }
+            #endif
+            Section {
+                toggle("歌词翻译", detail: "在歌词行下方显示翻译（歌词带翻译时）", isOn: $settings.showLyricsTranslation)
+                Picker("日语歌词注音", selection: $settings.lyricsAnnotation) {
+                    Text(LyricsAnnotation.off.displayName).tag(LyricsAnnotation.off)
+                    Text(LyricsAnnotation.romaji.displayName).tag(LyricsAnnotation.romaji)
+                }
+            } header: {
+                Text("显示")
+            }
+            Section {
+                toggle("底栏歌词", detail: "在底部播放条的歌手名位置显示当前歌词行", isOn: $settings.showBottomBarLyrics)
+                #if os(macOS)
+                Toggle("桌面歌词", isOn: $settings.showDesktopLyrics)
+                if settings.showDesktopLyrics {
+                    Toggle("桌面歌词水平居中", isOn: $settings.desktopLyricsCentered)
+                }
+                #endif
+            } header: {
+                Text("其他位置")
+            } footer: {
+                #if os(macOS)
+                Text("桌面歌词在屏幕上悬浮显示当前歌词，可拖动调整位置。")
+                #endif
+            }
+        }
+        .settingsPageTitle("歌词")
+    }
+
+    private func toggle(_ title: LocalizedStringKey, detail: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                Text(title)
+                Text(detail)
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityHint(detail)
+    }
 }
 
 private struct AutoMixSettingsPage: View {

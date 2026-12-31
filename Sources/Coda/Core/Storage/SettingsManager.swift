@@ -323,6 +323,7 @@ final class SettingsManager: ObservableObject {
         static let mixWithOtherApps = "settings.mixWithOtherApps"
         static let shakeToRotate = "settings.shakeToRotate"
         static let bottomBarStyle = "settings.bottomBarStyle"
+        static let lyricsAutoFullscreen = "settings.lyricsAutoFullscreen"
         #endif
         #if os(macOS)
         static let systemNowPlaying = "settings.systemNowPlayingEnabled"
@@ -590,6 +591,13 @@ final class SettingsManager: ObservableObject {
     @Published var bottomBarStyle: BottomBarStyle {
         didSet { RunLog.setting("底栏样式", oldValue, bottomBarStyle); UserDefaults.standard.set(bottomBarStyle.rawValue, forKey: Keys.bottomBarStyle) }
     }
+
+    /// Lyrics page controls fade out after 3s idle while playing, leaving
+    /// full-screen lyrics. On until chosen otherwise, as before the switch
+    /// existed; off keeps the controls shown (tap/scroll hiding still works).
+    @Published var lyricsAutoFullscreen: Bool {
+        didSet { RunLog.setting("歌词自动全屏", oldValue, lyricsAutoFullscreen); UserDefaults.standard.set(lyricsAutoFullscreen, forKey: Keys.lyricsAutoFullscreen) }
+    }
     #endif
 
     #if os(macOS)
@@ -687,6 +695,7 @@ final class SettingsManager: ObservableObject {
         shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
         bottomBarStyle = defaults.string(forKey: Keys.bottomBarStyle)
             .flatMap(BottomBarStyle.init) ?? .scrollCollapse
+        lyricsAutoFullscreen = defaults.object(forKey: Keys.lyricsAutoFullscreen) as? Bool ?? true
         #endif
         #if os(macOS)
         systemNowPlayingEnabled = defaults.object(forKey: Keys.systemNowPlaying) as? Bool ?? true

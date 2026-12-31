@@ -464,12 +464,18 @@ struct NowPlayingView: View {
             .onChange(of: player.currentTrack?.id) { _ in restartPortraitControlsIdleTimer() }
             .onChange(of: player.isPlaying) { _ in registerPortraitControlsActivity() }
             .onChange(of: playerVoiceOverEnabled) { _ in registerPortraitControlsActivity() }
+            .onChange(of: settings.lyricsAutoFullscreen) { autoFullscreen in
+                // Switching it off reveals collapsed controls at once;
+                // switching it on starts a fresh idle interval.
+                if autoFullscreen { restartPortraitControlsIdleTimer() } else { registerPortraitControlsActivity() }
+            }
             .task(id: portraitControlsActivityGeneration) {
-                guard !showsArtwork, player.isPlaying, usesPortraitLyricsInterface, !portraitControlsCollapsed,
+                guard settings.lyricsAutoFullscreen, !showsArtwork, player.isPlaying,
+                      usesPortraitLyricsInterface, !portraitControlsCollapsed,
                       !playerVoiceOverEnabled, !portraitControlsInteractionActive else { return }
                 do { try await Task.sleep(for: .seconds(3)) }
                 catch { return }
-                guard !Task.isCancelled, usesPortraitLyricsInterface else { return }
+                guard !Task.isCancelled, settings.lyricsAutoFullscreen, usesPortraitLyricsInterface else { return }
                 setPortraitControlsVisible(false)
             }
     }
