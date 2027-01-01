@@ -292,7 +292,7 @@ extension View {
 /// Plays a playlist or album straight from its cover, reusing the same
 /// context playback as the detail pages (queue, source, recents). When this
 /// card is the current context the button toggles pause instead.
-private struct HomeCoverPlayButton: View {
+struct HomeCoverPlayButton: View {
     let title: String
     let isCurrent: (PlayerService) -> Bool
     let play: () -> Void

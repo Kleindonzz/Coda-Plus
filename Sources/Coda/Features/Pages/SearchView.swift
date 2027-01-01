@@ -888,7 +888,7 @@ private struct SearchTabPicker: View {
 /// segment selects it; dragging horizontally pulls the pill along with the
 /// finger (slightly squashed, liquid-style) and it snaps to the nearest
 /// segment on release. Vertical drags are left to the page scroll.
-private struct LiquidGlassSegmentedControl<Value: Hashable>: View {
+struct LiquidGlassSegmentedControl<Value: Hashable>: View {
     struct Option: Identifiable {
         let value: Value
         let title: Text
