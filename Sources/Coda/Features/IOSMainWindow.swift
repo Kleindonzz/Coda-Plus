@@ -418,6 +418,8 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     /// Progress a dismissing progress-drag released at, for `close()`.
     private var pendingCloseProgress: CGFloat?
     private var dragStart: CGFloat = 0
+    /// Finger-driven morph progress while progress-dragging.
+    private var dragProgress: CGFloat = 1
     /// Scheme 5 interruption state: a close can be grabbed or
     /// reversed at any point, and an open can be grabbed mid-flight.
     /// `closeGeneration` invalidates a hand-off already in flight
@@ -578,7 +580,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         } else if let releasedProgress {
             start = releasedProgress
         } else {
-            start = dragProgress(of: surface, distance: surface.transform.ty)
+            start = progress(forDragDistance: surface, distance: surface.transform.ty)
         }
         startMorph(from: start, target: 0) { [weak self] in
             self?.finishClose(fade: false)
@@ -888,7 +890,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     /// Pull distance -> morph progress: a threshold pull
     /// already carries the page a visible stretch toward the
     /// capsule, and release continues from the same progress.
-    private func dragProgress(of surface: UIView, distance: CGFloat) -> CGFloat {
+    private func progress(forDragDistance surface: UIView, distance: CGFloat) -> CGFloat {
         min(1, max(0, 1 - max(0, distance) / max(1, surface.bounds.height)))
     }
 
@@ -943,6 +945,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             return pan.location(in: window).y > window.bounds.height * 0.45
         }
         guard velocity.y > abs(velocity.x) else { return false }
+        // Pull-down-to-dismiss only on the artwork (cover) page:
+        // on lyrics/queue/comments pages a downward drag browses
+        // lyrics or scrolls the list and must not close the player.
+        guard NowPlayingMorphState.shared.artworkPageVisible else { return false }
         // Pulling down on the cover itself also closes (Apple Music):
         // vertical-dominant drags starting on the real cover frame
         // begin here; horizontal-dominant drags never reach this
@@ -1039,7 +1045,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 ) {
                     // Hand over the exact staged progress; the
                     // fixed spring continues from rest.
-                    pendingCloseProgress = dragProgress(of: surface, distance: distance)
+                    pendingCloseProgress = progress(forDragDistance: surface, distance: distance)
                     requestDismiss()
                 } else {
                     springBack(surface)

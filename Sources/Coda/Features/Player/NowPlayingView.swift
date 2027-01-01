@@ -165,7 +165,11 @@ struct NowPlayingView: View {
         }
         #endif
         #if os(iOS)
-        .onAppear { restoreLockedQueuePanel() }
+        .onAppear {
+            restoreLockedQueuePanel()
+            morphState.artworkPageVisible = portraitShowsArtwork
+        }
+        .onChange(of: portraitShowsArtwork) { morphState.artworkPageVisible = $0 }
         .onChange(of: player.showNowPlaying) { presented in
             if presented {
                 closeRequested = false

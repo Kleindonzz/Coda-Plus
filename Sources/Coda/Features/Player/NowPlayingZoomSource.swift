@@ -141,5 +141,8 @@ struct NowPlayingAnchorReporter: ViewModifier {
 final class NowPlayingMorphState: ObservableObject {
     static let shared = NowPlayingMorphState()
     @Published var isMorphing = false
+    /// True while the artwork (cover) page is showing; the
+    /// pull-down-to-dismiss drag only begins there.
+    var artworkPageVisible = true
     private init() {}
 }
