@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// Player bars currently on screen, in SwiftUI global coordinates (top-left
@@ -51,4 +52,86 @@ struct NowPlayingZoomSourceReporter: ViewModifier {
             }
         )
     }
+}
+
+/// Real layout frames for the Apple Music-style player morph: the mini
+/// capsule's cover and the player page's cover, reported from layout
+/// (never guessed from ratios). The morph's anchor cover flies between
+/// exactly these two frames in both directions.
+@MainActor
+enum NowPlayingMorphAnchor {
+    enum Kind { case capsuleCover, pageCover }
+
+    private static var entries: [Kind: [UUID: (frame: CGRect, order: Int)]] = [:]
+    /// Last reported frame per kind, kept after the reporter disappears:
+    /// opening the player needs the page cover frame before the page has
+    /// mounted again. Layout is identical across presentations; the
+    /// bounds check in `frame` rejects a stale frame after rotation.
+    private static var lastFrames: [Kind: CGRect] = [:]
+    private static var counter = 0
+
+    static func update(_ kind: Kind, id: UUID, frame: CGRect) {
+        guard frame.width > 1, frame.height > 1,
+              frame.minX.isFinite, frame.minY.isFinite else {
+            entries[kind]?[id] = nil
+            return
+        }
+        counter += 1
+        entries[kind, default: [:]][id] = (frame, counter)
+        lastFrames[kind] = frame
+    }
+
+    static func remove(_ kind: Kind, id: UUID) { entries[kind]?[id] = nil }
+
+    static func frame(_ kind: Kind, within bounds: CGRect) -> CGRect? {
+        if let live = entries[kind]?.values
+            .filter({ bounds.intersects($0.frame) })
+            .max(by: { $0.order < $1.order })?.frame {
+            return live
+        }
+        guard let last = lastFrames[kind], bounds.intersects(last),
+              last.width < bounds.width else { return nil }
+        return last
+    }
+}
+
+struct NowPlayingAnchorReporter: ViewModifier {
+    let kind: NowPlayingMorphAnchor.Kind
+    var enabled: Bool = true
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content.background(
+            GeometryReader { proxy in
+                let frame = proxy.frame(in: .global)
+                Color.clear
+                    .onAppear {
+                        if enabled { NowPlayingMorphAnchor.update(kind, id: id, frame: frame) }
+                    }
+                    .onChange(of: frame) { newFrame in
+                        if enabled {
+                            NowPlayingMorphAnchor.update(kind, id: id, frame: newFrame)
+                        }
+                    }
+                    .onChange(of: enabled) { isEnabled in
+                        if isEnabled {
+                            NowPlayingMorphAnchor.update(kind, id: id, frame: frame)
+                        } else {
+                            NowPlayingMorphAnchor.remove(kind, id: id)
+                        }
+                    }
+                    .onDisappear { NowPlayingMorphAnchor.remove(kind, id: id) }
+            }
+        )
+    }
+}
+
+/// True while the morph anchor cover is on screen: the player page hides
+/// its own cover (and title row) so the anchor is the only copy — no
+/// double cover, no double title.
+@MainActor
+final class NowPlayingMorphState: ObservableObject {
+    static let shared = NowPlayingMorphState()
+    @Published var isMorphing = false
+    private init() {}
 }

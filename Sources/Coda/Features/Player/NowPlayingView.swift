@@ -62,6 +62,7 @@ struct NowPlayingView: View {
     @State private var loadedArtwork = CachedImageState()
     @State private var loadedArtworkColors: ArtworkColors = .fallback
     @StateObject private var motionCover = MotionCoverModel()
+    @ObservedObject private var morphState = NowPlayingMorphState.shared
     @State private var portraitLyricsEntrancePresented = true
     @State private var portraitLyricsEntranceStartedAt: ContinuousClock.Instant?
     @State private var portraitLyricsExitStartedAt: ContinuousClock.Instant?
@@ -416,6 +417,10 @@ struct NowPlayingView: View {
                 onAddToPlaylist: togglePlaylistPanel
             )
             .frame(maxWidth: .infinity)
+            #if os(iOS)
+            // The morph anchor carries cover + title; hide the page copy.
+            .opacity(morphState.isMorphing ? 0 : 1)
+            #endif
         }
         .frame(width: width)
         .frame(minHeight: max(72, iPadMetadataHeight))
@@ -679,6 +684,7 @@ struct NowPlayingView: View {
                     onAddToPlaylist: togglePlaylistPanel
                 )
                 .frame(width: controlsWidth, alignment: .leading)
+                .opacity(morphState.isMorphing ? 0 : 1)
                 .frame(minHeight: iPadMetadataHeight)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 20)
@@ -758,7 +764,8 @@ struct NowPlayingView: View {
                        value: player.isPlaying)
             // The motion cover takes over the page; the still cover comes
             // back as it travels to the lyrics header.
-            .opacity(expanded && motionReady ? 0 : 1)
+            .modifier(NowPlayingAnchorReporter(kind: .pageCover))
+            .opacity(morphState.isMorphing || (expanded && motionReady) ? 0 : 1)
             .animation(.easeInOut(duration: 0.35), value: expanded && motionReady)
             .allowsHitTesting(true)
             .accessibilityLabel("专辑封面")

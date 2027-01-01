@@ -3,11 +3,12 @@ import SwiftUI
 import UIKit
 
 /// The now-playing artwork card: a horizontal swipe skips tracks (left for
-/// the next song, right for the previous one). There is no tap action, and
-/// no downward swipe either: closing the player is a pull begun in the top
-/// trigger region only (see `IOSNowPlayingPresentation`), so a downward
-/// drag on the cover in the middle of the page cannot dismiss it by
-/// accident. The card follows the finger, flies out on a committed skip
+/// the next song, right for the previous one). There is no tap action.
+/// A downward drag on the cover closes the player like a pull anywhere
+/// else on the page (Apple Music): this recognizer only begins on a
+/// horizontal-dominant drag, and the presentation's own pan begins on a
+/// vertical-dominant drag starting on the cover frame, so the two never
+/// fight over the same touch. The card follows the finger, flies out on a committed skip
 /// and the new song's card slides in from the other side.
 ///
 /// The gesture is a UIKit pan recognizer rather than a SwiftUI
@@ -100,8 +101,9 @@ struct NowPlayingArtworkSwipe<Content: View>: View {
 }
 
 /// Horizontal-skip pan recognizer over the artwork card. No tap
-/// recognizer: tapping the cover does nothing, and a downward drag never
-/// begins here, so it cannot close the player from the cover.
+/// recognizer: tapping the cover does nothing; a vertical-dominant
+/// downward drag never begins here and reaches the presentation's
+/// close drag instead.
 private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
     var isEnabled: Bool
     var swipesTracks: Bool
