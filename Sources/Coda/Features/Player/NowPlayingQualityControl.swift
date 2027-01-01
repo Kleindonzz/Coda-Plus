@@ -270,7 +270,7 @@ struct NowPlayingQualityControl: View {
                     .font(.system(size: optionFontSize - 1, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(Color(red: 0.96, green: 0.80, blue: 0.45))
+            .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .padding(.top, 16)
             .padding(.bottom, 12)
