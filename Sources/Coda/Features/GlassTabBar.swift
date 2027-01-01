@@ -354,19 +354,18 @@ struct GlassTabBar: View {
         }
     }
 
-    /// Outer rail: a faint transparent fill, NOT material. A material
+    /// Outer rail: fully transparent, NOT material. A material
     /// rail blurs the page first, leaving the lens nothing sharp to
     /// refract — on device the pressed lens showed no distortion at
-    /// all. The fill only lifts the labels off busy content; the rim
-    /// and shadow carry the edge. Reduce Transparency turns it opaque.
+    /// all. No fill at all (user direction: fully transparent liquid
+    /// glass); the rim and shadow carry the edge. Reduce
+    /// Transparency turns it opaque.
     private var rail: some View {
         Group {
             if reduceTransparency {
                 Capsule().fill(Platform.windowBackgroundColor)
             } else {
-                Capsule().fill(colorScheme == .dark
-                               ? Color.black.opacity(0.22)
-                               : Color.white.opacity(0.22))
+                Capsule().fill(.clear)
             }
         }
         .overlay {
@@ -575,12 +574,12 @@ struct TabBarItemLabel: View {
                     .lineLimit(1)
             }
         }
-        // Selected label dark gray, matching the top capsule
-        // (light gray in dark mode); unselected secondary.
+        // Selected label near-black, matching the top capsule
+        // (near white in dark mode); unselected secondary.
         .foregroundStyle(isSelected
                          ? AnyShapeStyle(colorScheme == .dark
-                                         ? Color(white: 0.85)
-                                         : Color(white: 0.25))
+                                         ? Color(white: 0.92)
+                                         : Color(white: 0.08))
                          : AnyShapeStyle(Color.secondary))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -1359,16 +1358,19 @@ private struct MiniPlayerZoomSource: ViewModifier {
 
 /// The single selection lens surface shared by the top capsule and the
 /// bottom bar. No tint at all: an accent tint covered the pill in red
-/// on device and killed the refraction. At rest it is untinted
-/// `.regular` glass; while pressed it switches to `.clear` glass so
+/// on device and killed the refraction. It is untinted `.clear`
+/// glass at rest and while pressed alike, so
 /// the labels and page content under it stay sharp in the middle and
 /// distort at the rim — the magnifying-lens look of the system tab
-/// bar. `.regular` while pressed frosts everything under it, which
-/// read as no lens at all. Before OS 26 there is no refraction to
-/// had, so the surface is a faint fill plus the rim the caller draws;
-/// it sits above the labels, so a material here would blur the text.
+/// bar. `.regular` frosts everything under it, which read as no
+/// lens at all, so the pill is `.clear` at rest and pressed alike
+/// (user direction: fully transparent liquid glass); only Reduce
+/// Transparency falls back to `.regular`. Before OS 26 there is no
+/// refraction to be had, so the surface is transparent plus the rim
+/// the caller draws; it sits above the labels, so a material here
+/// would blur the text.
 private struct LensGlassSurface: ViewModifier {
-    /// Finger down: clear lens. At rest: regular glass pill.
+    /// Finger down or at rest: clear glass either way.
     let lensActive: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -1378,9 +1380,9 @@ private struct LensGlassSurface: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             content.glassEffect(
-                lensActive && !reduceTransparency
-                    ? .clear.interactive()
-                    : .regular.interactive(),
+                reduceTransparency
+                    ? .regular.interactive()
+                    : .clear.interactive(),
                 in: Capsule())
         } else {
             legacy(content)
@@ -1394,9 +1396,7 @@ private struct LensGlassSurface: ViewModifier {
         content.background {
             Capsule().fill(reduceTransparency
                            ? Platform.windowBackgroundColor
-                           : (colorScheme == .dark
-                              ? Color.black.opacity(0.18)
-                              : Color.white.opacity(0.22)))
+                           : Color.clear)
         }
     }
 }
@@ -1592,21 +1592,19 @@ struct FloatingTopCapsule: View {
         }
     }
 
-    /// Outer rail: a faint transparent fill, NOT material and NOT
-    /// glass. The km pattern's material rail blurred the page first,
+    /// Outer rail: fully transparent, NOT material and NOT glass.
+    /// The km pattern's material rail blurred the page first,
     /// leaving the lens nothing sharp to refract — on device the
     /// pressed lens showed no distortion at all, and a glass rail
-    /// would mute the lens the same way. The fill only lifts the
-    /// labels off busy content; rim and shadow carry the edge.
-    /// Reduce Transparency turns it opaque.
+    /// would mute the lens the same way. No fill at all (user
+    /// direction: fully transparent liquid glass); rim and shadow
+    /// carry the edge. Reduce Transparency turns it opaque.
     private var rail: some View {
         Group {
             if reduceTransparency {
                 Capsule().fill(Platform.windowBackgroundColor)
             } else {
-                Capsule().fill(colorScheme == .dark
-                               ? Color.black.opacity(0.22)
-                               : Color.white.opacity(0.22))
+                Capsule().fill(.clear)
             }
         }
         .frame(width: capsuleWidth, height: Self.height)
@@ -1667,12 +1665,14 @@ struct FloatingTopCapsule: View {
                               weight: isPreview ? .bold : .medium))
                 .lineLimit(1)
         }
-        // Selected label is dark gray per user direction (light gray
-        // in dark mode so it stays readable); unselected secondary.
+        // Selected label near-black bold per user direction (near
+        // white in dark mode so it stays readable); unselected
+        // secondary. The glass is fully transparent, so the label
+        // contrast carries the selection.
         .foregroundStyle(isPreview
                          ? AnyShapeStyle(colorScheme == .dark
-                                         ? Color(white: 0.85)
-                                         : Color(white: 0.25))
+                                         ? Color(white: 0.92)
+                                         : Color(white: 0.08))
                          : AnyShapeStyle(Color.secondary))
         .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
         .scaleEffect(reduceMotion ? 1
