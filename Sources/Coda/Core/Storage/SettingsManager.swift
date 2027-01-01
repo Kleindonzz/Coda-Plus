@@ -50,6 +50,7 @@ enum DownloadQuality: String, CaseIterable, Identifiable {
     case exhigh
     case lossless
     case hires
+    case jyeffect
     case master
 
     var id: String { rawValue }
@@ -63,6 +64,7 @@ enum DownloadQuality: String, CaseIterable, Identifiable {
         case .exhigh: return .exhigh
         case .lossless: return .lossless
         case .hires: return .hires
+        case .jyeffect: return .jyeffect
         case .master: return .jymaster
         }
     }
@@ -241,7 +243,7 @@ enum PlaybackSourceMode: String, CaseIterable, Identifiable, Sendable {
 /// One stop on the expected-quality slider. Spatial audio is a separate
 /// switch, since it is a different mix rather than a higher tier.
 enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
-    case standard, higher, exhigh, lossless, hires, master, highest
+    case standard, higher, exhigh, lossless, hires, jyeffect, master, highest
 
     var id: String { rawValue }
 
@@ -252,6 +254,7 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .exhigh: return String(localized: "极高")
         case .lossless: return String(localized: "无损")
         case .hires: return String(localized: "Hi-Res")
+        case .jyeffect: return String(localized: "高清臻音")
         case .master: return String(localized: "母带")
         case .highest: return String(localized: "最高")
         }
@@ -265,6 +268,7 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .exhigh: return String(localized: "320 kbps")
         case .lossless: return String(localized: "16 bit / 44.1 kHz")
         case .hires: return String(localized: "24 bit 及以上")
+        case .jyeffect: return String(localized: "臻音音效，没有时取最好的一档")
         case .master: return String(localized: "母带音质，没有时取最好的一档")
         case .highest: return String(localized: "取能播放的最高一档")
         }
@@ -278,6 +282,7 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .exhigh: return .exhigh
         case .lossless: return .lossless
         case .hires: return .hires
+        case .jyeffect: return .jyeffect
         case .master: return .jymaster
         case .highest: return nil
         }
@@ -290,7 +295,8 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .higher: self = .higher
         case .exhigh: self = .exhigh
         case .lossless: self = .lossless
-        case .hires, .jyeffect, .sky: self = .hires
+        case .hires, .sky: self = .hires
+        case .jyeffect: self = .jyeffect
         case .jymaster: self = .master
         }
     }

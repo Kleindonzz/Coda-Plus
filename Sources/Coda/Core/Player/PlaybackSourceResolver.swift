@@ -118,7 +118,7 @@ enum PlaybackSourceResolver {
     static let catchUp: TimeInterval = 2.5
 
     /// Asks the track's own platform.
-    static func official(_ track: Track) async -> Official {
+    static func official(_ track: Track, quality: AudioQuality? = nil) async -> Official {
         let settings = SettingsManager.shared
         do {
             // The spatial mix is asked for alone first: a platform without it
@@ -129,8 +129,8 @@ enum PlaybackSourceResolver {
                 return Official(data: spatial)
             }
             return Official(data: try await MusicLibrary.preferredSongURL(
-                id: track.id, quality: settings.preferredPlaybackQuality,
-                alwaysHighest: settings.alwaysHighestAudioQuality))
+                id: track.id, quality: quality ?? settings.preferredPlaybackQuality,
+                alwaysHighest: quality == nil && settings.alwaysHighestAudioQuality))
         } catch {
             return Official(error: error)
         }
@@ -259,6 +259,23 @@ enum PlaybackSourceResolver {
         return resolution
     }
 
+    /// A quality pick from the player: the track's own platform, every
+    /// other enabled platform and the custom sources race for the picked
+    /// tier at once, whatever the source mode says; the race falls back a
+    /// tier at a time and the first stream that can play smoothly wins.
+    static func resolveQualityPick(_ track: Track, wanted: AudioQuality) async -> Resolution {
+        let goal = QualityRace.Goal(wanted: wanted, strict: true,
+                                    spatial: wanted == .sky)
+        var resolution = await resolveRace(track, official: nil, excluding: [],
+                                           purpose: .playback, goal: goal)
+        if let external = resolution.external, ContentDecryption.isEncrypted(external.url),
+           let playable = try? await external.playable() {
+            resolution.external = playable
+            resolution.url = playable.url
+        }
+        return resolution
+    }
+
     /// Only the custom sources; the platforms are never asked.
     private static func resolveCustom(_ track: Track, excluding excluded: Set<AudioSourceID>,
                                       wanted: AudioQuality) async -> Resolution {
@@ -311,7 +328,7 @@ enum PlaybackSourceResolver {
             && enabled.contains(track.provider))
         let officialEntries: [@Sendable () async -> QualityRace.Answer<Candidate>] = asksOwn ? [{
             let official: Official
-            if let known { official = known } else { official = await Self.official(box.track) }
+            if let known { official = known } else { official = await Self.official(box.track, quality: wanted) }
             return await MainActor.run {
                 let url = official.data?.url.flatMap { box.track.playbackURL($0) }
                 guard url != nil, official.data?.freeTrialInfo == nil else {

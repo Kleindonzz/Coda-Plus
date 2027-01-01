@@ -370,6 +370,26 @@ final class PlayerService: ObservableObject {
                                 awake: Duration, lastTick: ContinuousClock.Instant)?
     /// Automatic restarts spent on the current song by the stall watchdog.
     private var stallRecoveries: (trackID: Int, count: Int)?
+    /// The item that has actually sounded in this resolve generation. A
+    /// stream that stalls after sounding is dead and gives way to another
+    /// source; one still loading for the first time may just be slow (a
+    /// whole-file source, a decrypt), so it is left to the loaders' own
+    /// timeouts and the long stall watchdog below.
+    private var soundedItem: (generation: Int, itemID: UUID)?
+    /// A sounded item stuck in `loading` with its position not advancing:
+    /// where it stuck, how much of the wait the app was awake for, and the
+    /// last tick, for which resolve generation and item.
+    private var loadingStall: (generation: Int, itemID: UUID, position: TimeInterval,
+                               awake: Duration, lastTick: ContinuousClock.Instant)?
+    /// How long a sounded stream may sit in `loading` without its position
+    /// advancing before it is judged dead and another source takes over.
+    private static let loadingStallLimit: Duration = .seconds(4)
+
+    /// Whether the position has moved enough to count as advancing (or as a
+    /// seek landing elsewhere), rather than jitter around a stuck point.
+    nonisolated static func stallPositionMoved(from stuck: TimeInterval, to position: TimeInterval) -> Bool {
+        abs(position - stuck) > 0.25
+    }
 
     /// Live playback position straight from the player, for smooth per-frame
     /// karaoke highlighting (the published `progress` is intentionally coarse).
@@ -1298,7 +1318,7 @@ final class PlayerService: ObservableObject {
         // platform or account cannot serve (the request throws, or answers
         // with no full stream) falls through to the next instead of
         // failing the switch outright.
-        let tiers: [AudioQuality] = [.standard, .higher, .exhigh, .lossless, .hires, .jymaster]
+        let tiers: [AudioQuality] = [.standard, .higher, .exhigh, .lossless, .sky, .hires, .jyeffect, .jymaster]
         let wantedTier = quality ?? .jymaster
         func rank(_ tier: AudioQuality) -> Int { tiers.firstIndex(of: tier) ?? tiers.count }
         func belowWanted(_ actual: AudioQuality) -> Bool { rank(actual) < rank(wantedTier) }
@@ -1411,7 +1431,28 @@ final class PlayerService: ObservableObject {
             }
 
             var resolved = false
-            for candidate in candidates {
+            // A quality pick asks every source at once: the track's own
+            // platform, the other enabled platforms and the custom sources,
+            // racing for the picked tier (the race itself falls back a tier
+            // at a time). Only a source the user picked by name stays
+            // single-source below.
+            if choice == nil {
+                let race = await PlaybackSourceResolver.resolveQualityPick(track, wanted: wantedTier)
+                guard !Task.isCancelled, generation == resolveGeneration,
+                      currentTrack?.id == track.id, scope == offlineAccountScope else { return }
+                if let raceURL = race.url, race.data?.freeTrialInfo == nil || isTrial {
+                    url = raceURL
+                    external = race.external
+                    served = race.external?.quality?.rawValue
+                        ?? race.data?.resolvedAudioQuality?.rawValue ?? race.data?.level
+                    qishuiOption = track.platformSong?.source == .qishui ? race.data?.qishuiQualityOption : nil
+                    bitrate = race.data.map { $0.br > 0 ? $0.br / 1000 : nil } ?? nil
+                    durationMS = race.data?.time
+                    trial = race.data?.freeTrialInfo != nil
+                    resolved = true
+                }
+            }
+            for candidate in candidates where !resolved {
                 switch await attempt(candidate) {
                 case .resolved: resolved = true
                 case .retry: continue
@@ -1453,6 +1494,27 @@ final class PlayerService: ObservableObject {
             if replacesLoading {
                 resolveGeneration &+= 1
                 generation = resolveGeneration
+            }
+            // Background-prepare the new stream while the old one keeps
+            // playing, then swap at the live position: no silent gap and no
+            // replay of the buffered stretch. A preload that fails or times
+            // out simply falls through to the ordinary install (and its
+            // rollback), with the old stream untouched until then.
+            if isPlaying, !url.isFileURL {
+                await Self.preloadReplacement(url: url, at: livePlaybackTime)
+                guard !Task.isCancelled, generation == resolveGeneration,
+                      currentTrack?.id == track.id, scope == offlineAccountScope else { return }
+            }
+            // Cache the whole song at the new tier in the background
+            // (multi-connection, encrypted sources decrypted), replacing
+            // any lower cached copy; pause/seek do not cancel it.
+            if SettingsManager.shared.enableAudioCache, !trial, let served {
+                WholeTrackCacheJob.shared.start(
+                    track: track, url: url, quality: served,
+                    servedQuality: served,
+                    servedBitrate: external?.bitrate ?? bitrate.map { $0 * 1000 },
+                    source: external.map { AudioCacheSource.external($0.displayName) } ?? .netease,
+                    origin: AudioCacheOrigin(sourceID: external?.id, pin: external?.pin))
             }
             let position = livePlaybackTime
             let previousURL = engine.sourceURL
@@ -1543,6 +1605,27 @@ final class PlayerService: ObservableObject {
             guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
             ToastCenter.shared.show("音质切换失败，继续原音质播放")
         }
+    }
+
+    /// Warms a replacement stream in a muted standby player seeked to the
+    /// live position, so the swap installs an already-buffered stream.
+    /// Bounded: a slow source never holds the switch (or the old stream)
+    /// hostage, and any failure is the install path's to roll back.
+    private static func preloadReplacement(url: URL, at position: TimeInterval) async {
+        let item = AVPlayerItem(url: url)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        await player.seek(to: CMTime(seconds: max(0, position), preferredTimescale: 600),
+                          toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline, !Task.isCancelled {
+            if item.status == .failed { break }
+            if item.isPlaybackLikelyToKeepUp { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
     }
 
     private func finishSeek() {
@@ -1641,11 +1724,40 @@ final class PlayerService: ObservableObject {
         #if os(iOS)
         backgroundKeepAlive.update(needed: waiting && UIApplication.shared.applicationState != .active)
         #endif
-        if isPlaying, engine.state == .playing, stallRecoveries?.trackID == currentTrack?.id {
-            stallRecoveries = nil
+        if isPlaying, engine.state == .playing {
+            if let itemID = engine.itemID { soundedItem = (resolveGeneration, itemID) }
+            loadingStall = nil
+            if stallRecoveries?.trackID == currentTrack?.id { stallRecoveries = nil }
         }
-        guard waiting, let track = currentTrack else { playbackStall = nil; return }
+        guard waiting, let track = currentTrack else { playbackStall = nil; loadingStall = nil; return }
         let now = ContinuousClock.now
+        // A stream that sounded, then sat in `loading` with its position
+        // frozen, is dead: another source resumes the song from there,
+        // through the same failure path as a stream that errored, so the
+        // sources already used up stay used up. Not a seek buffering (the
+        // position is meant to move), not a local file (no stream to lose),
+        // and not a stream that has yet to sound.
+        if engine.state == .loading, pendingSeek == nil, !isScrubbing,
+           engine.sourceURL?.isFileURL != true,
+           let itemID = engine.itemID,
+           soundedItem?.generation == resolveGeneration, soundedItem?.itemID == itemID {
+            let position = engine.currentPlaybackTime.flatMap { $0.isFinite ? $0 : nil } ?? progress
+            if var stall = loadingStall, stall.generation == resolveGeneration, stall.itemID == itemID,
+               !Self.stallPositionMoved(from: stall.position, to: position) {
+                // Only time the app was running counts, as below.
+                stall.awake += min(stall.lastTick.duration(to: now), .milliseconds(500))
+                stall.lastTick = now
+                loadingStall = stall
+                if stall.awake >= Self.loadingStallLimit {
+                    switchSourceAfterLoadingStall(track, position: position)
+                    return
+                }
+            } else {
+                loadingStall = (resolveGeneration, itemID, position, .zero, now)
+            }
+        } else {
+            loadingStall = nil
+        }
         guard var stall = playbackStall, stall.generation == resolveGeneration else {
             playbackStall = (resolveGeneration, now, .zero, now)
             return
@@ -1670,6 +1782,37 @@ final class PlayerService: ObservableObject {
         }
         stallRecoveries = (track.id, count + 1)
         startPlaying(track, resumeAt: resumeAt)
+    }
+
+    /// The stream that was playing stopped delivering: fail it the way
+    /// `handleExternalItemFailure` fails one that errored — the source (or
+    /// the custom script tier) is used up in `attempts`, never reset — and
+    /// let another source resume at the stuck position. The official stream
+    /// is its platform's source, so excluding it leaves the others.
+    private func switchSourceAfterLoadingStall(_ track: Track, position: TimeInterval) {
+        let generation = resolveGeneration
+        guard let sourceID = currentExternalSourceID ?? AudioSourceID(platform: track.provider) else { return }
+        let pin = pinnedSource.flatMap { $0.trackID == track.id ? $0.pin : nil }
+        let resumeAt = position > 1 ? position : 0
+        PlaybackDiagnostics.note("stream stalled \(track.id) source=\(sourceID.rawValue) at=\(Int(position)) "
+            + "loading for \(Self.loadingStallLimit) -> another source at \(Int(resumeAt))")
+        noteFailure(source: sourceID, reason: String(localized: "播放中断"))
+        playbackStall = nil
+        loadingStall = nil
+        soundedItem = nil
+        currentExternalSourceID = nil
+        externalSource = nil
+        clearEngine()
+        releaseCurrentPlaybackResources()
+        AudioSpectrum.shared.beginPreparing()
+        Task {
+            // No error: a refusal could be asked again, and an unreadable
+            // file would rule out the whole platform. A stall is neither.
+            await attempts.streamFailed(sourceID, pin: pin, track: track, error: nil)
+            guard generation == resolveGeneration else { return }
+            openAnotherSource(track, generation: generation, reason: nil,
+                              requiresActivePlayback: true, resumeAt: resumeAt)
+        }
     }
 
     private func samplePlaybackClock() {
@@ -2565,6 +2708,17 @@ final class PlayerService: ObservableObject {
             streamCache = writer
             engine.httpDataSink = writer.map { writer in { chunk in writer.receive(chunk) } }
         }
+        // Whole-song background cache at the served tier: fills the parts
+        // a seek skipped, keeps going while paused, decrypts encrypted
+        // sources, and replaces any lower cached copy.
+        if let remoteURL, SettingsManager.shared.enableAudioCache, !isTrial, let servedQuality {
+            WholeTrackCacheJob.shared.start(
+                track: track, url: remoteURL, quality: servedQuality,
+                servedQuality: servedQuality,
+                servedBitrate: externalSource == nil ? nil : externalBitrate,
+                source: externalSource.map(AudioCacheSource.external) ?? .netease,
+                origin: streamOrigin)
+        }
         engine.sampleSink = AudioSpectrum.shared.makeStreamingSink()
         bindEngineCallbacks(track: track, generation: generation, installationID: installationID,
                             sourceID: sourceID, remoteURL: remoteURL, durationMS: durationMS)
@@ -3255,7 +3409,6 @@ final class PlayerService: ObservableObject {
             return
         }
         cancelQishuiPrefetch()
-        guard !SettingsManager.shared.alwaysHighestAudioQuality else { queuePrefetcher.update(nil); return }
         let upcoming = PrefetchLimits().window(nextCandidates().map(\.track))
         guard !upcoming.isEmpty else { queuePrefetcher.update(nil); return }
         let pending = Set(DownloadManager.shared.pendingJobs.map(\.track.id))

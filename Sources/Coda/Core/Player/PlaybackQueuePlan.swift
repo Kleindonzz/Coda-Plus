@@ -118,7 +118,10 @@ enum PlaybackQueuePlan {
 }
 
 /// How far ahead the song cache fills while the network is free: a few songs,
-/// a short stretch of listening, and a bounded number of bytes.
+/// a short stretch of listening, and a bounded number of bytes. The first
+/// upcoming song is exempt from the time window (and, in `QueuePrefetcher`,
+/// from the byte budget): whatever plays next is always prefetched, however
+/// long or large it is; the limits only bound what is fetched beyond it.
 struct PrefetchLimits: Equatable {
     var tracks = 5
     var seconds: TimeInterval = 20 * 60
@@ -128,8 +131,9 @@ struct PrefetchLimits: Equatable {
         var result: [Track] = []
         var duration: TimeInterval = 0
         for track in candidates {
-            guard result.count < tracks, track.duration.isFinite, track.duration > 0,
-                  duration + track.duration <= seconds else { break }
+            guard result.count < tracks, track.duration.isFinite, track.duration > 0 else { break }
+            // The first upcoming song never waits for the window to have room.
+            guard result.isEmpty || duration + track.duration <= seconds else { break }
             result.append(track)
             duration += track.duration
         }
