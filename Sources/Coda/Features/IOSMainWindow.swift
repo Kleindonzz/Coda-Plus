@@ -375,21 +375,26 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private var closeTarget: Geometry?
     private var closeCompletion: (() -> Void)?
     private var closeHandedOff = false
-    /// Progress-driven morph (Apple Music slow-motion study): 0 is the
-    /// capsule, 1 is full screen. A single spring integrates progress
-    /// and `morphGeometry` maps it to mask/transform with phased
-    /// curves, instead of one linear mask interpolation.
+    /// Progress-driven morph following the upstream player's feel:
+    /// 0 is the mini-player strip, 1 is full screen. A single spring
+    /// integrates progress and `morphGeometry` interpolates between
+    /// the collapsed and expanded geometry.
     private var morphLink: CADisplayLink?
     private var morphProgress: CGFloat = 1
     private var morphVelocity: CGFloat = 0
     private var morphTarget: CGFloat = 1
     private var morphLastTime: CFTimeInterval = 0
     private var morphSettled: (() -> Void)?
+    private var morphFrom: Geometry?
+    private var morphStartProgress: CGFloat = 0
+    private var morphResponse: CGFloat = 0.5
+    private var morphDampingFraction: CGFloat = 0.94
     /// Normalized release velocity for the next close, set by a dismissing drag.
     private var pendingCloseVelocity: CGFloat = 0
     private var dragStart: CGFloat = 0
 
-    private static let dragCornerRadius: CGFloat = 38
+    private static let dragCornerRadius: CGFloat = 36
+    private static let dragMinimumScale: CGFloat = 0.86
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
@@ -458,10 +463,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // Opaque from the first frame: the short fade cross-blended
         // a translucent copy over the page beneath （双影）.
         surface.alpha = 1
-        // Apple Music slow-motion: the capsule first widens to a
-        // full-width sheet while rising, the cover grows with the
-        // sheet, and only the last stretch settles the background.
-        // One progress spring drives those phases (see morphGeometry).
+        // Upstream feel: the page grows out of the mini-player strip
+        // with a soft-start spring (0.5/0.94), opaque from frame one
+        // instead of upstream's short fade-in (which ghosted here).
         startMorph(from: 0, target: 1, velocity: 0) { [weak self] in
             self?.settleOpen()
         }
@@ -495,16 +499,15 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         closeTarget = collapsedGeometry(of: surface)
         closeCompletion = completion
         closeHandedOff = false
-        // Continue from wherever the drag left the sheet: progress
-        // is estimated from how far it already slid down.
-        // Invert the centre travel so the morph continues from
-        // exactly where the finger let go, with no jump.
-        let travel = closeTarget?.transform.ty ?? 0
-        let start = travel > 1
-            ? min(1, max(0, 1 - surface.transform.ty / travel))
+        // Continue from wherever the drag left the page: estimate
+        // progress from its current scale so the shrink continues
+        // from exactly where the finger let go, with no jump.
+        let collapsedScale = closeTarget?.transform.a ?? 0
+        let start = collapsedScale < 1
+            ? min(1, max(0, (surface.transform.a - collapsedScale) / (1 - collapsedScale)))
             : 1
         startMorph(from: start, target: 0,
-                   velocity: -max(0.6, velocity)) { [weak self] in
+                   velocity: -velocity) { [weak self] in
             self?.finishClose(fade: false)
         }
     }
@@ -563,9 +566,24 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         animator = nil
         morphProgress = start
         morphTarget = target
+        // Upstream springs: open 0.5/0.94 soft start, close
+        // 0.42/1.0 critically damped with release velocity.
+        morphResponse = target == 1 ? 0.5 : 0.42
+        morphDampingFraction = target == 1 ? 0.94 : 1
         morphVelocity = velocity
         morphSettled = settled
         morphLastTime = 0
+        morphStartProgress = start
+        // Close continues from the exact geometry the drag left
+        // (upstream animates current transform to collapsed), so
+        // capture it; open starts from the collapsed strip.
+        if let surface {
+            morphFrom = target == 0
+                ? Geometry(transform: surface.transform,
+                           maskFrame: mask.frame,
+                           cornerRadius: mask.layer.cornerRadius)
+                : collapsedGeometry(of: surface)
+        }
         if let surface { apply(morphGeometry(of: surface, progress: start), to: surface) }
         let link = CADisplayLink(target: self, selector: #selector(stepMorph(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
@@ -584,12 +602,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let dt = morphLastTime == 0 ? 1.0 / 120.0
             : min(1.0 / 30.0, max(0, link.timestamp - morphLastTime))
         morphLastTime = link.timestamp
-        // Slow-motion study: no overshoot either way, settle in
-        // about half a second; slightly stiffer than the old
-        // 0.46/0.86 so the sheet does not lag the release.
-        let response: CGFloat = 0.44
+        let response = morphResponse
         let stiffness = pow(2 * .pi / response, 2)
-        let damping = 4 * .pi * 0.90 / response
+        let damping = 4 * .pi * morphDampingFraction / response
         let accel = -stiffness * (morphProgress - morphTarget) - damping * morphVelocity
         morphVelocity += accel * dt
         morphProgress += morphVelocity * dt
@@ -609,52 +624,33 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Maps morph progress to geometry with the phased curves seen
-    /// in the Apple Music slow-motion recording:
-    /// - the sheet stays full width for most of the travel and
-    ///   only narrows into the capsule in the last third;
-    /// - height collapses earlier than width;
-    /// - content scales down slightly (cover/title/controls shrink
-    ///   with the sheet instead of being cropped as a slice);
-    /// - top corners hold the sheet radius, then become the
-    ///   capsule radius at landing, and square off at full screen.
+    /// Interpolates from the captured start geometry to the
+    /// target (collapsed mini-player strip or full screen),
+    /// upstream style: the whole page scales toward the capsule
+    /// width while its centre travels onto the capsule and the
+    /// mask closes to a strip of capsule height.
     private func morphGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
         let bounds = surface.bounds
-        let p = min(1, max(0, progress))
-        guard let window = surface.window,
-              let zoomSource = NowPlayingZoomSource.source(within: window.bounds),
-              bounds.width > 0 else {
-            return Geometry(
-                transform: CGAffineTransform(translationX: 0, y: bounds.height * (1 - p)),
-                maskFrame: bounds,
-                cornerRadius: Self.dragCornerRadius * min(1, (1 - p) * 4))
-        }
-        func smooth(_ x: CGFloat) -> CGFloat {
-            let t = min(1, max(0, x))
-            return t * t * (3 - 2 * t)
-        }
-        func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
-        let source = zoomSource.frame
-        let widthT = smooth(p / 0.35)
-        let heightT = smooth(p / 0.55)
-        let scale = lerp(0.90, 1, smooth(p / 0.5))
-        let center = CGPoint(
-            x: lerp(source.midX, window.bounds.midX, smooth(p)),
-            y: lerp(source.midY, window.bounds.midY, p))
-        let size = CGSize(width: lerp(source.width, bounds.width, widthT) / scale,
-                          height: lerp(source.height, bounds.height, heightT) / scale)
-        let corner: CGFloat = p > 0.85
-            ? Self.dragCornerRadius * (1 - p) / 0.15
-            : lerp(zoomSource.cornerRadius, Self.dragCornerRadius, smooth(p / 0.35))
+        let span = morphTarget - morphStartProgress
+        let q = span == 0 ? 1
+            : min(1, max(0, (progress - morphStartProgress) / span))
+        let from = morphFrom ?? collapsedGeometry(of: surface)
+        let to = morphTarget == 1
+            ? Geometry.expanded(bounds)
+            : collapsedGeometry(of: surface)
+        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * q }
+        let scale = lerp(from.transform.a, to.transform.a)
         return Geometry(
             transform: CGAffineTransform(scaleX: scale, y: scale)
                 .concatenating(CGAffineTransform(
-                    translationX: center.x - window.bounds.midX,
-                    y: center.y - window.bounds.midY)),
-            maskFrame: CGRect(x: bounds.midX - size.width / 2,
-                              y: bounds.midY - size.height / 2,
-                              width: size.width, height: size.height),
-            cornerRadius: corner)
+                    translationX: lerp(from.transform.tx, to.transform.tx),
+                    y: lerp(from.transform.ty, to.transform.ty))),
+            maskFrame: CGRect(
+                x: lerp(from.maskFrame.minX, to.maskFrame.minX),
+                y: lerp(from.maskFrame.minY, to.maskFrame.minY),
+                width: lerp(from.maskFrame.width, to.maskFrame.width),
+                height: lerp(from.maskFrame.height, to.maskFrame.height)),
+            cornerRadius: lerp(from.cornerRadius, to.cornerRadius))
     }
 
     /// A spring described like SwiftUI's `.spring(response:dampingFraction:)`.
@@ -701,12 +697,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// The surface translated onto the mini player and masked to its
-    /// exact frame: no scaling (content never distorts) and no fade.
-    /// Animating mask + translation to full screen grows the page out
-    /// of the capsule full-width, Apple Music sheet style; reversing
-    /// slides it down and narrows the mask into the capsule at the end.
-    /// Without a visible mini player it slides off the bottom edge.
+    /// The surface scaled to the mini player's width, centred on
+    /// it, and masked to a strip of the mini player's height
+    /// (upstream geometry). Without a visible mini player it
+    /// slides off the bottom edge instead.
     private func collapsedGeometry(of surface: UIView) -> Geometry {
         let bounds = surface.bounds
         guard let window = surface.window,
@@ -718,29 +712,35 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 cornerRadius: 0
             )
         }
-        // The surface fills the window, so window and surface centers agree.
         let source = zoomSource.frame
         let center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        let scale = max(0.05, source.width / bounds.width)
+        let height = min(bounds.height, source.height / scale)
         return Geometry(
-            transform: CGAffineTransform(translationX: source.midX - center.x,
-                                         y: source.midY - center.y),
-            maskFrame: CGRect(x: bounds.midX - source.width / 2,
-                              y: bounds.midY - source.height / 2,
-                              width: source.width, height: source.height),
-            cornerRadius: zoomSource.cornerRadius
+            transform: CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(
+                    translationX: source.midX - center.x,
+                    y: source.midY - center.y)),
+            maskFrame: CGRect(x: 0, y: bounds.midY - height / 2,
+                              width: bounds.width, height: height),
+            cornerRadius: zoomSource.cornerRadius / scale
         )
     }
 
     private func dragGeometry(of surface: UIView, translation: CGFloat) -> Geometry {
         let bounds = surface.bounds
-        // Same as the iOS 18+ SheetSlideModifier: the full-width page
-        // slides down 1:1 with the finger (Apple Music sheet style,
-        // no shrink), top corners rounding over the first 60pt.
-        let progress = min(1, max(0, translation) / 60)
+        // Upstream drag feel: the page follows the finger down and
+        // shrinks toward 0.86 over a full page height of travel,
+        // corners rounding to 36 over the first 40pt.
+        let progress = min(1, max(0, translation) / max(1, bounds.height))
+        let scale = 1 - (1 - Self.dragMinimumScale) * progress
+        let radius = Self.dragCornerRadius * min(1, max(0, translation) / 40)
         return Geometry(
-            transform: CGAffineTransform(translationX: 0, y: max(0, translation)),
+            transform: CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(
+                    translationX: 0, y: max(0, translation) * scale)),
             maskFrame: bounds,
-            cornerRadius: Self.dragCornerRadius * progress
+            cornerRadius: radius / scale
         )
     }
 
@@ -840,7 +840,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let relative = remaining > 1 ? min(8, max(0, -velocity / remaining)) : 0
         let animator = UIViewPropertyAnimator(
             duration: 0,
-            timingParameters: Self.spring(response: 0.38, dampingFraction: 0.72, velocity: relative)
+            timingParameters: Self.spring(response: 0.38, dampingFraction: 0.86, velocity: relative)
         )
         animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
         run(animator) { position in

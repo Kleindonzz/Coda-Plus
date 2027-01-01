@@ -97,13 +97,12 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     @State private var isDismissing = false
     @State private var topDragOffset: CGFloat = 0
 
-    /// How far the top corners have rounded as the page slides down,
-    /// 0…1 over the first 60pt of pull (Apple Music sheet style: the
-    /// page stays full width and travels with the finger; only the
-    /// top corners round off as it leaves the top edge).
+    /// How far the top corners have rounded as the page is pulled
+    /// down, 0…1 over the first 40pt (upstream drag feel; the
+    /// shrink itself is driven by CoverZoomMotion).
     private func cornerProgress(pageHeight: CGFloat) -> CGFloat {
         guard !reduceMotion, topDragOffset > 0 else { return 0 }
-        return min(1, topDragOffset / 60)
+        return min(1, topDragOffset / 40)
     }
 
     /// The pull has crossed the dismiss threshold; crossing it ticks
@@ -251,7 +250,7 @@ private struct SheetSlideModifier: ViewModifier {
             // Expand the clip well past the safe area at rest and pull
             // it in as the slide begins.
             .clipShape(RoundedRectangle(
-                cornerRadius: 38 * progress, style: .continuous)
+                cornerRadius: 36 * progress, style: .continuous)
                 .inset(by: -120 * (1 - min(1, progress * 4))))
             .shadow(color: .black.opacity(0.18 * progress),
                     radius: 24 * progress, y: -6 * progress)
