@@ -76,9 +76,17 @@ enum NowPlayingMorphAnchor {
             entries[kind]?[id] = nil
             return
         }
+        // Covers are square. A non-square report means the reporter
+        // measured a container, not the cover; keep only the centered
+        // square so the anchor never interpolates a stretched frame
+        // (aspect-fill would blow the artwork up into a crop).
+        let side = min(frame.width, frame.height)
+        let square = CGRect(x: frame.midX - side / 2,
+                            y: frame.midY - side / 2,
+                            width: side, height: side)
         counter += 1
-        entries[kind, default: [:]][id] = (frame, counter)
-        lastFrames[kind] = frame
+        entries[kind, default: [:]][id] = (square, counter)
+        lastFrames[kind] = square
     }
 
     static func remove(_ kind: Kind, id: UUID) { entries[kind]?[id] = nil }

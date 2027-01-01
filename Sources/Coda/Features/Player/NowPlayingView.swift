@@ -754,6 +754,11 @@ struct NowPlayingView: View {
                     .frame(width: displayedFrame.width, height: displayedFrame.height)
             }
             .frame(width: displayedFrame.width, height: displayedFrame.height)
+            // Report before `.position`: positioned views fill the whole
+            // overlay, so a reporter outside it measures the page, not
+            // the cover — the morph anchor then flew a page-tall frame
+            // and aspect-fill blew the artwork up into a face crop.
+            .modifier(NowPlayingAnchorReporter(kind: .pageCover))
             .position(x: displayedFrame.midX, y: displayedFrame.midY)
             .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expanded)
             // A measurement that lands after the expand starts (panel and
@@ -764,7 +769,6 @@ struct NowPlayingView: View {
                        value: player.isPlaying)
             // The motion cover takes over the page; the still cover comes
             // back as it travels to the lyrics header.
-            .modifier(NowPlayingAnchorReporter(kind: .pageCover))
             .opacity(morphState.isMorphing || (expanded && motionReady) ? 0 : 1)
             .animation(.easeInOut(duration: 0.35), value: expanded && motionReady)
             .allowsHitTesting(true)

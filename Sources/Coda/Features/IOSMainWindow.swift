@@ -1111,11 +1111,15 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let p = min(1, max(0, progress))
         let q = Self.smoothstep(0, 1, p)
         func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * q }
+        // Square at every progress: interpolate the side and the center,
+        // never width and height separately, so the artwork shrinks
+        // whole into the capsule instead of stretching into a crop.
+        let side = lerp(min(anchor.capsuleCover.width, anchor.capsuleCover.height),
+                        min(anchor.pageCover.width, anchor.pageCover.height))
         let cover = CGRect(
-            x: lerp(anchor.capsuleCover.minX, anchor.pageCover.minX),
-            y: lerp(anchor.capsuleCover.minY, anchor.pageCover.minY),
-            width: lerp(anchor.capsuleCover.width, anchor.pageCover.width),
-            height: lerp(anchor.capsuleCover.height, anchor.pageCover.height))
+            x: lerp(anchor.capsuleCover.midX, anchor.pageCover.midX) - side / 2,
+            y: lerp(anchor.capsuleCover.midY, anchor.pageCover.midY) - side / 2,
+            width: side, height: side)
         anchor.cover.frame = cover
         anchor.cover.layer.cornerRadius = lerp(8, min(16, cover.width * 0.06))
         // Title: beside the capsule cover at progress 0; at the page end
