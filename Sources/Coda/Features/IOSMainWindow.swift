@@ -445,12 +445,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         surface.transform = .identity
         surface.mask = nil
         apply(collapsedGeometry(of: surface), to: surface)
-        surface.alpha = 0
-        let fade = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) {
-            surface.alpha = 1
-        }
-        fadeAnimator = fade
-        fade.startAnimation()
+        // Opaque from the first frame: the short fade cross-blended
+        // a translucent copy over the page beneath （双影）.
+        surface.alpha = 1
         // Response-based like the iOS 18 zoom: a soft start, no hard stop.
         let animator = UIViewPropertyAnimator(
             duration: 0,
@@ -1271,7 +1268,14 @@ public struct IOSMainWindow: View {
             if tab != selectedTab { tabSelection.wrappedValue = tab }
         }
         .onChange(of: selectedTab) { tab in
-            if nativeTab != tab { nativeTab = tab }
+            // No implicit TabView cross-fade: NativeTabPush's
+            // CATransition is the single driver. Both together
+            // double-rendered the two pages （切换双影/叠字）.
+            if nativeTab != tab {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { nativeTab = tab }
+            }
         }
     }
     #endif
@@ -2137,15 +2141,14 @@ extension View {
             // leaving Liquid Glass without an edge over a white page. The
             // reporter keeps the capsule's frame for the pull-down shrink,
             // which anchors on it while the capsule itself stays fixed.
-            matchedTransitionSource(id: NowPlayingTransitionID.surface, in: namespace)
-                .modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
+            // No matchedTransitionSource: CoverZoomMotion is the
+            // single driver, and the system snapshot it registered
+            // double-rendered over the custom transition （播放页双影）.
+            modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
         } else if #available(iOS 18.0, *), let namespace {
             // Without its shape the player lands square behind the material.
             // Every player bar is 52pt tall or has this corner radius.
-            matchedTransitionSource(id: NowPlayingTransitionID.surface, in: namespace) {
-                $0.clipShape(RoundedRectangle(cornerRadius: Theme.Layout.iPadChromeCornerRadius, style: .continuous))
-            }
-            .modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
+            modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
         } else {
             // Pre-18 the cover zooms out of the mini player by hand (see
             // CoverZoomMotion), so it needs the mini player's frame.

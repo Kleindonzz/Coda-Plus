@@ -317,17 +317,18 @@ struct GlassTabBar: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             rail
+            // Lens BELOW the labels: clear glass over the label
+            // refracts the text itself into a blurred double image
+            // on device. Under the labels it still refracts the
+            // page beneath; the text stays sharp on top.
+            lens
             HStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     segment(item, index: index)
                 }
             }
             .padding(innerInset)
-            // One lens surface above the labels, positioned by offset:
-            // clear glass over the label is what bends its edges, and
-            // a single surface follows the finger continuously instead
-            // of morphing cell to cell inside a glass container.
-            lens
+            .allowsHitTesting(false)
         }
         .frame(height: contentHeight + innerInset * 2)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
@@ -1556,19 +1557,19 @@ struct FloatingTopCapsule: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             rail
+            // Lens BELOW the labels (single surface, offset after
+            // the finger): glass over the label refracts the text
+            // into a blurred double image on device （顶栏模糊）.
+            // Under the labels it refracts the page beneath and
+            // the selected text stays sharp.
+            lens
             HStack(spacing: 0) {
                 ForEach(Array(IOSTab.barItems.enumerated()), id: \.element.tab) { index, item in
                     segment(item, index: index)
                 }
             }
             .padding(Self.inset)
-            // One lens surface above the labels, positioned by offset:
-            // clear glass over the label is what bends its edges, and
-            // a single surface follows the finger continuously instead
-            // of morphing cell to cell inside a glass container (the
-            // container morph quantized the drag to segment centres
-            // on device — the lens stayed put, release still switched).
-            lens
+            .allowsHitTesting(false)
         }
         .frame(width: capsuleWidth, height: Self.height)
         // State-bound animation outside the glass container: wrapping
