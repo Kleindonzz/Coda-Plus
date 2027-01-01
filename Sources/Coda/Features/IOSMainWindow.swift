@@ -513,7 +513,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             abs(maskFrame.height - target.maskFrame.height),
             abs(transform.m42 - target.transform.ty)
         )
-        if remaining < 28 { finishClose(fade: true) }
+        // Start the hand-off earlier so the fade below has
+        // room to run as a gradient instead of a hard cut.
+        if remaining < 64 { finishClose(fade: true) }
     }
 
     private func finishClose(fade: Bool) {
@@ -535,7 +537,13 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             completion()
         }
         if fade {
-            let fadeAnimator = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) {
+            // Opacity gradient over the last stretch into the
+            // capsule (user direction): the transition layer
+            // fades out gradually, revealing the real capsule
+            // underneath, so no slice of the player page is
+            // left sitting in the capsule and there is no
+            // hard cut at hand-off.
+            let fadeAnimator = UIViewPropertyAnimator(duration: 0.28, curve: .easeInOut) {
                 surface.alpha = 0
             }
             fadeAnimator.addCompletion { _ in clear() }
