@@ -751,12 +751,17 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // fling answers short and crisp, so there is no seam
         // where the finger's motion hands over to the spring.
         let speed = min(1, abs(velocity) / 3)
+        // Critically damped in both directions: the previous
+        // 0.88-0.98 fractions were underdamped and visibly
+        // rebounded past the capsule / past full screen.
+        // Speed still picks the response, velocity is still
+        // inherited in full, so continuity is unchanged.
         if target == 1 {
             morphResponse = 0.52 - 0.14 * speed
-            morphDampingFraction = 0.96 - 0.08 * speed
+            morphDampingFraction = 1.0
         } else {
             morphResponse = 0.5 - 0.14 * speed
-            morphDampingFraction = 0.98 - 0.1 * speed
+            morphDampingFraction = 1.0
         }
         morphVelocity = velocity
         morphActive = true
@@ -795,6 +800,11 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let accel = -stiffness * (morphProgress - morphTarget) - damping * morphVelocity
         morphVelocity += accel * dt
         morphProgress += morphVelocity * dt
+        // Never overshoot either end: a hard fling's inherited
+        // velocity must not carry progress past the target and
+        // bounce back, even before the spring settles.
+        if morphProgress > 1 { morphProgress = 1; morphVelocity = min(morphVelocity, 0) }
+        if morphProgress < 0 { morphProgress = 0; morphVelocity = max(morphVelocity, 0) }
         apply(morphGeometry(of: surface, progress: morphProgress), to: surface)
         // Close hand-off in the last points around the capsule,
         // with the short opacity gradient in finishClose.
@@ -1294,7 +1304,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             duration: 0,
             timingParameters: Self.spring(
                 response: 0.42 - 0.1 * speed,
-                dampingFraction: 0.92 - 0.06 * speed,
+                dampingFraction: 1.0,
                 velocity: relative)
         )
         animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
