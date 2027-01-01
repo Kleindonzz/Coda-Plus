@@ -97,19 +97,13 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     @State private var isDismissing = false
     @State private var topDragOffset: CGFloat = 0
 
-    /// How far the pull has shrunk the page toward the capsule, 0…1.
-    /// Keyed to the dismiss threshold rather than page height, so the
-    /// morph reads the same on every phone: ~0.62 at the threshold,
-    /// saturating a little past it, handing the zoom a page already
-    /// most of the way into the capsule. The curve eases in so the
-    /// first points of pull barely deform the page, then the shrink
-    /// gathers pace — one continuous morph, not a linear scale.
-    private func shrinkProgress(pageHeight: CGFloat) -> CGFloat {
+    /// How far the top corners have rounded as the page slides down,
+    /// 0…1 over the first 60pt of pull (Apple Music sheet style: the
+    /// page stays full width and travels with the finger; only the
+    /// top corners round off as it leaves the top edge).
+    private func cornerProgress(pageHeight: CGFloat) -> CGFloat {
         guard !reduceMotion, topDragOffset > 0 else { return 0 }
-        let raw = topDragOffset
-            / (NowPlayingPresentationMetrics.dismissDistance * 1.6)
-        let clamped = min(1, raw)
-        return clamped * clamped * (3 - 2 * clamped)
+        return min(1, topDragOffset / 60)
     }
 
     /// The pull has crossed the dismiss threshold; crossing it ticks
@@ -139,10 +133,8 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(CapsuleShrinkModifier(
-                progress: shrinkProgress(pageHeight: proxy.size.height),
-                pageFrame: proxy.frame(in: .global),
-                pageSize: proxy.size,
+            .modifier(SheetSlideModifier(
+                progress: cornerProgress(pageHeight: proxy.size.height),
                 dragOffset: topDragOffset
             ))
             // Simultaneous, so header buttons and the panels' own scrolling
@@ -189,13 +181,11 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 // its own recognizer; feeding it this offset too would
                 // shrink the page twice.
                 if #available(iOS 18.0, *) {
-                    // Past the threshold the page resists (rubber band),
-                    // so the morph saturates instead of running away.
+                    // 1:1 with the finger, full width, like the
+                    // Apple Music sheet; no rubber band, no shrink.
                     let pull = value.translation.height
                     let threshold = NowPlayingPresentationMetrics.dismissDistance
-                    topDragOffset = reduceMotion ? 0
-                        : pull <= threshold ? pull
-                        : threshold + (pull - threshold) * 0.45
+                    topDragOffset = reduceMotion ? 0 : pull
                     let crossed = pull > threshold
                     if crossed != crossedDismissThreshold {
                         crossedDismissThreshold = crossed
@@ -223,7 +213,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     return
                 }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                // Keep the shrunken state while the page leaves, so the
+                // Keep the slid-down state while the page leaves, so the
                 // zoom continues into the capsule from where the finger
                 // let go instead of snapping back to full size first.
                 dismiss()
@@ -244,8 +234,8 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         isDismissing = true
         if let completion { deferDismissCompletion(completion) }
         if #available(iOS 18.0, *) {
-            // Reverse of the open morph: same spring, page shrinks
-            // back into the capsule it grew out of. Before iOS 18
+            // Reverse of the open morph: same spring, page slides
+            // down and morphs into the capsule it grew out of. Before iOS 18
             // CoverZoomMotion drives the close itself.
             withAnimation(reduceMotion ? .easeOut(duration: 0.2)
                                        : AppAnimation.playerMorph) {
@@ -258,48 +248,31 @@ struct IOSNowPlayingPresentation<Content: View>: View {
 }
 #endif
 
-/// Shrinks the player page toward the fixed bottom capsule as it is
-/// pulled down: the scale anchor is the capsule's center, so the page's
-/// bottom edge settles onto the capsule while its top drops away, and
-/// the corners round off like the capsule's. Without a reported capsule
-/// frame it anchors to the bottom center, where the capsule sits.
-private struct CapsuleShrinkModifier: ViewModifier {
+/// Slides the player page down full-width with the finger, Apple
+/// Music sheet style: no shrink, content travels with the page, the
+/// browsing page underneath stays static and is revealed from the
+/// top. The top corners round off over the first points of pull;
+/// the bottom corners round too but sit off-screen while sliding.
+/// On release past the threshold the zoom morphs the page the last
+/// stretch into the bottom capsule.
+private struct SheetSlideModifier: ViewModifier {
     let progress: CGFloat
-    let pageFrame: CGRect
-    let pageSize: CGSize
     let dragOffset: CGFloat
 
     func body(content: Content) -> some View {
-        let scale = 1 - 0.36 * progress
         content
             // At rest the clip must not bite: this view sits inside the
             // safe area, so an exact clip would cut the page's
             // ignoresSafeArea backdrop at the status bar and home
             // indicator, leaking the page below at top and bottom.
             // Expand the clip well past the safe area at rest and pull
-            // it in as the shrink begins.
+            // it in as the slide begins.
             .clipShape(RoundedRectangle(
-                cornerRadius: 54 * progress, style: .continuous)
+                cornerRadius: 38 * progress, style: .continuous)
                 .inset(by: -120 * (1 - min(1, progress * 4))))
-            .scaleEffect(scale, anchor: anchor)
-            // Card shadow grows as the page lifts off the browsing
-            // page and rounds into a floating card on its way to
-            // the capsule (reference morph), then the zoom lands it.
-            .shadow(color: .black.opacity(0.22 * progress),
-                    radius: 28 * progress, y: 10 * progress)
-            .opacity(1 - 0.06 * progress)
-            // Follow-through toward the capsule, on top of the
-            // anchor shrink, so the page travels with the finger.
-            .offset(y: dragOffset * 0.38)
-    }
-
-    private var anchor: UnitPoint {
-        guard pageSize.width > 0, pageSize.height > 0,
-              let capsule = NowPlayingZoomSource.source(within: pageFrame) else {
-            return UnitPoint(x: 0.5, y: 0.96)
-        }
-        let x = (capsule.frame.midX - pageFrame.minX) / pageSize.width
-        let y = (capsule.frame.midY - pageFrame.minY) / pageSize.height
-        return UnitPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+            .shadow(color: .black.opacity(0.18 * progress),
+                    radius: 24 * progress, y: -6 * progress)
+            // 1:1 with the finger.
+            .offset(y: dragOffset)
     }
 }

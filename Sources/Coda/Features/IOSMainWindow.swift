@@ -372,8 +372,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private var pendingCloseVelocity: CGFloat = 0
     private var dragStart: CGFloat = 0
 
-    private static let dragCornerRadius: CGFloat = 54
-    private static let dragMinimumScale: CGFloat = 0.64
+    private static let dragCornerRadius: CGFloat = 38
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
@@ -552,20 +551,14 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
 
     private func dragGeometry(of surface: UIView, translation: CGFloat) -> Geometry {
         let bounds = surface.bounds
-        // Same curve as the iOS 18+ CapsuleShrinkModifier: progress is
-        // keyed to the dismiss threshold (smoothstepped), the card
-        // scales toward the capsule and follows the finger at 0.38x,
-        // so both system paths morph identically.
-        let raw = min(1, max(0, translation)
-            / (NowPlayingPresentationMetrics.dismissDistance * 1.6))
-        let progress = raw * raw * (3 - 2 * raw)
-        let scale = 1 - (1 - Self.dragMinimumScale) * progress
-        let radius = Self.dragCornerRadius * progress
+        // Same as the iOS 18+ SheetSlideModifier: the full-width page
+        // slides down 1:1 with the finger (Apple Music sheet style,
+        // no shrink), top corners rounding over the first 60pt.
+        let progress = min(1, max(0, translation) / 60)
         return Geometry(
-            transform: CGAffineTransform(translationX: 0, y: max(0, translation) * 0.38)
-                .scaledBy(x: scale, y: scale),
+            transform: CGAffineTransform(translationX: 0, y: max(0, translation)),
             maskFrame: bounds,
-            cornerRadius: max(0, radius) / scale
+            cornerRadius: Self.dragCornerRadius * progress
         )
     }
 
