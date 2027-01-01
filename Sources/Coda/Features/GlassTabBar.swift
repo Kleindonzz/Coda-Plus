@@ -555,6 +555,7 @@ struct TabBarItemLabel: View {
     let icon: String
     let isSelected: Bool
     var metrics: Metrics = .regular
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: metrics.spacing) {
@@ -574,11 +575,12 @@ struct TabBarItemLabel: View {
                     .lineLimit(1)
             }
         }
-        // No accent colour: red on the glass read as a red cover and
-        // the selected title washed out. Full-strength primary against
-        // secondary carries the selection.
+        // Selected label dark gray, matching the top capsule
+        // (light gray in dark mode); unselected secondary.
         .foregroundStyle(isSelected
-                         ? AnyShapeStyle(Color.primary)
+                         ? AnyShapeStyle(colorScheme == .dark
+                                         ? Color(white: 0.85)
+                                         : Color(white: 0.25))
                          : AnyShapeStyle(Color.secondary))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -1665,10 +1667,12 @@ struct FloatingTopCapsule: View {
                               weight: isPreview ? .bold : .medium))
                 .lineLimit(1)
         }
-        // No accent colour anywhere: red glass plus red text washed
-        // the selected title out. Full-strength primary against
-        // secondary carries the selection, readable through the lens.
-        .foregroundStyle(isPreview ? AnyShapeStyle(Color.primary)
+        // Selected label is dark gray per user direction (light gray
+        // in dark mode so it stays readable); unselected secondary.
+        .foregroundStyle(isPreview
+                         ? AnyShapeStyle(colorScheme == .dark
+                                         ? Color(white: 0.85)
+                                         : Color(white: 0.25))
                          : AnyShapeStyle(Color.secondary))
         .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
         .scaleEffect(reduceMotion ? 1
