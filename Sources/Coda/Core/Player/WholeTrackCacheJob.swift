@@ -526,7 +526,15 @@ extension WholeTrackCacheJob {
             defer { try? output.close() }
             for index in ranges.indices {
                 guard let piece = pieces[index] else { throw URLError(.badServerResponse) }
-                try output.write(contentsOf: Data(contentsOf: piece, options: .mappedIfSafe))
+                // Stream the segment across in chunks: a master-tier
+                // segment is tens of megabytes, and holding it whole
+                // beside the playing stream is memory pressure the
+                // switch does not need.
+                let input = try FileHandle(forReadingFrom: piece)
+                while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+                    try output.write(contentsOf: chunk)
+                }
+                try? input.close()
             }
         } catch {
             try? FileManager.default.removeItem(at: joined)
@@ -613,6 +621,11 @@ private final class SegmentDownloader: NSObject, URLSessionDownloadDelegate, @un
     private let lock = NSLock()
     private var continuation: CheckedContinuation<(URL, HTTPURLResponse?), Error>?
     private var task: URLSessionDownloadTask?
+    /// Held until completion: the downloader is created as a temporary,
+    /// so nothing else may be relied on to keep it (or its session, whose
+    /// delegate it is) alive while the transfer runs.
+    private var session: URLSession?
+    private var selfRetain: SegmentDownloader?
     private var movedFile: URL?
     private var response: HTTPURLResponse?
     private var moveError: Error?
@@ -638,6 +651,8 @@ private final class SegmentDownloader: NSObject, URLSessionDownloadDelegate, @un
                 lock.lock()
                 self.continuation = continuation
                 self.onProgress = onProgress
+                self.session = session
+                self.selfRetain = self
                 let task = session.downloadTask(with: request)
                 self.task = task
                 let alreadyCancelled = cancelled
@@ -684,6 +699,8 @@ private final class SegmentDownloader: NSObject, URLSessionDownloadDelegate, @un
         let movedFile = self.movedFile
         let response = self.response ?? (task.response as? HTTPURLResponse)
         let moveError = self.moveError
+        self.session = nil
+        self.selfRetain = nil
         lock.unlock()
         guard let continuation else { return }
         if let error {

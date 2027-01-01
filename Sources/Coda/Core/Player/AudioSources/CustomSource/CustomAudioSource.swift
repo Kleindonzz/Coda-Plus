@@ -247,6 +247,7 @@ struct CustomAudioSource: AudioSource {
                 state.firstError = error
                 state.done = true
             case nil:
+                state.firstError = LXScriptRuntime.RuntimeError.notLoaded
                 state.done = true
             }
         }
@@ -334,7 +335,13 @@ struct CustomAudioSource: AudioSource {
     private static func failure(_ states: [EntryState]) -> Failure {
         let all = states.compactMap { state in state.reason.map { (script: state.entry.script, reason: $0) } }
         let meaningful = all.filter { !$0.reason.contains(String(localized: "不支持")) }
-        return Failure(reasons: meaningful.isEmpty ? all : meaningful)
+        let reasons = meaningful.isEmpty ? all : meaningful
+        // Never an empty failure: a race with no rounds to ask (every
+        // script unloaded or serving no matching platform) still owes
+        // the log and the listener a reason.
+        return Failure(reasons: reasons.isEmpty
+            ? [(script: String(localized: "自定义音源"), reason: String(localized: "没有可用的自定义音源"))]
+            : reasons)
     }
 
     // MARK: - One request

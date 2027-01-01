@@ -1437,7 +1437,9 @@ final class PlayerService: ObservableObject {
             // at a time). Only a source the user picked by name stays
             // single-source below.
             if choice == nil {
+                RunLog.info(.playback, "音质切换开始 \(track.id) -> \(wantedTier.rawValue) at=\(Int(progress))")
                 let race = await PlaybackSourceResolver.resolveQualityPick(track, wanted: wantedTier)
+                RunLog.info(.playback, "音质切换竞速完成 \(track.id) url=\(race.url != nil) external=\(race.external?.id.rawValue ?? "official")")
                 guard !Task.isCancelled, generation == resolveGeneration,
                       currentTrack?.id == track.id, scope == offlineAccountScope else { return }
                 if let raceURL = race.url, race.data?.freeTrialInfo == nil || isTrial {
@@ -1501,7 +1503,9 @@ final class PlayerService: ObservableObject {
             // out simply falls through to the ordinary install (and its
             // rollback), with the old stream untouched until then.
             if isPlaying, !url.isFileURL {
+                RunLog.info(.playback, "音质切换预加载 \(track.id) served=\(served ?? "?")")
                 await Self.preloadReplacement(url: url, at: livePlaybackTime)
+                RunLog.info(.playback, "音质切换预加载完成 \(track.id)")
                 guard !Task.isCancelled, generation == resolveGeneration,
                       currentTrack?.id == track.id, scope == offlineAccountScope else { return }
             }
@@ -1556,8 +1560,10 @@ final class PlayerService: ObservableObject {
             currentExternalSourceID = external?.id
             streamOrigin = AudioCacheOrigin(sourceID: external?.id, pin: external?.pin)
             AudioSpectrum.shared.beginPreparing()
+            RunLog.info(.playback, "音质切换换装 \(track.id) at=\(Int(position))")
             let loaded = await loadResolvedURL(track, url: url, durationMS: durationMS,
                 generation: generation, resumeAt: position)
+            RunLog.info(.playback, "音质切换换装完成 \(track.id) loaded=\(loaded)")
             guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
             if case .loaded = loaded {
                 scheduleLyricsResync()
@@ -1612,7 +1618,16 @@ final class PlayerService: ObservableObject {
     /// Bounded: a slow source never holds the switch (or the old stream)
     /// hostage, and any failure is the install path's to roll back.
     private static func preloadReplacement(url: URL, at position: TimeInterval) async {
+        // Only plain web streams warm up this way: a custom-scheme or
+        // encrypted address needs the engine's resource loader, and a
+        // standby player without it can only fail. A non-finite live
+        // position (an indefinite item time) must never reach CMTime.
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              position.isFinite else { return }
         let item = AVPlayerItem(url: url)
+        // Warm only the stretch the swap lands on; buffering the whole
+        // tier beside the playing stream is memory the switch does not need.
+        item.preferredForwardBufferDuration = 2
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
         player.automaticallyWaitsToMinimizeStalling = false
