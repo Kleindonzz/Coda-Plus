@@ -1209,24 +1209,26 @@ struct FloatingTopCapsule: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            // Selected-segment glass slider.
-            Capsule()
-                // Barely-there fill: the capsule's own Liquid Glass does
-                // the refracting, a heavier white fill read as solid.
-                .fill(.white.opacity(0.13))
+            // Selected-segment slider: its own Liquid Glass, the same
+            // native material as the capsule body and the bottom Safari
+            // capsule. A plain white fill read as a flat pill with no
+            // refraction, so the current page never looked like glass.
+            Color.clear
+                .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
+                .compatGlass(interactive: true, in: Capsule())
                 .overlay {
                     Capsule().fill(LinearGradient(
-                        colors: [.white.opacity(0.28), .white.opacity(0.02)],
+                        colors: [.white.opacity(0.35), .white.opacity(0.05)],
                         startPoint: .top, endPoint: .bottom))
                 }
                 .overlay {
                     Capsule().stroke(
-                        LinearGradient(colors: [.white.opacity(0.9), .white.opacity(0.15),
-                                                .white.opacity(0.55)],
+                        LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
+                                                .white.opacity(0.6)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 1)
+                        lineWidth: 1.2)
                 }
-                .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
                 .offset(x: Self.inset + sliderX)
                 .animation(dragging ? nil : spring, value: sliderX)
                 .allowsHitTesting(false)
@@ -1240,6 +1242,16 @@ struct FloatingTopCapsule: View {
         .frame(width: Self.segmentWidth * CGFloat(tabs.count) + Self.inset * 2,
                height: Self.height)
         .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
+        .overlay {
+            // Bright rim so the glass edge reads over flat page
+            // backgrounds, where refraction alone is invisible.
+            Capsule().stroke(
+                LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.1),
+                                        .white.opacity(0.35)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .contentShape(Capsule())
         .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
         .animation(reduceMotion ? .easeOut(duration: 0.15)

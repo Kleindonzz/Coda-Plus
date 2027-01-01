@@ -4,6 +4,7 @@ import SwiftUI
 /// Settings › 关于. The disclaimer sheet is hosted on the Form by the caller.
 struct AboutSections: View {
     @Binding var showsDisclaimer: Bool
+    @State private var showsLicenses = false
     private let info = AppAboutInfo()
 
     var body: some View {
@@ -39,13 +40,31 @@ struct AboutSections: View {
                 AboutLinkRow(title: "版本发布", systemImage: "shippingbox", detail: nil, url: url)
             }
 
-            NavigationLink(value: Destination.settings(.licenses)) {
-                Label("开源许可与致谢", systemImage: "doc.text")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+            // Plain button + state push, like the settings root rows:
+            // value links with a simultaneous capture gesture stopped
+            // answering taps in the grouped form.
+            Button {
+                FrostedBackdropStore.shared.captureNested()
+                showsLicenses = true
+            } label: {
+                HStack {
+                    Label("开源许可与致谢", systemImage: "doc.text")
+                    Spacer()
+                    #if os(iOS)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    #endif
+                }
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .captureFrostedBackdropOnTap()
+            .buttonStyle(.plain)
             .pageFormNavigationRow()
+            .navigationDestination(isPresented: $showsLicenses) {
+                SettingsPageView(page: .licenses)
+            }
 
             Button {
                 showsDisclaimer = true

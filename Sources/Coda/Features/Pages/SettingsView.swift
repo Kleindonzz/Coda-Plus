@@ -19,9 +19,25 @@ enum SettingsPage: Hashable {
     case licenses
 }
 
+/// Opens a second-level settings page from a root row. Rows are plain
+/// buttons driving this action: a value NavigationLink with a simultaneous
+/// tap gesture (frosted-backdrop capture) stopped answering taps in the
+/// grouped form, first on the label text, then on the whole row.
+private struct OpenSettingsPageKey: EnvironmentKey {
+    static let defaultValue: (SettingsPage) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var openSettingsPage: (SettingsPage) -> Void {
+        get { self[OpenSettingsPageKey.self] }
+        set { self[OpenSettingsPageKey.self] = newValue }
+    }
+}
+
 /// The settings root: account management in place, everything else one level down.
 struct SettingsView: View {
     @StateObject private var accountsPresentation = MusicAccountsPresentation()
+    @State private var pushedPage: SettingsPage?
     #if os(iOS)
     /// Edit mode for the Form, read by the account cards.
     @State private var editMode: EditMode = .inactive
@@ -36,6 +52,15 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settingsForm")
         }
         .settingsPageBackground()
+        .environment(\.openSettingsPage) { page in
+            // Capture before the push covers this page: the pushed
+            // page's frosted backdrop blurs it.
+            FrostedBackdropStore.shared.captureNested()
+            pushedPage = page
+        }
+        .navigationDestination(item: $pushedPage) { page in
+            SettingsPageView(page: page)
+        }
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
     }
 
@@ -116,20 +141,27 @@ struct SettingsPageLink<Status: View>: View {
     let title: LocalizedStringKey
     let systemImage: String
     @ViewBuilder var status: Status
+    @Environment(\.openSettingsPage) private var openSettingsPage
 
     var body: some View {
-        NavigationLink(value: Destination.settings(page)) {
+        Button {
+            openSettingsPage(page)
+        } label: {
             HStack {
                 Label(title, systemImage: systemImage)
                 Spacer()
                 status.foregroundStyle(.secondary)
+                #if os(iOS)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                #endif
             }
-            // Whole row tappable, label text included: without an explicit
-            // hit shape the link only answers on part of the row.
+            .foregroundStyle(.primary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .captureFrostedBackdropOnTap()
+        .buttonStyle(.plain)
         .pageFormNavigationRow()
     }
 }

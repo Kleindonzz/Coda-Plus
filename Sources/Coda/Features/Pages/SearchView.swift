@@ -554,6 +554,11 @@ struct SearchView: View {
     /// and field text sized to match, content scrolls underneath.
     private var exploreStickyHeader: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.control) {
+            // Capsule mode: the floating top capsule carries the title,
+            // so the 探索 capsule leaves the layout entirely — keeping it
+            // invisible-but-present pushed the search field off-center.
+            // The field then spans the full row with symmetric insets.
+            if !topCapsuleActive {
             // Tapping 探索 scrolls the page back to the top, like
             // re-tapping a bottom tab. The whole capsule is the target.
             Button {
@@ -573,11 +578,7 @@ struct SearchView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(.isHeader)
             .accessibilityHint("回到页面顶部")
-            // Capsule mode: the floating top capsule carries the title;
-            // keep the space so the search field does not jump.
-            .opacity(topCapsuleActive ? 0 : 1)
-            .allowsHitTesting(!topCapsuleActive)
-            .accessibilityHidden(topCapsuleActive)
+            }
             glassSearchField
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
