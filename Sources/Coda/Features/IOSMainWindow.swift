@@ -675,21 +675,35 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         pan?.isEnabled = false
         tap?.isEnabled = false
         let generation = closeGeneration
+        var cleared = false
         let clear = { [weak self] in
-            guard let self, self.closeGeneration == generation else { return }
+            guard let self, !cleared, self.closeGeneration == generation else { return }
+            cleared = true
             self.animator?.stopAnimation(true)
             self.animator = nil
+            self.fadeAnimator?.stopAnimation(true)
+            self.fadeAnimator = nil
             self.stopMorph()
             surface.isHidden = true
             surface.mask = nil
             surface.transform = .identity
             surface.alpha = 0
+            self.isClosing = false
             self.morphActive = false
             NowPlayingMorphState.shared.controlsOpacity = 1
-            self.fadeAnimator = nil
             completion()
         }
         if fade {
+            // Watchdog: cleanup must not depend on the fade
+            // animator's completion alone. If that completion
+            // never fires (animator stopped/paused mid-fade),
+            // the half-faded page slice stays on the capsule
+            // as a blurred block covering its left half. Force
+            // the same clear shortly after the fade should
+            // have ended; the generation guard keeps a
+            // reversed/reopened surface untouched, and `clear`
+            // is idempotent so completion runs exactly once.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { clear() }
             // Opacity gradient only across the final points into
             // the capsule: the page stays fully opaque for the
             // whole slide, then this short fade reveals the real
