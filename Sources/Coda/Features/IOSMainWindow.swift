@@ -648,7 +648,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             : lerp(zoomSource.cornerRadius, Self.dragCornerRadius, smooth(p / 0.35))
         return Geometry(
             transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenated(CGAffineTransform(
+                .concatenating(CGAffineTransform(
                     translationX: center.x - window.bounds.midX,
                     y: center.y - window.bounds.midY)),
             maskFrame: CGRect(x: bounds.midX - size.width / 2,
