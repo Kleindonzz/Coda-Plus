@@ -372,8 +372,8 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private var pendingCloseVelocity: CGFloat = 0
     private var dragStart: CGFloat = 0
 
-    private static let dragCornerRadius: CGFloat = 36
-    private static let dragMinimumScale: CGFloat = 0.86
+    private static let dragCornerRadius: CGFloat = 54
+    private static let dragMinimumScale: CGFloat = 0.64
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
@@ -428,7 +428,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // Response-based like the iOS 18 zoom: a soft start, no hard stop.
         let animator = UIViewPropertyAnimator(
             duration: 0,
-            timingParameters: Self.spring(response: 0.5, dampingFraction: 0.94)
+            timingParameters: Self.spring(response: 0.46, dampingFraction: 0.86)
         )
         animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
         run(animator) { position in
@@ -453,7 +453,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let target = collapsedGeometry(of: surface)
         let animator = UIViewPropertyAnimator(
             duration: 0,
-            timingParameters: Self.spring(response: 0.42, dampingFraction: 1, velocity: velocity)
+            timingParameters: Self.spring(response: 0.46, dampingFraction: 0.86, velocity: velocity)
         )
         animator.addAnimations { self.apply(target, to: surface) }
         guard target.fades else {
@@ -552,11 +552,17 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
 
     private func dragGeometry(of surface: UIView, translation: CGFloat) -> Geometry {
         let bounds = surface.bounds
-        let progress = min(1, max(0, translation) / max(1, bounds.height))
+        // Same curve as the iOS 18+ CapsuleShrinkModifier: progress is
+        // keyed to the dismiss threshold (smoothstepped), the card
+        // scales toward the capsule and follows the finger at 0.38x,
+        // so both system paths morph identically.
+        let raw = min(1, max(0, translation)
+            / (NowPlayingPresentationMetrics.dismissDistance * 1.6))
+        let progress = raw * raw * (3 - 2 * raw)
         let scale = 1 - (1 - Self.dragMinimumScale) * progress
-        let radius = Self.dragCornerRadius * min(1, translation / 40)
+        let radius = Self.dragCornerRadius * progress
         return Geometry(
-            transform: CGAffineTransform(translationX: 0, y: max(0, translation))
+            transform: CGAffineTransform(translationX: 0, y: max(0, translation) * 0.38)
                 .scaledBy(x: scale, y: scale),
             maskFrame: bounds,
             cornerRadius: max(0, radius) / scale
@@ -654,7 +660,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let relative = remaining > 1 ? min(8, max(0, -velocity / remaining)) : 0
         let animator = UIViewPropertyAnimator(
             duration: 0,
-            timingParameters: Self.spring(response: 0.38, dampingFraction: 0.86, velocity: relative)
+            timingParameters: Self.spring(response: 0.38, dampingFraction: 0.72, velocity: relative)
         )
         animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
         run(animator) { position in

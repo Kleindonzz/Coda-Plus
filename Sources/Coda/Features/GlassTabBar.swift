@@ -863,7 +863,10 @@ struct IOSMiniPlayerBar: View {
         guard player.hasCurrentTrack else { return }
         #if os(iOS)
         if #available(iOS 18.0, *) {
-            player.showNowPlaying = true
+            // Same spring as the close, so the zoom morph is symmetric.
+            withAnimation(AppAnimation.playerMorph) {
+                player.showNowPlaying = true
+            }
         } else {
             withAnimation(NowPlayingPresentationMetrics.presentationAnimation) {
                 player.showNowPlaying = true

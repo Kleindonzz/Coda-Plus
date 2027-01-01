@@ -243,7 +243,17 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         guard !isDismissing else { return }
         isDismissing = true
         if let completion { deferDismissCompletion(completion) }
-        isPresented = false
+        if #available(iOS 18.0, *) {
+            // Reverse of the open morph: same spring, page shrinks
+            // back into the capsule it grew out of. Before iOS 18
+            // CoverZoomMotion drives the close itself.
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2)
+                                       : AppAnimation.playerMorph) {
+                isPresented = false
+            }
+        } else {
+            isPresented = false
+        }
     }
 }
 #endif
@@ -260,7 +270,7 @@ private struct CapsuleShrinkModifier: ViewModifier {
     let dragOffset: CGFloat
 
     func body(content: Content) -> some View {
-        let scale = 1 - 0.30 * progress
+        let scale = 1 - 0.36 * progress
         content
             // At rest the clip must not bite: this view sits inside the
             // safe area, so an exact clip would cut the page's
@@ -272,9 +282,15 @@ private struct CapsuleShrinkModifier: ViewModifier {
                 cornerRadius: 54 * progress, style: .continuous)
                 .inset(by: -120 * (1 - min(1, progress * 4))))
             .scaleEffect(scale, anchor: anchor)
-            // A little follow-through toward the capsule, on top of the
+            // Card shadow grows as the page lifts off the browsing
+            // page and rounds into a floating card on its way to
+            // the capsule (reference morph), then the zoom lands it.
+            .shadow(color: .black.opacity(0.22 * progress),
+                    radius: 28 * progress, y: 10 * progress)
+            .opacity(1 - 0.06 * progress)
+            // Follow-through toward the capsule, on top of the
             // anchor shrink, so the page travels with the finger.
-            .offset(y: dragOffset * 0.30)
+            .offset(y: dragOffset * 0.38)
     }
 
     private var anchor: UnitPoint {

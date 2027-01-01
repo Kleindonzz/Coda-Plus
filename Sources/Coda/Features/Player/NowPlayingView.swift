@@ -203,7 +203,7 @@ struct NowPlayingView: View {
         if let dismissNowPlayingAction {
             dismissNowPlayingAction()
         } else {
-            withAnimation(NowPlayingPresentationMetrics.presentationAnimation) {
+            withAnimation(AppAnimation.playerMorph) {
                 player.showNowPlaying = false
             }
         }

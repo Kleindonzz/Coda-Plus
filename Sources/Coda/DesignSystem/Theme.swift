@@ -195,6 +195,13 @@ enum AppAnimation {
     static let press = Animation.spring(response: 0.32, dampingFraction: 0.62)
     static let morph = Animation.spring(response: 0.34, dampingFraction: 0.78)
     static let release = Animation.spring(response: 0.38, dampingFraction: 0.72)
+    /// Player page open/close morph (Apple Music reference): the page
+    /// grows out of the bottom capsule and shrinks back into it with
+    /// the same spring both ways, so open and close read as one
+    /// reversible surface. Slightly slower/softer than `morph`
+    /// because the surface is full-screen; damping stays high enough
+    /// that the bottom edge never lifts off the capsule on landing.
+    static let playerMorph = Animation.spring(response: 0.46, dampingFraction: 0.86)
     static let bouncy = Animation.spring(response: 0.4, dampingFraction: 0.6)
     static let snappy = Animation.spring(response: 0.25, dampingFraction: 0.8)
 
