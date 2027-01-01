@@ -37,6 +37,7 @@ private struct PreviewBackdrop<Content: View>: View {
     }
 }
 
+#if os(iOS)
 private struct TopCapsulePreviewHost: View {
     @State private var selection: IOSTab = .home
 
@@ -62,6 +63,7 @@ struct FloatingTopCapsule_Previews: PreviewProvider {
         .previewLayout(.fixed(width: 390, height: 320))
     }
 }
+#endif
 
 private struct BottomCapsulePreviewHost: View {
     @State private var selection: IOSTab = .search
