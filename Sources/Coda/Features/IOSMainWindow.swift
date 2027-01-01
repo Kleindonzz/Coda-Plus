@@ -436,6 +436,17 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     }
     private var dragMode: DragMode = .page(base: 0)
     private var dragProgress: CGFloat = 1
+    /// Apple Music anchor layer (slow-motion reference): in the
+    /// last phase the page cross-fades into a glass card whose
+    /// cover truly shrinks into the capsule's left cover slot,
+    /// title follows beside it and mini controls fade in right.
+    private var anchorCard: UIVisualEffectView?
+    private var anchorCover: UIImageView?
+    private var anchorTitle: UILabel?
+    private var anchorArtist: UILabel?
+    private var anchorControls: UIImageView?
+    private var anchorCoverURL: URL?
+    private var morphActive = false
 
     private static let dragCornerRadius: CGFloat = 38
     /// Scheme 1 staged geometry: progress 1...0.4 is the sheet
@@ -485,6 +496,8 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             surface.transform = .identity
             surface.isHidden = true
         }
+        removeAnchor()
+        morphActive = false
         if let pan { pan.view?.removeGestureRecognizer(pan) }
         pan = nil
         if let tap { tap.view?.removeGestureRecognizer(tap) }
@@ -695,6 +708,8 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             surface.mask = nil
             surface.transform = .identity
             surface.alpha = 0
+            self.morphActive = false
+            self.removeAnchor()
             self.fadeAnimator = nil
             completion()
         }
@@ -704,8 +719,13 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             // whole slide, then this short fade reveals the real
             // capsule underneath with no leftover slice and no
             // hard cut at hand-off.
-            let fadeAnimator = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) {
+            let fadeAnimator = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) { [weak self] in
                 surface.alpha = 0
+                self?.anchorCard?.alpha = 0
+                self?.anchorCover?.alpha = 0
+                self?.anchorTitle?.alpha = 0
+                self?.anchorArtist?.alpha = 0
+                self?.anchorControls?.alpha = 0
             }
             fadeAnimator.addCompletion { _ in clear() }
             self.fadeAnimator = fadeAnimator
@@ -739,6 +759,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             morphDampingFraction = 0.98 - 0.1 * speed
         }
         morphVelocity = velocity
+        morphActive = true
         morphSettled = settled
         morphLastTime = 0
         morphStartProgress = start
@@ -833,34 +854,27 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     /// while progress-dragging so grabbing mid-morph and
     /// reversing direction stay on the same path (scheme 5).
     private func stagedGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
+        // Apple Music slow-motion geometry: the card moves down
+        // AND shrinks continuously from the first frame (about
+        // 92% width early, 70% mid-way), corners round to ~38
+        // at once, height closes late; no full-width slide phase
+        // and no cropped slice. Opening retraces it.
         let bounds = surface.bounds
         let p = min(1, max(0, progress))
         let collapsed = collapsedGeometry(of: surface)
-        let slideDistance = bounds.height * 0.52
-        if p >= Self.slidePhaseEnd {
-            // Sheet slide: full width, no shrink, corners to 38.
-            let q = (p - Self.slidePhaseEnd) / (1 - Self.slidePhaseEnd)
-            return Geometry(
-                transform: CGAffineTransform(
-                    translationX: 0, y: (1 - q) * slideDistance),
-                maskFrame: bounds,
-                cornerRadius: Self.dragCornerRadius * (1 - q))
-        }
-        // Shrink: height closes first (mask strip + centre
-        // travel), width narrows only in the final third.
-        let heightT = Self.smoothstep(0, 0.45, p)
-        let widthT = Self.smoothstep(0, 0.33, p)
+        let scaleT = Self.smoothstep(0, 0.88, p)
         let scale = collapsed.transform.a
-            + (1 - collapsed.transform.a) * widthT
-        let ty = collapsed.transform.ty
-            + (slideDistance - collapsed.transform.ty) * heightT
-        let tx = collapsed.transform.tx * (1 - widthT)
+            + (1 - collapsed.transform.a) * scaleT
+        let travelT = Self.smoothstep(0, 0.92, p)
+        let ty = collapsed.transform.ty * (1 - travelT)
+        let tx = collapsed.transform.tx * (1 - scaleT)
+        let heightT = Self.smoothstep(0, 0.38, p)
         let maskHeight = collapsed.maskFrame.height
             + (bounds.height - collapsed.maskFrame.height) * heightT
-        let maskY = collapsed.maskFrame.minY
-            + (0 - collapsed.maskFrame.minY) * heightT
+        let maskY = collapsed.maskFrame.minY * (1 - heightT)
         let radius = collapsed.cornerRadius
-            + (Self.dragCornerRadius - collapsed.cornerRadius) * heightT
+            + (Self.dragCornerRadius - collapsed.cornerRadius)
+            * Self.smoothstep(0.55, 1, p)
         return Geometry(
             transform: CGAffineTransform(scaleX: scale, y: scale)
                 .concatenating(CGAffineTransform(translationX: tx, y: ty)),
@@ -881,6 +895,8 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
 
     private func settleOpen() {
         guard let surface else { return }
+        morphActive = false
+        removeAnchor()
         fadeAnimator?.stopAnimation(true)
         fadeAnimator = nil
         surface.transform = .identity
@@ -965,11 +981,14 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let magnet = 16 * Self.smoothstep(70, 130, translation)
         let radius = Self.dragCornerRadius
             * min(1, max(0, translation) / 60)
+        // Reference: the card already shrinks while pulling.
+        let scale = 1 - 0.09 * min(1, max(0, translation) / 320)
         return Geometry(
-            transform: CGAffineTransform(
-                translationX: 0, y: translation + magnet),
+            transform: CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(
+                    translationX: 0, y: translation + magnet)),
             maskFrame: bounds,
-            cornerRadius: radius)
+            cornerRadius: radius / scale)
     }
 
     private func installMask(on surface: UIView, geometry: Geometry) {
@@ -983,6 +1002,118 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         surface.transform = geometry.transform
         mask.frame = geometry.maskFrame
         mask.layer.cornerRadius = geometry.cornerRadius
+        if morphActive { updateAnchor(surface: surface, progress: morphProgress) }
+    }
+
+    private func removeAnchor() {
+        anchorCard?.removeFromSuperview(); anchorCard = nil
+        anchorCover?.removeFromSuperview(); anchorCover = nil
+        anchorTitle?.removeFromSuperview(); anchorTitle = nil
+        anchorArtist?.removeFromSuperview(); anchorArtist = nil
+        anchorControls?.removeFromSuperview(); anchorControls = nil
+    }
+
+    /// Last-phase anchor cross-fade: surface fades out between
+    /// progress 0.5...0.25 while the glass card + cover + title
+    /// + mini controls land exactly on the capsule (reverse on
+    /// open, cover grows out of the capsule slot).
+    private func updateAnchor(surface: UIView, progress: CGFloat) {
+        guard let window = surface.window,
+              let source = NowPlayingZoomSource.source(within: window.bounds)
+        else { return }
+        let p = min(1, max(0, progress))
+        let fade = 1 - Self.smoothstep(0.25, 0.5, p)
+        if fade <= 0.01 {
+            if anchorCard != nil { removeAnchor() }
+            if surface.alpha != 1, !isClosing || p > 0.5 { surface.alpha = 1 }
+            return
+        }
+        if anchorCard == nil { buildAnchor(in: window) }
+        guard let card = anchorCard, let cover = anchorCover,
+              let title = anchorTitle, let artist = anchorArtist,
+              let controls = anchorControls else { return }
+        surface.alpha = 1 - fade
+        let capsule = source.frame
+        let q = Self.smoothstep(0, 0.5, p) // 0 capsule, 1 mid-card
+        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * q }
+        func lerpRect(_ a: CGRect, _ b: CGRect) -> CGRect {
+            CGRect(x: lerp(a.minX, b.minX), y: lerp(a.minY, b.minY),
+                   width: lerp(a.width, b.width), height: lerp(a.height, b.height))
+        }
+        let midCard = CGRect(x: 14, y: window.bounds.height * 0.42,
+                             width: window.bounds.width - 28,
+                             height: window.bounds.height * 0.46)
+        card.frame = lerpRect(capsule, midCard)
+        card.layer.cornerRadius = lerp(source.cornerRadius, 38)
+        card.alpha = fade
+        let coverSize = capsule.height - 14
+        let coverEnd = CGRect(x: capsule.minX + 7, y: capsule.minY + 7,
+                              width: coverSize, height: coverSize)
+        let coverMid = CGRect(x: midCard.minX + 18, y: midCard.minY + 18,
+                              width: midCard.width * 0.52,
+                              height: midCard.width * 0.52)
+        cover.frame = lerpRect(coverEnd, coverMid)
+        cover.layer.cornerRadius = lerp(8, 14)
+        cover.alpha = fade
+        let titleEnd = CGRect(x: coverEnd.maxX + 10, y: capsule.minY + 8,
+                              width: capsule.width * 0.5, height: 18)
+        let titleMid = CGRect(x: midCard.minX + 18, y: coverMid.maxY + 12,
+                              width: midCard.width - 36, height: 22)
+        title.frame = lerpRect(titleEnd, titleMid)
+        title.font = .systemFont(ofSize: lerp(13.5, 17), weight: .semibold)
+        title.alpha = fade
+        artist.frame = title.frame.offsetBy(dx: 0, dy: title.frame.height)
+        artist.font = .systemFont(ofSize: lerp(11.5, 14))
+        artist.alpha = fade * 0.75
+        controls.frame = CGRect(x: capsule.maxX - 76,
+                                y: capsule.midY - 13, width: 64, height: 26)
+        controls.alpha = fade * (1 - q)
+    }
+
+    private func buildAnchor(in window: UIWindow) {
+        let card = UIVisualEffectView(
+            effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        card.clipsToBounds = true
+        card.layer.cornerCurve = .continuous
+        card.isUserInteractionEnabled = false
+        let cover = UIImageView()
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.layer.cornerCurve = .continuous
+        cover.backgroundColor = .darkGray
+        cover.isUserInteractionEnabled = false
+        let title = UILabel()
+        title.textColor = .white
+        title.lineBreakMode = .byTruncatingTail
+        let artist = UILabel()
+        artist.textColor = .white
+        artist.lineBreakMode = .byTruncatingTail
+        let controls = UIImageView()
+        controls.contentMode = .scaleAspectFit
+        controls.tintColor = .white
+        let playing = PlayerService.shared.isPlaying
+        controls.image = UIImage(
+            systemName: playing ? "pause.fill" : "play.fill")
+        if let track = PlayerService.shared.currentTrack {
+            title.text = track.name
+            artist.text = track.artistNames
+            if let url = track.album.picUrl?.resizedImageURL(512),
+               url != anchorCoverURL {
+                anchorCoverURL = url
+                Task { [weak self] in
+                    if let (data, _) = try? await URLSession.shared.data(from: url),
+                       let image = UIImage(data: data) {
+                        await MainActor.run { self?.anchorCover?.image = image }
+                    }
+                }
+            }
+        }
+        for view in [card, cover, title, artist, controls] as [UIView] {
+            view.alpha = 0
+            window.addSubview(view)
+        }
+        anchorCard = card; anchorCover = cover; anchorTitle = title
+        anchorArtist = artist; anchorControls = controls
     }
 
     // MARK: Drag
