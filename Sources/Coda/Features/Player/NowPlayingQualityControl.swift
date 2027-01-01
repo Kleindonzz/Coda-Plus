@@ -101,11 +101,11 @@ struct NowPlayingQualityControl: View {
     /// tier is on its way, and 切换音源 at the bottom. Picking a tier
     /// switches the current song to it right away.
     #if os(iOS)
-    private var optionRowHeight: CGFloat { 44 }
-    private var optionFontSize: CGFloat { 16 }
+    private var optionRowHeight: CGFloat { 38 }
+    private var optionFontSize: CGFloat { 14 }
     #else
-    private var optionRowHeight: CGFloat { 36 }
-    private var optionFontSize: CGFloat { 13 }
+    private var optionRowHeight: CGFloat { 32 }
+    private var optionFontSize: CGFloat { 12 }
     #endif
 
     /// The serving source's name: an external source when one is playing,
@@ -261,10 +261,10 @@ struct NowPlayingQualityControl: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if player.externalSource == nil, let provider = player.currentTrack?.provider {
-                    PlatformMark(provider: provider, size: 16)
+                    PlatformMark(provider: provider, size: 14)
                 } else {
                     Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 Text(sourceName)
                     .font(.system(size: optionFontSize - 1, weight: .medium))
@@ -272,10 +272,10 @@ struct NowPlayingQualityControl: View {
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
+            .padding(.top, 13)
+            .padding(.bottom, 10)
 
-            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 18)
+            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 16)
 
             VStack(spacing: 0) {
                 ForEach(AudioQuality.allCases) { quality in
@@ -289,26 +289,26 @@ struct NowPlayingQualityControl: View {
                         showsOptions = false
                         Task { await service.switchAudioQuality(to: quality, alwaysHighest: false) }
                     } label: {
-                        HStack(spacing: 18) {
+                        HStack(spacing: 14) {
                             Text(quality.displayName)
                                 .font(.system(size: optionFontSize, weight: isCurrent ? .semibold : .regular))
                                 .foregroundStyle(isCurrent ? Color.black : Color.white.opacity(0.94))
                                 .lineLimit(1)
-                                .padding(.horizontal, 13)
-                                .frame(minWidth: 64, minHeight: 30)
+                                .padding(.horizontal, 11)
+                                .frame(minWidth: 56, minHeight: 26)
                                 .background(Capsule().fill(isCurrent ? Color.white : .clear))
                                 .overlay {
                                     Capsule().strokeBorder(
                                         isCurrent ? Color.clear : Color.white.opacity(0.45),
                                         lineWidth: 0.75)
                                 }
-                                .frame(width: 88, alignment: .leading)
+                                .frame(width: 78, alignment: .leading)
                             if let progress {
                                 HStack(spacing: 6) {
                                     if let fraction = progress.fraction {
                                         ProgressView(value: fraction)
                                             .progressViewStyle(.linear)
-                                            .frame(width: 32)
+                                            .frame(width: 28)
                                     } else if progress.isActive {
                                         ProgressView().controlSize(.mini)
                                     }
@@ -334,11 +334,11 @@ struct NowPlayingQualityControl: View {
                             Spacer(minLength: 8)
                             if local != nil {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 15, weight: .semibold))
+                                    .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(.white)
                             }
                         }
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 16)
                         .frame(height: optionRowHeight)
                         .contentShape(Rectangle())
                     }
@@ -348,9 +348,9 @@ struct NowPlayingQualityControl: View {
                         quality, isCurrent: isCurrent, local: local, progress: progress))
                 }
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
 
-            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 18)
+            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 16)
 
             Button {
                 let service = player
@@ -369,20 +369,20 @@ struct NowPlayingQualityControl: View {
                         .font(.system(size: optionFontSize, weight: .medium))
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.65))
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 16)
                 .frame(height: optionRowHeight + 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .frame(width: 276)
-        .background(Color.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+        .frame(width: 250)
+        .background(Color.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
         }
         .environment(\.colorScheme, .dark)
@@ -515,10 +515,10 @@ private struct QualityOptionsPresentation<Panel: View>: ViewModifier {
         } else {
             content.sheet(isPresented: $isPresented) {
                 panel()
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                     .padding(.top, 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .presentationDetents([.height(520)])
+                    .presentationDetents([.height(440)])
                     .presentationDragIndicator(.visible)
                     .interactiveDismissDisabled(false)
             }
