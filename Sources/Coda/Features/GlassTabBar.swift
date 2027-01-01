@@ -1188,7 +1188,11 @@ private struct MiniPlayerZoomSource: ViewModifier {
 /// carries the lens across segments with a fluid lag and a live
 /// preview, and releasing springs it shut onto the segment it covers.
 /// A quick tap flies the lens to the tapped segment and settles the
-/// same way, so the pill stretches instead of teleporting.
+/// same way, so the pill stretches instead of teleporting. Each phase
+/// has its own spring: press overshoots elastically, the label swells
+/// a beat behind the glass, dragging stretches the lens with finger
+/// velocity and lightly magnetises to segment centres, and release
+/// projects the flick momentum before rebounding onto its segment.
 struct FloatingTopCapsule: View {
     let selection: IOSTab
     let onSelect: (IOSTab) -> Void
@@ -1204,6 +1208,19 @@ struct FloatingTopCapsule: View {
     @State private var lensCenter: CGFloat?
     @State private var dragStartCenter: CGFloat = 0
     @State private var maxDragDistance: CGFloat = 0
+    /// Smoothed finger velocity (pt/s) while the lens is down; drives
+    /// the velocity stretch and the release momentum projection. A tap
+    /// on another segment seeds it synthetically so the flying lens
+    /// stretches too, then the idle decay relaxes it.
+    @State private var dragVelocity: CGFloat = 0
+    @State private var lastDragLocationX: CGFloat?
+    @State private var lastDragTime: Date?
+    /// Invalidates a pending velocity-decay task when newer input lands.
+    @State private var velocityGeneration = 0
+    /// The drag has covered a segment other than the selection; a
+    /// release back on the selection then rebounds without the
+    /// momentum projection carrying it past home.
+    @State private var dragVisitedOther = false
 
     private static let segmentWidth: CGFloat = 88
     private static let height: CGFloat = 48
@@ -1222,7 +1239,37 @@ struct FloatingTopCapsule: View {
         Self.inset + CGFloat(index) * Self.segmentWidth + Self.segmentWidth / 2
     }
     private var effectiveCenter: CGFloat {
-        lensCenter ?? segmentCenter(selectedIndex)
+        lensCenter.map { displayedCenter(raw: $0) } ?? segmentCenter(selectedIndex)
+    }
+
+    /// Where the lens actually sits for a raw finger centre: a light
+    /// magnetic pull toward the nearest segment centre (strongest at
+    /// the centre, gone at the boundary, so the preview flip point
+    /// does not move) and a rubber band past either end instead of a
+    /// hard stop. Reduce Motion tracks 1:1 with a plain clamp.
+    private func displayedCenter(raw: CGFloat) -> CGFloat {
+        let lo = segmentCenter(0)
+        let hi = segmentCenter(tabs.count - 1)
+        guard !reduceMotion else { return min(max(raw, lo), hi) }
+        if raw < lo { return lo - min((lo - raw) * 0.18, 12) }
+        if raw > hi { return hi + min((raw - hi) * 0.18, 12) }
+        let nearest = segmentCenter(index(for: raw))
+        let offset = raw - nearest
+        let pull = 0.32 * exp(-pow(Double(offset) / 18, 2))
+        return nearest + offset * CGFloat(1 - pull)
+    }
+
+    private func index(for x: CGFloat) -> Int {
+        let raw = Int(((x - Self.inset) / Self.segmentWidth).rounded(.down))
+        return min(max(raw, 0), tabs.count - 1)
+    }
+
+    /// Velocity stretch: the lens elongates along its travel and
+    /// thins slightly, saturating instead of growing without bound.
+    private var lensStretch: CGFloat {
+        guard lensActive, !reduceMotion else { return 0 }
+        let speed = abs(dragVelocity)
+        return 0.18 * speed / (speed + 700)
     }
     /// Segment the lens currently covers; the selection at rest.
     private var previewIndex: Int {
@@ -1237,18 +1284,46 @@ struct FloatingTopCapsule: View {
             ? Self.lensHeight
             : Self.height - Self.inset * 2
     }
-    /// Grow/shrink and the release snap share one springy settle.
+    // Motion vocabulary (apple-motion-feel: bounce is earned by
+    // momentum, response stays in 0.3–0.4s). One spring per phase
+    // instead of one settle for everything, all state-bound below so
+    // rapid input retargets mid-flight instead of queueing.
+    /// Press: the lens grows with a small elastic overshoot past its
+    /// grown size, then settles — never a linear swell.
+    private var pressSpring: Animation {
+        .spring(response: 0.32, dampingFraction: 0.62)
+    }
+    /// Release: momentum-driven, so it may overshoot — the lens lands
+    /// past the segment centre and rebounds while it shrinks shut.
+    private var releaseSpring: Animation {
+        .spring(response: 0.38, dampingFraction: 0.72)
+    }
+    /// Grow on the way down, snap-and-shrink on the way up.
     private var settleSpring: Animation {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        return lensActive ? pressSpring : releaseSpring
+    }
+    /// Preview/selection morph between cells: nearer critically
+    /// damped, since a tap or a boundary crossing threw nothing.
+    private var morphSpring: Animation {
         reduceMotion ? .easeOut(duration: 0.15)
-                     : .spring(response: 0.36, dampingFraction: 0.68)
+                     : .spring(response: 0.34, dampingFraction: 0.78)
+    }
+    /// Labels follow the lens a beat behind it (30ms stagger, slightly
+    /// softer spring), so icon and title swell after the glass does.
+    private var labelSpring: Animation {
+        reduceMotion ? .easeOut(duration: 0.15)
+                     : .spring(response: 0.38, dampingFraction: 0.66)
+                        .delay(0.03)
     }
     /// While dragging the lens trails the finger a touch, then catches
     /// up — the fluid lag of the system lens, never a rigid follow.
+    /// On release the centre rides the release spring home.
     private var centerAnimation: Animation {
         if reduceMotion { return .easeOut(duration: 0.15) }
         return lensActive
-            ? .interactiveSpring(response: 0.22, dampingFraction: 0.82)
-            : settleSpring
+            ? .interactiveSpring(response: 0.24, dampingFraction: 0.84)
+            : releaseSpring
     }
 
     var body: some View {
@@ -1271,8 +1346,8 @@ struct FloatingTopCapsule: View {
         // the tap/drag mutations in withAnimation captures stale state
         // on rapid input and desyncs the morph.
         .animation(settleSpring, value: lensActive)
-        .animation(settleSpring, value: previewIndex)
-        .animation(settleSpring, value: selection)
+        .animation(morphSpring, value: previewIndex)
+        .animation(morphSpring, value: selection)
         .animation(centerAnimation, value: effectiveCenter)
         .contentShape(Capsule())
         .gesture(lensGesture)
@@ -1353,6 +1428,10 @@ struct FloatingTopCapsule: View {
             .shadow(color: .black.opacity(active ? (lensActive ? 0.25 : 0.18) : 0),
                     radius: lensActive ? 14 : 6,
                     y: lensActive ? 6 : 2)
+            // Transform, not frame: the stretch interpolates exactly
+            // and never forces layout while the finger is moving.
+            .scaleEffect(x: active ? 1 + lensStretch : 1,
+                         y: active ? 1 - lensStretch * 0.35 : 1)
             .offset(x: active ? effectiveCenter - segmentCenter(index) : 0)
             .allowsHitTesting(false)
     }
@@ -1379,8 +1458,13 @@ struct FloatingTopCapsule: View {
         .scaleEffect(reduceMotion ? 1
                      : emphasized ? 1.18
                      : lensActive ? 0.94 : 1)
-        .background { selectionGlass(index: index) }
         .opacity(lensActive && !isPreview ? 0.75 : 1)
+        // The label's own staggered spring, attached before the glass
+        // background so it governs the label only; the glass keeps the
+        // container-level phase/morph springs.
+        .animation(labelSpring, value: lensActive)
+        .animation(labelSpring, value: previewIndex)
+        .background { selectionGlass(index: index) }
         .accessibilityHidden(true)
     }
 
@@ -1390,22 +1474,66 @@ struct FloatingTopCapsule: View {
                 if !lensActive {
                     // The lens forms over the pressed segment, so a
                     // press on another page previews it before release.
-                    let pressed = min(max(
-                        Int((value.startLocation.x - Self.inset)
-                            / Self.segmentWidth), 0), tabs.count - 1)
+                    let pressed = index(for: value.startLocation.x)
                     dragStartCenter = segmentCenter(pressed)
                     maxDragDistance = 0
+                    dragVisitedOther = pressed != selectedIndex
+                    lastDragLocationX = value.location.x
+                    lastDragTime = value.time
+                    // A press away from the selection flies the lens
+                    // there; seed the stretch so the flight elongates
+                    // and relaxes on arrival, like a fast drag does.
+                    dragVelocity = pressed == selectedIndex || reduceMotion
+                        ? 0
+                        : (pressed > selectedIndex ? 950 : -950)
                     lensActive = true
+                    scheduleVelocityDecay()
+                } else if let lastX = lastDragLocationX,
+                          let lastTime = lastDragTime {
+                    // Manual velocity (DragGesture.Value.velocity is
+                    // iOS 17+; deployment is iOS 16), exponentially
+                    // smoothed so one jittery sample cannot spike the
+                    // stretch.
+                    let dt = value.time.timeIntervalSince(lastTime)
+                    if dt > 0.001 {
+                        let instant = min(max(
+                            (value.location.x - lastX) / CGFloat(dt),
+                            -2500), 2500)
+                        dragVelocity += (instant - dragVelocity) * 0.4
+                    }
+                    lastDragLocationX = value.location.x
+                    lastDragTime = value.time
+                    scheduleVelocityDecay()
                 }
                 maxDragDistance = max(maxDragDistance,
                                       abs(value.translation.width))
-                lensCenter = min(max(dragStartCenter + value.translation.width,
-                                     segmentCenter(0)),
-                                 segmentCenter(tabs.count - 1))
+                // Raw centre, unclamped: displayedCenter adds the
+                // magnetic pull and the end rubber band.
+                lensCenter = dragStartCenter + value.translation.width
+                if previewIndex != selectedIndex { dragVisitedOther = true }
             }
             .onEnded { _ in
-                let target = previewIndex
                 let wasTap = maxDragDistance < 10
+                var target = previewIndex
+                if !wasTap, !reduceMotion,
+                   !(dragVisitedOther && target == selectedIndex) {
+                    // Momentum projection: a flick released short of
+                    // the boundary still carries into the next
+                    // segment; capped at half a segment so it can
+                    // never skip one. Dragging back onto the current
+                    // segment projects within it, so the release just
+                    // rebounds home without switching or re-selecting.
+                    let projected = effectiveCenter
+                        + min(max(dragVelocity * 0.06,
+                                  -Self.segmentWidth / 2),
+                              Self.segmentWidth / 2)
+                    target = index(for: projected)
+                }
+                velocityGeneration += 1
+                dragVisitedOther = false
+                dragVelocity = 0
+                lastDragLocationX = nil
+                lastDragTime = nil
                 lensActive = false
                 lensCenter = nil
                 if tabs[target] != selection {
@@ -1414,6 +1542,26 @@ struct FloatingTopCapsule: View {
                     onReselect(selection)
                 }
             }
+    }
+
+    /// No onChanged fires while the finger holds still, so without
+    /// this a fast drag stopped mid-press would freeze the lens in
+    /// its stretched shape. After ~90ms without movement the stretch
+    /// springs back to round; newer input invalidates the task.
+    private func scheduleVelocityDecay() {
+        guard !reduceMotion else { return }
+        velocityGeneration += 1
+        let generation = velocityGeneration
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard generation == velocityGeneration, lensActive,
+                  dragVelocity != 0 else { return }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                                       : .spring(response: 0.32,
+                                                 dampingFraction: 0.70)) {
+                dragVelocity = 0
+            }
+        }
     }
 }
 
