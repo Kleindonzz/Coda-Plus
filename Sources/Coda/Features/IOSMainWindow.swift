@@ -496,6 +496,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         closeHandedOff = false
         run(animator) { [weak self] _ in self?.finishClose(fade: false) }
         let watch = CADisplayLink(target: self, selector: #selector(checkCloseHandoff))
+        // Match ProMotion displays so the hand-off check never
+        // quantizes the last stretch to 60Hz steps.
+        watch.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         watch.add(to: .main, forMode: .common)
         closeWatch = watch
     }
@@ -513,9 +516,11 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             abs(maskFrame.height - target.maskFrame.height),
             abs(transform.m42 - target.transform.ty)
         )
-        // Start the hand-off earlier so the fade below has
-        // room to run as a gradient instead of a hard cut.
-        if remaining < 64 { finishClose(fade: true) }
+        // Hand off only in the last few points around the capsule
+        // frame. Starting the fade at 64pt left a tall slice of the
+        // player frozen semi-transparent over the page beneath
+        // （半透明透影/残留） and the stopped spring read as a hitch.
+        if remaining < 12 { finishClose(fade: true) }
     }
 
     private func finishClose(fade: Bool) {
@@ -525,10 +530,18 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         closeWatch = nil
         closeTarget = nil
         closeCompletion = nil
-        animator?.stopAnimation(true)
-        animator = nil
+        // On the fade path the spring keeps running: the mask
+        // finishes shrinking into the capsule while the short
+        // gradient below runs, instead of freezing a slice of
+        // the page mid-air and fading it in place.
+        if !fade {
+            animator?.stopAnimation(true)
+            animator = nil
+        }
         guard let surface else { completion(); return }
         let clear = { [weak self] in
+            self?.animator?.stopAnimation(true)
+            self?.animator = nil
             surface.isHidden = true
             surface.mask = nil
             surface.transform = .identity
@@ -537,13 +550,12 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             completion()
         }
         if fade {
-            // Opacity gradient over the last stretch into the
-            // capsule (user direction): the transition layer
-            // fades out gradually, revealing the real capsule
-            // underneath, so no slice of the player page is
-            // left sitting in the capsule and there is no
+            // Opacity gradient only across the final points into
+            // the capsule: the page stays fully opaque for the
+            // whole slide, then this short fade reveals the real
+            // capsule underneath with no leftover slice and no
             // hard cut at hand-off.
-            let fadeAnimator = UIViewPropertyAnimator(duration: 0.28, curve: .easeInOut) {
+            let fadeAnimator = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) {
                 surface.alpha = 0
             }
             fadeAnimator.addCompletion { _ in clear() }
