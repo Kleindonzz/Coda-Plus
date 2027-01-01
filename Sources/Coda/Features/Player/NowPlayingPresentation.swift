@@ -97,12 +97,19 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     @State private var isDismissing = false
     @State private var topDragOffset: CGFloat = 0
 
-    /// How far the top corners have rounded as the page is pulled
-    /// down, 0…1 over the first 40pt (upstream drag feel; the
-    /// shrink itself is driven by CoverZoomMotion).
-    private func cornerProgress(pageHeight: CGFloat) -> CGFloat {
+    /// How far the pull has shrunk the page toward the capsule, 0…1.
+    /// Keyed to the dismiss threshold rather than page height, so the
+    /// morph reads the same on every phone: ~0.62 at the threshold,
+    /// saturating a little past it, handing the zoom a page already
+    /// most of the way into the capsule. The curve eases in so the
+    /// first points of pull barely deform the page, then the shrink
+    /// gathers pace — one continuous morph, not a linear scale.
+    private func shrinkProgress(pageHeight: CGFloat) -> CGFloat {
         guard !reduceMotion, topDragOffset > 0 else { return 0 }
-        return min(1, topDragOffset / 40)
+        let raw = topDragOffset
+            / (NowPlayingPresentationMetrics.dismissDistance * 1.6)
+        let clamped = min(1, raw)
+        return clamped * clamped * (3 - 2 * clamped)
     }
 
     /// The pull has crossed the dismiss threshold; crossing it ticks
@@ -132,8 +139,10 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(SheetSlideModifier(
-                progress: cornerProgress(pageHeight: proxy.size.height),
+            .modifier(CapsuleShrinkModifier(
+                progress: shrinkProgress(pageHeight: proxy.size.height),
+                pageFrame: proxy.frame(in: .global),
+                pageSize: proxy.size,
                 dragOffset: topDragOffset
             ))
             // Simultaneous, so header buttons and the panels' own scrolling
@@ -176,18 +185,24 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     if topDragOffset != 0 { topDragOffset = 0 }
                     return
                 }
-                // CoverZoomMotion drives the slide from its own
-                // recognizer on every iOS version; feeding this offset
-                // too was the second driver behind the ghosting and
-                // the mid-screen capsule. Only the threshold tick
-                // stays here.
-                let crossed = value.translation.height
-                    > NowPlayingPresentationMetrics.dismissDistance
-                if crossed != crossedDismissThreshold {
-                    crossedDismissThreshold = crossed
-                    if crossed {
-                        UIImpactFeedbackGenerator(style: .light)
-                            .impactOccurred()
+                // Before iOS 18 `CoverZoomMotion` drives the shrink from
+                // its own recognizer; feeding it this offset too would
+                // shrink the page twice.
+                if #available(iOS 18.0, *) {
+                    // Past the threshold the page resists (rubber band),
+                    // so the morph saturates instead of running away.
+                    let pull = value.translation.height
+                    let threshold = NowPlayingPresentationMetrics.dismissDistance
+                    topDragOffset = reduceMotion ? 0
+                        : pull <= threshold ? pull
+                        : threshold + (pull - threshold) * 0.45
+                    let crossed = pull > threshold
+                    if crossed != crossedDismissThreshold {
+                        crossedDismissThreshold = crossed
+                        if crossed {
+                            UIImpactFeedbackGenerator(style: .light)
+                                .impactOccurred()
+                        }
                     }
                 }
             }
@@ -198,12 +213,17 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         predictedTranslation: value.predictedEndTranslation.height)
                 else {
                     crossedDismissThreshold = false
-                    // CoverZoomMotion springs the page back itself.
-                    topDragOffset = 0
+                    // Release spring: the page rebounds with a small
+                    // overshoot past full size, then settles — the
+                    // momentum the pull earned, per the motion spec.
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                                               : AppAnimation.release) {
+                        topDragOffset = 0
+                    }
                     return
                 }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                // Keep the slid-down state while the page leaves, so the
+                // Keep the shrunken state while the page leaves, so the
                 // zoom continues into the capsule from where the finger
                 // let go instead of snapping back to full size first.
                 dismiss()
@@ -223,38 +243,47 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         guard !isDismissing else { return }
         isDismissing = true
         if let completion { deferDismissCompletion(completion) }
-        // CoverZoomMotion drives the close itself; animating the
-        // binding here would be a second driver.
         isPresented = false
     }
 }
 #endif
 
-/// Slides the player page down full-width with the finger, Apple
-/// Music sheet style: no shrink, content travels with the page, the
-/// browsing page underneath stays static and is revealed from the
-/// top. The top corners round off over the first points of pull;
-/// the bottom corners round too but sit off-screen while sliding.
-/// On release past the threshold the zoom morphs the page the last
-/// stretch into the bottom capsule.
-private struct SheetSlideModifier: ViewModifier {
+/// Shrinks the player page toward the fixed bottom capsule as it is
+/// pulled down: the scale anchor is the capsule's center, so the page's
+/// bottom edge settles onto the capsule while its top drops away, and
+/// the corners round off like the capsule's. Without a reported capsule
+/// frame it anchors to the bottom center, where the capsule sits.
+private struct CapsuleShrinkModifier: ViewModifier {
     let progress: CGFloat
+    let pageFrame: CGRect
+    let pageSize: CGSize
     let dragOffset: CGFloat
 
     func body(content: Content) -> some View {
+        let scale = 1 - 0.30 * progress
         content
             // At rest the clip must not bite: this view sits inside the
             // safe area, so an exact clip would cut the page's
             // ignoresSafeArea backdrop at the status bar and home
             // indicator, leaking the page below at top and bottom.
             // Expand the clip well past the safe area at rest and pull
-            // it in as the slide begins.
+            // it in as the shrink begins.
             .clipShape(RoundedRectangle(
-                cornerRadius: 36 * progress, style: .continuous)
+                cornerRadius: 54 * progress, style: .continuous)
                 .inset(by: -120 * (1 - min(1, progress * 4))))
-            .shadow(color: .black.opacity(0.18 * progress),
-                    radius: 24 * progress, y: -6 * progress)
-            // 1:1 with the finger.
-            .offset(y: dragOffset)
+            .scaleEffect(scale, anchor: anchor)
+            // A little follow-through toward the capsule, on top of the
+            // anchor shrink, so the page travels with the finger.
+            .offset(y: dragOffset * 0.30)
+    }
+
+    private var anchor: UnitPoint {
+        guard pageSize.width > 0, pageSize.height > 0,
+              let capsule = NowPlayingZoomSource.source(within: pageFrame) else {
+            return UnitPoint(x: 0.5, y: 0.96)
+        }
+        let x = (capsule.frame.midX - pageFrame.minX) / pageSize.width
+        let y = (capsule.frame.midY - pageFrame.minY) / pageSize.height
+        return UnitPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
     }
 }

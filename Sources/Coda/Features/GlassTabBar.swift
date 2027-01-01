@@ -734,11 +734,6 @@ struct IOSMiniPlayerBar: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
-                // Real capsule cover frame for the player morph anchor
-                // (the queue capsule lives inside the player; excluded).
-                .modifier(NowPlayingAnchorReporter(
-                    kind: .capsuleCover,
-                    enabled: presentation != .queueCapsule))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(player.currentTrack?.name ?? String(localized: "未在播放"))
@@ -854,8 +849,13 @@ struct IOSMiniPlayerBar: View {
         // The bar stays visible while idle; there is no player page to open yet.
         guard player.hasCurrentTrack else { return }
         #if os(iOS)
-        // CoverZoomMotion drives the open; no SwiftUI animation here.
-        player.showNowPlaying = true
+        if #available(iOS 18.0, *) {
+            player.showNowPlaying = true
+        } else {
+            withAnimation(NowPlayingPresentationMetrics.presentationAnimation) {
+                player.showNowPlaying = true
+            }
+        }
         #else
         withAnimation(AppAnimation.smooth) { player.showNowPlaying = true }
         #endif

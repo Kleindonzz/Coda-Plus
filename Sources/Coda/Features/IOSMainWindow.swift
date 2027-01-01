@@ -266,7 +266,6 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
         coordinator.wantsPresented = { isPresented }
         let binding = $isPresented
         coordinator.requestDismiss = { binding.wrappedValue = false }
-        coordinator.requestReopen = { binding.wrappedValue = true }
         coordinator.makeContent = { AnyView(content()) }
         if let hosting = coordinator.hosting { hosting.rootView = AnyView(content()) }
         coordinator.sync()
@@ -284,38 +283,21 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
         var onDismiss: () -> Void = {}
         var wantsPresented: () -> Bool = { false }
         var requestDismiss: () -> Void = {}
-        var requestReopen: () -> Void = {}
         var makeContent: () -> AnyView = { AnyView(EmptyView()) }
         private var motion: CoverZoomMotion?
-        /// Interruption is a first-class transition (scheme 5): the
-        /// binding may flip at any point mid-animation and the motion
-        /// reverses from its current progress instead of
-        /// waiting for the running transition to finish.
-        private enum Phase { case idle, presented, closing }
-        private var phase: Phase = .idle
+        private var isTransitioning = false
         private var syncScheduled = false
 
         /// Brings UIKit in line with the binding. Runs after the current
-        /// SwiftUI update; a flip during a transition reverses it.
+        /// SwiftUI update and never starts a transition while one is running.
         func sync() {
             guard !syncScheduled else { return }
             syncScheduled = true
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.syncScheduled = false
-                if self.wantsPresented() {
-                    switch self.phase {
-                    case .idle: self.present()
-                    case .closing:
-                        // Reopen mid-close: same surface, same motion,
-                        // reversed in place — no unmount/remount.
-                        self.phase = .presented
-                        self.motion?.reverseToOpen()
-                    case .presented: break
-                    }
-                } else if self.phase == .presented {
-                    self.dismiss()
-                }
+                guard !self.isTransitioning else { return }
+                if self.wantsPresented() { self.present() } else { self.dismiss() }
             }
         }
 
@@ -334,18 +316,13 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
             let motion = CoverZoomMotion(surface: hosting.view) { [weak self] in
                 self?.requestDismiss()
             }
-            motion.onInterruptClose = { [weak self] in
-                // The user grabbed the closing page (or tapped the
-                // capsule): presentation is wanted again and the
-                // motion already owns the surface.
-                guard let self else { return }
-                self.phase = .presented
-                self.requestReopen()
-            }
             self.motion = motion
-            phase = .presented
+            isTransitioning = true
             top.present(hosting, animated: false) { [weak self] in
-                motion.open { self?.sync() }
+                motion.open { [weak self] in
+                    self?.isTransitioning = false
+                    self?.sync()
+                }
             }
         }
 
@@ -355,7 +332,7 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
                 finishDismissal()
                 return
             }
-            phase = .closing
+            isTransitioning = true
             let unmount = { [weak self] in
                 presenter.dismiss(animated: false) { [weak self] in
                     self?.finishDismissal()
@@ -368,7 +345,7 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
             motion?.invalidate()
             motion = nil
             hosting = nil
-            phase = .idle
+            isTransitioning = false
             onDismiss()
             sync()
         }
@@ -377,7 +354,7 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
 
 /// Drives the pre-iOS 18 player surface: grows it out of the mini player,
 /// follows a downward drag from the handle, and shrinks it back into the mini
-/// player with a fixed spring. The surface keeps its full-size layout
+/// player with the release velocity. The surface keeps its full-size layout
 /// throughout; only its transform and a rounded mask change, so the lyrics
 /// and the Metal background are never laid out at in-between sizes.
 ///
@@ -391,73 +368,12 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private var animator: UIViewPropertyAnimator?
     private var fadeAnimator: UIViewPropertyAnimator?
     private var pan: UIPanGestureRecognizer?
-    /// Watches a close for the moment the mask reaches the capsule, so the
-    /// surface can hand off instead of sitting on the capsule as a slice of
-    /// the player page while the spring's settling tail runs out.
-    private var closeWatch: CADisplayLink?
-    private var closeTarget: Geometry?
-    private var closeCompletion: (() -> Void)?
-    private var closeHandedOff = false
-    /// Progress-driven morph following the upstream player's feel:
-    /// 0 is the mini-player strip, 1 is full screen. A single spring
-    /// integrates progress and `morphGeometry` interpolates between
-    /// the collapsed and expanded geometry.
-    private var morphLink: CADisplayLink?
-    private var morphProgress: CGFloat = 1
-    private var morphVelocity: CGFloat = 0
-    private var morphTarget: CGFloat = 1
-    private var morphLastTime: CFTimeInterval = 0
-    private var morphSettled: (() -> Void)?
-    private var morphFrom: Geometry?
-    private var morphStartProgress: CGFloat = 0
-    /// Fixed spring for every morph (scheme 3 cancelled: no
-    /// release-velocity inheritance, no speed-picked response).
-    /// Critically damped, so landing never rebounds.
-    private static let morphResponse: CGFloat = 0.45
-    private static let morphDampingFraction: CGFloat = 1.0
-    /// Progress a dismissing progress-drag released at, for `close()`.
-    private var pendingCloseProgress: CGFloat?
+    /// Normalized release velocity for the next close, set by a dismissing drag.
+    private var pendingCloseVelocity: CGFloat = 0
     private var dragStart: CGFloat = 0
-    /// Finger-driven morph progress while progress-dragging.
-    private var dragProgress: CGFloat = 1
-    /// Scheme 5 interruption state: a close can be grabbed or
-    /// reversed at any point, and an open can be grabbed mid-flight.
-    /// `closeGeneration` invalidates a hand-off already in flight
-    /// when the close is interrupted, so its clear/unmount closure
-    /// can never tear down a reopened surface.
-    var onInterruptClose: (() -> Void)?
-    private var isClosing = false
-    private var closeGeneration = 0
-    private var tap: UITapGestureRecognizer?
-    private enum DragMode {
-        /// At rest (or springing back): page follows the finger,
-        /// `base` is the equivalent drag translation at grab time.
-        case page(base: CGFloat)
-        /// Grabbed mid-morph: the finger drives morph progress
-        /// along the morph path from the captured geometry.
-        case progress(start: CGFloat, geometry: Geometry)
-    }
-    private var dragMode: DragMode = .page(base: 0)
-    private var morphActive = false
 
-    private static let dragCornerRadius: CGFloat = 38
-
-    // Staged close/open choreography (jianhui 2027-01-01), in
-    // close-progress q = 1 - progress (0 full screen, 1 capsule).
-    // The window first translates down 1/5, then 1/3 of its
-    // height with no shrink — title/artist (or the lyric line)
-    // rides the whole window down. Only at 1/3 down does the
-    // vertical shrink start; the horizontal shrink follows
-    // ~0.2s later (0.25 of progress at the fixed spring). The
-    // window's top edge reaches the capsule first, the bottom
-    // edge contracts slowly over the last stretch (~0.2s). The
-    // cover scales from its page frame to the capsule cover,
-    // sinking to the very bottom of the page first, then
-    // returning up into the capsule. Opening retraces q in
-    // reverse, so every delay mirrors.
-    private static let verticalShrinkStartQ: CGFloat = 1.0 / 3.0
-    private static let horizontalDelayQ: CGFloat = 0.25
-    private static let topArrivesQ: CGFloat = 0.85
+    private static let dragCornerRadius: CGFloat = 36
+    private static let dragMinimumScale: CGFloat = 0.86
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
@@ -473,46 +389,20 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         pan.isEnabled = false
         surface.addGestureRecognizer(pan)
         self.pan = pan
-        // Tapping the capsule while the page is still shrinking
-        // into it reverses the close in place. Only enabled while
-        // closing, so it never competes with player controls.
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        tap.delegate = self
-        tap.isEnabled = false
-        surface.addGestureRecognizer(tap)
-        self.tap = tap
     }
 
     func invalidate() {
-        closeGeneration += 1
-        isClosing = false
         animator?.stopAnimation(true)
         animator = nil
         fadeAnimator?.stopAnimation(true)
         fadeAnimator = nil
-        closeWatch?.invalidate()
-        closeWatch = nil
-        stopMorph()
-        closeTarget = nil
-        closeCompletion = nil
-        if let surface {
-            surface.mask = nil
-            surface.transform = .identity
-            surface.isHidden = true
-        }
-        morphActive = false
-        NowPlayingMorphState.shared.controlsOpacity = 1
         if let pan { pan.view?.removeGestureRecognizer(pan) }
         pan = nil
-        if let tap { tap.view?.removeGestureRecognizer(tap) }
-        tap = nil
     }
 
     // MARK: Open / close
 
     func open(completion: @escaping () -> Void) {
-        isClosing = false
-        tap?.isEnabled = false
         guard let surface else { completion(); return }
         surface.layoutIfNeeded()
         // The player takes the handle drag and the close from its first frame:
@@ -528,468 +418,75 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             }
             return
         }
-        // Clear any state a previous transition left behind, then start
-        // from the capsule. A short fade-in covers only the capsule-sized
-        // first frames, so the page slice inside the mask never sits on
-        // the real capsule as a leftover block; it is opaque long before
-        // the mask is large enough to cross-blend with the page beneath.
-        animator?.stopAnimation(true)
-        animator = nil
-        fadeAnimator?.stopAnimation(true)
-        surface.isHidden = false
-        surface.transform = .identity
-        surface.mask = nil
-        // Opaque from the first frame: the short fade cross-blended
-        // a translucent copy over the page beneath （双影）.
-        surface.alpha = 1
-        // The bottom capsule enlarges into the cover and
-        // title/artist, then the full page; controls fade in
-        // over the second half. Opaque from frame one.
-        startMorph(from: 0, target: 1) { [weak self] in
-            self?.settleOpen()
+        apply(collapsedGeometry(of: surface), to: surface)
+        surface.alpha = 0
+        // The player covers the mini player within the first few frames, so
+        // the grow reads as one surface rather than a fade over a scale.
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            surface.alpha = 1
+        }
+        // Response-based like the iOS 18 zoom: a soft start, no hard stop.
+        let animator = UIViewPropertyAnimator(
+            duration: 0,
+            timingParameters: Self.spring(response: 0.5, dampingFraction: 0.94)
+        )
+        animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
+        run(animator) { position in
+            if position == .end { self.settleOpen() }
         }
     }
 
     func close(completion: @escaping () -> Void) {
-        guard let surface else { completion(); return }
-        // The pan stays enabled while closing: grabbing the page
-        // mid-shrink interrupts the close (scheme 5). The capsule
-        // tap is armed for the same window.
-        isClosing = true
-        pan?.isEnabled = true
-        tap?.isEnabled = true
-        let releasedProgress = pendingCloseProgress
-        pendingCloseProgress = nil
-        // Capture a spring-back's presentation geometry before
-        // stopping it, so reversing into a close has no jump.
-        let captured = presentationGeometry(of: surface)
-        animator?.stopAnimation(true)
-        animator = nil
-        if let captured { apply(captured, to: surface) }
-        if reduceMotion {
-            run(UIViewPropertyAnimator(duration: 0.2, curve: .easeInOut) { surface.alpha = 0 }) { _ in
-                surface.isHidden = true
-                surface.mask = nil
-                surface.transform = .identity
-                completion()
-            }
-            return
-        }
-        fadeAnimator?.stopAnimation(true)
-        fadeAnimator = nil
-        surface.alpha = 1
-        if surface.mask == nil { installMask(on: surface, geometry: .expanded(surface.bounds)) }
-        // Hand off in the last points instead of waiting out the
-        // spring's settling tail: until then the mask holds a
-        // capsule-sized slice of the player page, which reads as
-        // the previous page left behind inside the capsule. The
-        // morph step below ends the transition at landing.
-        closeTarget = collapsedGeometry(of: surface)
-        closeCompletion = completion
-        closeHandedOff = false
-        // Continue from wherever the page currently is
-        // (scheme 5): interrupting an open keeps the morph's
-        // progress, a progress-drag release hands over its exact
-        // progress, and a page drag estimates progress from its
-        // current scale. The fixed spring starts from rest.
-        let start: CGFloat
-        if morphLink != nil {
-            start = morphProgress
-        } else if let releasedProgress {
-            start = releasedProgress
-        } else {
-            start = progress(forDragDistance: surface, distance: surface.transform.ty)
-        }
-        startMorph(from: start, target: 0) { [weak self] in
-            self?.finishClose(fade: false)
-        }
-    }
-
-    /// Reverses a close in place (capsule tap or binding flip):
-    /// same surface and current progress, spring target
-    /// flipped to full screen. Any hand-off already in flight is
-    /// invalidated by generation so it cannot unmount the surface.
-    func reverseToOpen() {
-        guard isClosing, let surface else { return }
-        interruptCloseState()
-        onInterruptClose?()
-        if reduceMotion {
-            run(UIViewPropertyAnimator(duration: 0.2, curve: .easeInOut) { surface.alpha = 1 }) { position in
-                if position == .end { self.settleOpen() }
-            }
-            return
-        }
-        startMorph(from: morphProgress, target: 1,
-                   fromGeometry: currentGeometry(of: surface)) { [weak self] in
-            self?.settleOpen()
-        }
-    }
-
-    /// Cancels the close bookkeeping without touching geometry:
-    /// the caller (grab or reverse) takes over the surface.
-    private func interruptCloseState() {
-        closeGeneration += 1
-        isClosing = false
-        closeTarget = nil
-        closeCompletion = nil
-        closeHandedOff = true
-        fadeAnimator?.stopAnimation(true)
-        fadeAnimator = nil
-        animator?.stopAnimation(true)
-        animator = nil
-        tap?.isEnabled = false
-        surface?.alpha = 1
-        surface?.isHidden = false
-    }
-
-    private func currentGeometry(of surface: UIView) -> Geometry {
-        Geometry(transform: surface.transform,
-                 maskFrame: mask.frame,
-                 cornerRadius: mask.layer.cornerRadius)
-    }
-
-    /// Geometry as currently displayed, including a running
-    /// animator's presentation values; nil when nothing animates.
-    private func presentationGeometry(of surface: UIView) -> Geometry? {
-        guard animator != nil, let layer = surface.layer.presentation() else { return nil }
-        let maskLayer = mask.layer.presentation()
-        return Geometry(
-            transform: layer.affineTransform(),
-            maskFrame: maskLayer?.frame ?? mask.frame,
-            cornerRadius: maskLayer?.cornerRadius ?? mask.layer.cornerRadius)
-    }
-
-    @objc private func handleTap(_ tap: UITapGestureRecognizer) {
-        guard isClosing, let surface, let window = surface.window else { return }
-        // Only the capsule itself reverses; taps elsewhere on the
-        // shrinking page do nothing.
-        let point = tap.location(in: window)
-        guard let source = NowPlayingZoomSource.source(within: window.bounds),
-              source.frame.insetBy(dx: -24, dy: -24).contains(point) else { return }
-        reverseToOpen()
-    }
-
-    private func finishClose(fade: Bool) {
-        guard !closeHandedOff, let completion = closeCompletion else { return }
-        closeHandedOff = true
-        closeWatch?.invalidate()
-        closeWatch = nil
-        closeTarget = nil
-        closeCompletion = nil
-        // On the fade path the spring keeps running: the mask
-        // finishes shrinking into the capsule while the short
-        // gradient below runs, instead of freezing a slice of
-        // the page mid-air and fading it in place.
-        if !fade {
-            animator?.stopAnimation(true)
-            animator = nil
-            stopMorph()
-        }
-        guard let surface else { completion(); return }
-        // From hand-off the fade is 0.12s; grabbing is disarmed so
-        // the surface cannot be seized half-faded. A binding flip
-        // can still reverse, guarded by the generation below.
-        pan?.isEnabled = false
-        tap?.isEnabled = false
-        let generation = closeGeneration
-        var cleared = false
-        let clear = { [weak self] in
-            guard let self, !cleared, self.closeGeneration == generation else { return }
-            cleared = true
-            self.animator?.stopAnimation(true)
-            self.animator = nil
-            self.fadeAnimator?.stopAnimation(true)
-            self.fadeAnimator = nil
-            self.stopMorph()
-            surface.isHidden = true
-            surface.mask = nil
-            surface.transform = .identity
-            surface.alpha = 0
-            self.isClosing = false
-            self.morphActive = false
-            NowPlayingMorphState.shared.controlsOpacity = 1
+        // Watchdog (kept from the residue fix): if an animator
+        // completion never fires, force the unmount so no frozen
+        // half-faded slice stays over the capsule.
+        var completed = false
+        let finishOnce: () -> Void = {
+            guard !completed else { return }
+            completed = true
             completion()
         }
-        if fade {
-            // Watchdog: cleanup must not depend on the fade
-            // animator's completion alone. If that completion
-            // never fires (animator stopped/paused mid-fade),
-            // the half-faded page slice stays on the capsule
-            // as a blurred block covering its left half. Force
-            // the same clear shortly after the fade should
-            // have ended; the generation guard keeps a
-            // reversed/reopened surface untouched, and `clear`
-            // is idempotent so completion runs exactly once.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { clear() }
-            // Opacity gradient only across the final points into
-            // the capsule: the page stays fully opaque for the
-            // whole slide, then this short fade reveals the real
-            // capsule underneath with no leftover slice and no
-            // hard cut at hand-off.
-            let fadeAnimator = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) { [weak self] in
-                surface.alpha = 0
-            }
-            fadeAnimator.addCompletion { _ in clear() }
-            self.fadeAnimator = fadeAnimator
-            fadeAnimator.startAnimation()
-        } else {
-            clear()
-        }
-    }
-
-    // MARK: Progress morph
-
-    private func startMorph(from start: CGFloat, target: CGFloat,
-                            fromGeometry: Geometry? = nil,
-                            settled: @escaping () -> Void) {
-        stopMorph()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { finishOnce() }
+        guard let surface else { finishOnce(); return }
+        pan?.isEnabled = false
+        let velocity = pendingCloseVelocity
+        pendingCloseVelocity = 0
         animator?.stopAnimation(true)
         animator = nil
-        morphProgress = start
-        morphTarget = target
-        // Fixed spring from rest in both directions (scheme 3
-        // cancelled): no release-velocity inheritance and no
-        // speed-picked response, critically damped so landing
-        // on the capsule / full screen never rebounds.
-        morphVelocity = 0
-        morphActive = true
-        morphSettled = settled
-        morphLastTime = 0
-        morphStartProgress = start
-        // Close continues from the exact geometry the drag left
-        // (upstream animates current transform to collapsed), so
-        // capture it; open starts from the collapsed strip.
-        if let surface {
-            morphFrom = fromGeometry ?? (target == 0
-                ? currentGeometry(of: surface)
-                : collapsedGeometry(of: surface))
-        }
-        if let surface { apply(morphGeometry(of: surface, progress: start), to: surface) }
-        updateControlsOpacity(progress: start)
-        let link = CADisplayLink(target: self, selector: #selector(stepMorph(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        link.add(to: .main, forMode: .common)
-        morphLink = link
-    }
-
-    /// Controls fade in over the morph's second half (cover and
-    /// title/artist enlarge with the capsule first); reversing
-    /// into the capsule fades them back out first.
-    private func updateControlsOpacity(progress: CGFloat) {
-        let opacity = Double(Self.smoothstep(0.45, 0.85, progress))
-        let state = NowPlayingMorphState.shared
-        if abs(state.controlsOpacity - opacity) > 0.005 {
-            state.controlsOpacity = opacity
-        }
-    }
-
-    private func stopMorph() {
-        morphLink?.invalidate()
-        morphLink = nil
-        morphSettled = nil
-    }
-
-    @objc private func stepMorph(_ link: CADisplayLink) {
-        guard let surface else { stopMorph(); return }
-        let dt = morphLastTime == 0 ? 1.0 / 120.0
-            : min(1.0 / 30.0, max(0, link.timestamp - morphLastTime))
-        morphLastTime = link.timestamp
-        let response = Self.morphResponse
-        let stiffness = pow(2 * .pi / response, 2)
-        let damping = 4 * .pi * Self.morphDampingFraction / response
-        let accel = -stiffness * (morphProgress - morphTarget) - damping * morphVelocity
-        morphVelocity += accel * dt
-        morphProgress += morphVelocity * dt
-        // Never overshoot either end, even before the spring
-        // settles.
-        if morphProgress > 1 { morphProgress = 1; morphVelocity = min(morphVelocity, 0) }
-        if morphProgress < 0 { morphProgress = 0; morphVelocity = max(morphVelocity, 0) }
-        apply(morphGeometry(of: surface, progress: morphProgress), to: surface)
-        updateControlsOpacity(progress: morphProgress)
-        // Close hand-off in the last points around the capsule,
-        // with the short opacity gradient in finishClose.
-        if morphTarget == 0, morphProgress < 0.035 {
-            finishClose(fade: true)
+        if reduceMotion {
+            run(UIViewPropertyAnimator(duration: 0.2, curve: .easeInOut) { surface.alpha = 0 }) { _ in
+                finishOnce()
+            }
             return
         }
-        if abs(morphProgress - morphTarget) < 0.0015, abs(morphVelocity) < 0.02 {
-            morphProgress = morphTarget
-            apply(morphGeometry(of: surface, progress: morphProgress), to: surface)
-            let settled = morphSettled
-            stopMorph()
-            settled?()
+        if surface.mask == nil { installMask(on: surface, geometry: .expanded(surface.bounds)) }
+        let target = collapsedGeometry(of: surface)
+        let animator = UIViewPropertyAnimator(
+            duration: 0,
+            timingParameters: Self.spring(response: 0.42, dampingFraction: 1, velocity: velocity)
+        )
+        animator.addAnimations { self.apply(target, to: surface) }
+        guard target.fades else {
+            run(animator) { _ in finishOnce() }
+            return
         }
-    }
-
-    /// Capsule-enlarge geometry: progress 0 is the bottom
-    /// capsule itself, 1 is full screen. The whole page scales
-    /// so its cover sits exactly on the capsule cover (real
-    /// layout frames both ends), the title/artist below the
-    /// cover enlarges with it into place, and the rounded mask
-    /// grows from the capsule frame to the full bounds — the
-    /// capsule visibly enlarges into the cover/title and then
-    /// the page, with the controls fading in over the second
-    /// half (see `updateControlsOpacity`). Closing retraces
-    /// the same path into the capsule. The pull-down drag
-    /// itself stays the full-width 1:1 sheet (`dragGeometry`);
-    /// only the spring morph uses this path. A captured start
-    /// geometry (drag release, spring-back grab) blends into
-    /// the path over the first stretch so reversing never jumps.
-    private func morphGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
-        let canonical = canonicalGeometry(of: surface, progress: progress)
-        guard let from = morphFrom else { return canonical }
-        let travelled = abs(progress - morphStartProgress)
-        let blend = min(1, travelled / 0.15)
-        if blend >= 1 { return canonical }
-        return Self.lerpGeometry(from, canonical, blend * blend * (3 - 2 * blend))
-    }
-
-    private func canonicalGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
-        capsuleGeometry(of: surface, progress: progress)
-            ?? stagedGeometry(of: surface, progress: progress)
-    }
-
-    /// Staged whole-page-to-capsule interpolation (see the
-    /// phase constants above), or nil when any real frame is
-    /// missing (first ever open before the page cover was
-    /// reported): the caller falls back to the full-width
-    /// sheet rise, controls still fade. The visible window
-    /// (mask) shrinks vertically first and horizontally after
-    /// the delay; the page content scales uniformly so the
-    /// cover lands square on the capsule cover instead of
-    /// being squashed by the window's non-uniform shrink.
-    private func capsuleGeometry(of surface: UIView, progress: CGFloat) -> Geometry? {
-        guard let window = surface.window,
-              let capsule = NowPlayingZoomSource.source(within: window.bounds),
-              let capsuleCover = NowPlayingMorphAnchor.frame(.capsuleCover, within: window.bounds),
-              let pageCover = NowPlayingMorphAnchor.frame(.pageCover, within: window.bounds),
-              pageCover.width > capsuleCover.width,
-              capsule.frame.width > 1, capsule.frame.height > 1
-        else { return nil }
-        let bounds = surface.bounds
-        let q = min(1, max(0, 1 - progress))
-        let vStart = Self.verticalShrinkStartQ
-        let hStart = vStart + Self.horizontalDelayQ
-        let topQ = Self.topArrivesQ
-        func seg(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
-            Self.smoothstep(a, b, q)
+        // Cross-fade into the mini player as the shrink lands. The fade, not
+        // the spring's long settling tail, ends the transition.
+        var finished = false
+        let finish = { [weak self] in
+            guard !finished else { return }
+            finished = true
+            self?.animator?.stopAnimation(true)
+            self?.animator = nil
+            self?.fadeAnimator = nil
+            finishOnce()
         }
-        func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
-            a + (b - a) * t
-        }
-
-        // Phase 1: whole window down 1/5, then 1/3, no shrink.
-        // Dragging maps finger travel 1:1 onto this (q = dy / H),
-        // so the title/artist or lyric line follows the window.
-        let downY = bounds.height * min(q, vStart)
-
-        // Visible window edges. Top: rides down with the window,
-        // then travels to the capsule top and arrives first.
-        // Bottom: pushed below the screen by the down-move, then
-        // contracts slowly (delayed ease) into the capsule
-        // bottom over the final stretch.
-        let topEdge = q <= vStart
-            ? downY
-            : lerp(bounds.height * vStart, capsule.frame.minY, seg(vStart, topQ))
-        let bottomT = seg(vStart, 1)
-        let bottomEdge = q <= vStart
-            ? bounds.height + downY
-            : lerp(bounds.height * (1 + vStart), capsule.frame.maxY,
-                   pow(bottomT, 1.6))
-        // Horizontal shrink starts ~0.2s after the vertical.
-        let hT = seg(hStart, 1)
-        let leftEdge = lerp(bounds.minX, capsule.frame.minX, hT)
-        let rightEdge = lerp(bounds.maxX, capsule.frame.maxX, hT)
-        let visible = CGRect(x: leftEdge, y: topEdge,
-                             width: max(1, rightEdge - leftEdge),
-                             height: max(1, bottomEdge - topEdge))
-
-        // Content scale: untouched until the vertical shrink,
-        // then geometric to the capsule-cover scale so the
-        // cover grows/shrinks evenly.
-        let startScale = min(0.5, max(0.04, capsuleCover.width / pageCover.width))
-        let scaleT = seg(vStart, 1)
-        let scale = exp(lerp(0, log(startScale), scaleT))
-
-        // Cover centre: down with the window first; then sinks
-        // to the very bottom of the page (bottom-most point,
-        // reached as the top edge arrives at the capsule), and
-        // only then returns up into the capsule cover. Sideways
-        // it waits for the horizontal phase.
-        let bottomMostY = bounds.maxY - capsuleCover.height / 2 - 6
-        let coverY: CGFloat
-        if q <= vStart {
-            coverY = pageCover.midY + downY
-        } else if q <= topQ {
-            coverY = lerp(pageCover.midY + bounds.height * vStart,
-                          bottomMostY, seg(vStart, topQ))
-        } else {
-            coverY = lerp(bottomMostY, capsuleCover.midY, seg(topQ, 1))
-        }
-        let coverCenter = CGPoint(
-            x: lerp(pageCover.midX, capsuleCover.midX, hT),
-            y: coverY)
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let translation = CGPoint(
-            x: coverCenter.x - center.x - scale * (pageCover.midX - center.x),
-            y: coverCenter.y - center.y - scale * (pageCover.midY - center.y))
-        // Mask lives in untransformed bounds: invert the
-        // transform (about the centre) on the visible rect.
-        let maskFrame = CGRect(
-            x: center.x + (visible.minX - center.x - translation.x) / scale,
-            y: center.y + (visible.minY - center.y - translation.y) / scale,
-            width: visible.width / scale,
-            height: visible.height / scale)
-        // Corners round in over the first 60pt of travel, hold
-        // the sheet radius through the shrink, then settle to
-        // the capsule radius with the horizontal phase.
-        let sheetRadius = Self.dragCornerRadius
-            * min(1, bounds.height * q / 60)
-        let radius = lerp(sheetRadius, capsule.cornerRadius, hT)
-        return Geometry(
-            transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(
-                    translationX: translation.x, y: translation.y)),
-            maskFrame: maskFrame,
-            cornerRadius: radius / scale)
-    }
-
-    private static func lerpGeometry(_ a: Geometry, _ b: Geometry, _ q: CGFloat) -> Geometry {
-        func lerp(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x + (y - x) * q }
-        let scale = lerp(a.transform.a, b.transform.a)
-        return Geometry(
-            transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(
-                    translationX: lerp(a.transform.tx, b.transform.tx),
-                    y: lerp(a.transform.ty, b.transform.ty))),
-            maskFrame: CGRect(
-                x: lerp(a.maskFrame.minX, b.maskFrame.minX),
-                y: lerp(a.maskFrame.minY, b.maskFrame.minY),
-                width: lerp(a.maskFrame.width, b.maskFrame.width),
-                height: lerp(a.maskFrame.height, b.maskFrame.height)),
-            cornerRadius: lerp(a.cornerRadius, b.cornerRadius))
-    }
-
-    private static func smoothstep(_ edge0: CGFloat, _ edge1: CGFloat, _ x: CGFloat) -> CGFloat {
-        let t = min(1, max(0, (x - edge0) / (edge1 - edge0)))
-        return t * t * (3 - 2 * t)
-    }
-
-    /// Full-width sheet geometry: progress 1 is full screen,
-    /// 0 is slid entirely off the bottom (into the capsule zone,
-    /// where the real capsule is revealed underneath). No shrink,
-    /// no card: the page translates 1:1 at full width and only
-    /// its top corners round as it leaves. Opening retraces it,
-    /// rising from the bottom.
-    private func stagedGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
-        let bounds = surface.bounds
-        let p = min(1, max(0, progress))
-        let ty = bounds.height * (1 - p)
-        let radius = Self.dragCornerRadius * min(1, ty / 60)
-        return Geometry(
-            transform: CGAffineTransform(translationX: 0, y: ty),
-            maskFrame: bounds,
-            cornerRadius: radius)
+        let fade = UIViewPropertyAnimator(duration: 0.2, controlPoint1: CGPoint(x: 0.42, y: 0),
+                                          controlPoint2: CGPoint(x: 1, y: 1)) { surface.alpha = 0 }
+        fade.addCompletion { _ in finish() }
+        fadeAnimator = fade
+        run(animator) { _ in finish() }
+        fade.startAnimation(afterDelay: velocity > 1 ? 0.1 : 0.16)
     }
 
     /// A spring described like SwiftUI's `.spring(response:dampingFraction:)`.
@@ -1004,19 +501,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
 
     private func settleOpen() {
         guard let surface else { return }
-        morphActive = false
-        fadeAnimator?.stopAnimation(true)
-        fadeAnimator = nil
         surface.transform = .identity
         surface.alpha = 1
         surface.mask = nil
-        surface.isHidden = false
         pan?.isEnabled = true
-        tap?.isEnabled = false
-        isClosing = false
-        morphProgress = 1
-        morphVelocity = 0
-        NowPlayingMorphState.shared.controlsOpacity = 1
     }
 
     private func run(_ animator: UIViewPropertyAnimator,
@@ -1036,45 +524,53 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         /// Visible part of the surface, in its own (untransformed) bounds.
         var maskFrame: CGRect
         var cornerRadius: CGFloat
+        var fades = false
 
         static func expanded(_ bounds: CGRect) -> Geometry {
             Geometry(transform: .identity, maskFrame: bounds, cornerRadius: 0)
         }
     }
 
-    /// The capsule itself (canonical progress 0): the page
-    /// shrunk onto the bottom capsule, cover on cover, ready
-    /// to hand off to the real capsule underneath.
+    /// The surface scaled to the mini player's width, centered on it, and
+    /// masked to a strip of the mini player's height. Without a visible mini
+    /// player it slides off the bottom edge instead.
     private func collapsedGeometry(of surface: UIView) -> Geometry {
-        canonicalGeometry(of: surface, progress: 0)
-    }
-
-    /// Pull distance -> morph progress: a threshold pull
-    /// already carries the page a visible stretch toward the
-    /// capsule, and release continues from the same progress.
-    private func progress(forDragDistance surface: UIView, distance: CGFloat) -> CGFloat {
-        min(1, max(0, 1 - max(0, distance) / max(1, surface.bounds.height)))
+        let bounds = surface.bounds
+        guard let window = surface.window,
+              let zoomSource = NowPlayingZoomSource.source(within: window.bounds),
+              bounds.width > 0 else {
+            return Geometry(
+                transform: CGAffineTransform(translationX: 0, y: bounds.height),
+                maskFrame: bounds,
+                cornerRadius: 0
+            )
+        }
+        // The surface fills the window, so window and surface centers agree.
+        let source = zoomSource.frame
+        let center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        let scale = max(0.05, source.width / bounds.width)
+        let height = min(bounds.height, source.height / scale)
+        let radius = zoomSource.cornerRadius / scale
+        return Geometry(
+            transform: CGAffineTransform(translationX: source.midX - center.x, y: source.midY - center.y)
+                .scaledBy(x: scale, y: scale),
+            maskFrame: CGRect(x: 0, y: bounds.midY - height / 2, width: bounds.width, height: height),
+            cornerRadius: radius,
+            fades: true
+        )
     }
 
     private func dragGeometry(of surface: UIView, translation: CGFloat) -> Geometry {
         let bounds = surface.bounds
-        // Pushed back above the start (reverse push after a pull):
-        // rubber-band a third of the travel, no shrink.
-        if translation < 0 {
-            return Geometry(
-                transform: CGAffineTransform(translationX: 0, y: translation * 0.3),
-                maskFrame: bounds,
-                cornerRadius: 0)
-        }
-        // Corners round to 38 over the first 60pt; the sheet
-        // tracks the finger 1:1 with no magnetic pull
-        // (scheme 3 cancelled).
-        let radius = Self.dragCornerRadius
-            * min(1, max(0, translation) / 60)
+        let progress = min(1, max(0, translation) / max(1, bounds.height))
+        let scale = 1 - (1 - Self.dragMinimumScale) * progress
+        let radius = Self.dragCornerRadius * min(1, translation / 40)
         return Geometry(
-            transform: CGAffineTransform(translationX: 0, y: translation),
+            transform: CGAffineTransform(translationX: 0, y: max(0, translation))
+                .scaledBy(x: scale, y: scale),
             maskFrame: bounds,
-            cornerRadius: radius)
+            cornerRadius: max(0, radius) / scale
+        )
     }
 
     private func installMask(on surface: UIView, geometry: Geometry) {
@@ -1090,36 +586,14 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         mask.layer.cornerRadius = geometry.cornerRadius
     }
 
-
     // MARK: Drag
 
     /// Only drags that start on the handle row and head downward close the
     /// player; elsewhere drags stay with lyrics and controls.
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-        if recognizer is UITapGestureRecognizer { return isClosing }
         guard let pan = recognizer as? UIPanGestureRecognizer, let surface else { return false }
         let velocity = pan.velocity(in: surface.window)
-        if isClosing {
-            // Grabbing the shrinking page: vertical drags in the
-            // capsule zone (lower half) take over the close, in
-            // either direction — push up to reopen, pull to close.
-            guard abs(velocity.y) > abs(velocity.x), let window = surface.window else { return false }
-            return pan.location(in: window).y > window.bounds.height * 0.45
-        }
         guard velocity.y > abs(velocity.x) else { return false }
-        // Pull-down-to-dismiss only on the artwork (cover) page:
-        // on lyrics/queue/comments pages a downward drag browses
-        // lyrics or scrolls the list and must not close the player.
-        guard NowPlayingMorphState.shared.artworkPageVisible else { return false }
-        // Pulling down on the cover itself also closes (Apple Music):
-        // vertical-dominant drags starting on the real cover frame
-        // begin here; horizontal-dominant drags never reach this
-        // check and stay with the cover's swipe-to-skip.
-        if let window = surface.window,
-           let cover = NowPlayingMorphAnchor.frame(.pageCover, within: window.bounds),
-           cover.contains(pan.location(in: window)) {
-            return true
-        }
         let inset = surface.safeAreaInsets
         let height = surface.bounds.height - inset.top - inset.bottom
         let handleInset = UIDevice.current.userInterfaceIdiom == .pad
@@ -1139,159 +613,60 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let translation = pan.translation(in: surface.window).y
         switch pan.state {
         case .began:
-            dragStart = translation
-            fadeAnimator?.stopAnimation(true)
-            fadeAnimator = nil
+            // May interrupt the open; the drag continues from full size.
+            animator?.stopAnimation(true)
+            animator = nil
             surface.alpha = 1
-            surface.isHidden = false
-            if isClosing {
-                // Grabbed mid-close: cancel the dismissal and drive
-                // morph progress with the finger from exactly where
-                // the shrink had reached.
-                let geometry = currentGeometry(of: surface)
-                let progress = morphProgress
-                interruptCloseState()
-                onInterruptClose?()
-                stopMorph()
-                dragMode = .progress(start: progress, geometry: geometry)
-                dragProgress = progress
-            } else if morphLink != nil {
-                // Grabbed mid-open: same progress drive, no jump
-                // back to full size.
-                let geometry = currentGeometry(of: surface)
-                let progress = morphProgress
-                stopMorph()
-                dragMode = .progress(start: progress, geometry: geometry)
-                dragProgress = progress
-            } else if let captured = presentationGeometry(of: surface) {
-                // Grabbed during spring-back: continue the page
-                // drag from the displayed geometry.
-                animator?.stopAnimation(true)
-                animator = nil
-                apply(captured, to: surface)
-                let scale = max(0.5, captured.transform.a)
-                dragMode = .page(base: captured.transform.ty / scale)
-            } else {
-                // At rest: the pull drives the staged morph
-                // itself (finger travel maps 1:1 onto the
-                // window's down-move, then the shrink phases),
-                // so releasing past the threshold continues the
-                // exact same path into the capsule.
-                animator?.stopAnimation(true)
-                animator = nil
-                if !reduceMotion {
-                    installMask(on: surface, geometry: .expanded(surface.bounds))
-                }
-                dragMode = .progress(start: 1, geometry: .expanded(surface.bounds))
-                dragProgress = 1
-                morphProgress = 1
-            }
+            dragStart = translation
+            if !reduceMotion { installMask(on: surface, geometry: .expanded(surface.bounds)) }
         case .changed:
-            let delta = translation - dragStart
-            switch dragMode {
-            case .page(let base):
-                let distance = base + delta
-                if reduceMotion {
-                    surface.alpha = 1 - min(1, max(0, distance) / max(1, surface.bounds.height))
-                } else {
-                    apply(dragGeometry(of: surface, translation: distance), to: surface)
-                }
-            case .progress(let start, let geometry):
-                dragProgress = min(1, max(0, start - delta / progressTravel(of: surface)))
-                morphProgress = dragProgress
-                updateControlsOpacity(progress: dragProgress)
-                if reduceMotion {
-                    surface.alpha = dragProgress
-                } else {
-                    apply(progressDragGeometry(of: surface, progress: dragProgress,
-                                               start: start, from: geometry), to: surface)
-                }
+            let distance = max(0, translation - dragStart)
+            if reduceMotion {
+                surface.alpha = 1 - min(1, distance / max(1, surface.bounds.height))
+            } else {
+                apply(dragGeometry(of: surface, translation: distance), to: surface)
             }
         case .ended, .cancelled, .failed:
-            let delta = translation - dragStart
+            let distance = max(0, translation - dragStart)
             let velocity = pan.state == .ended ? pan.velocity(in: surface.window).y : 0
-            switch dragMode {
-            case .page(let base):
-                let distance = base + delta
-                if pan.state == .ended, NowPlayingPresentationMetrics.shouldDismiss(
-                    translation: distance,
-                    predictedTranslation: distance + velocity * 0.25
-                ) {
-                    // Hand over the exact staged progress; the
-                    // fixed spring continues from rest.
-                    pendingCloseProgress = progress(forDragDistance: surface, distance: distance)
-                    requestDismiss()
-                } else {
-                    springBack(surface)
-                }
-            case .progress(let start, let geometry):
-                // Predicted progress only decides dismiss vs
-                // reopen; the spring itself is fixed from rest.
-                // From rest the same 110pt / predicted-190pt
-                // threshold decides; grabbed mid-close, releasing
-                // below 0.55 progress continues into the capsule.
-                let travel = (1 - dragProgress) * progressTravel(of: surface)
-                let predicted = dragProgress
-                    - velocity / progressTravel(of: surface) * 0.25
-                if pan.state == .ended,
-                   dragProgress < 0.55 || predicted < 0.5
-                    || NowPlayingPresentationMetrics.shouldDismiss(
-                        translation: travel,
-                        predictedTranslation: travel + velocity * 0.25) {
-                    pendingCloseProgress = dragProgress
-                    requestDismiss()
-                } else if reduceMotion {
-                    run(UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) {
-                        surface.alpha = 1
-                    }) { _ in self.settleOpen() }
-                } else {
-                    startMorph(from: dragProgress, target: 1,
-                               fromGeometry: progressDragGeometry(
-                                   of: surface, progress: dragProgress,
-                                   start: start, from: geometry)) { [weak self] in
-                        self?.settleOpen()
-                    }
-                }
+            if pan.state == .ended, NowPlayingPresentationMetrics.shouldDismiss(
+                translation: distance,
+                predictedTranslation: distance + velocity * 0.25
+            ) {
+                pendingCloseVelocity = closeVelocity(of: surface, velocity: velocity)
+                requestDismiss()
+            } else {
+                springBack(surface, velocity: velocity)
             }
         default:
             break
         }
     }
 
-    /// Finger travel that maps to the full morph progress range:
-    /// roughly the capsule centre's travel, so the page tracks
-    /// the finger while progress-dragging.
-    private func progressTravel(of surface: UIView) -> CGFloat {
-        max(160, surface.bounds.height)
+    /// UIKit springs take velocity relative to the distance left to travel.
+    private func closeVelocity(of surface: UIView, velocity: CGFloat) -> CGFloat {
+        guard velocity > 0 else { return 0 }
+        let current = surface.transform.ty
+        let target = collapsedGeometry(of: surface).transform.ty
+        let remaining = target - current
+        guard abs(remaining) > 1 else { return 0 }
+        return min(8, max(0, velocity / remaining))
     }
 
-    /// Geometry while progress-dragging: the canonical
-    /// capsule-enlarge path itself, so reversing direction
-    /// mid-drag retraces the same geometry with no jump.
-    private func progressDragGeometry(of surface: UIView, progress: CGFloat,
-                                      start: CGFloat, from: Geometry) -> Geometry {
-        canonicalGeometry(of: surface, progress: progress)
-    }
-
-    private func springBack(_ surface: UIView) {
+    private func springBack(_ surface: UIView, velocity: CGFloat) {
         if reduceMotion {
             run(UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) { surface.alpha = 1 }) { _ in
                 self.settleOpen()
             }
             return
         }
-        // Fixed critically damped spring from rest (scheme 3
-        // cancelled): no fling-speed mapping, no rebound.
+        let remaining = surface.transform.ty
+        let relative = remaining > 1 ? min(8, max(0, -velocity / remaining)) : 0
         let animator = UIViewPropertyAnimator(
             duration: 0,
-            timingParameters: Self.spring(
-                response: 0.38,
-                dampingFraction: 1.0)
+            timingParameters: Self.spring(response: 0.38, dampingFraction: 0.86, velocity: relative)
         )
-        animator.addAnimations {
-            self.apply(.expanded(surface.bounds), to: surface)
-            surface.alpha = 1
-        }
+        animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
         run(animator) { position in
             if position == .end { self.settleOpen() }
         }
@@ -1575,13 +950,27 @@ public struct IOSMainWindow: View {
         settings.showMainWindowAmbientBackground
     }
 
-    // Single driver on every iOS version: the system zoom transition
-    // cross-faded a translucent copy of the page over the browsing page
-    // (double-exposure ghosting on device) and fought the in-page drag
-    // offset, landing the capsule mid-screen. CoverZoomMotion alone
-    // drives open, drag and close, opaque throughout.
+    @ViewBuilder
     private var presentationRoot: some View {
-        coverNowPlayingRoot
+        if #available(iOS 18.0, *) {
+            zoomNowPlayingRoot
+        } else {
+            coverNowPlayingRoot
+        }
+    }
+
+    @available(iOS 18.0, *)
+    private var zoomNowPlayingRoot: some View {
+        appContent
+            .modifier(PlayerChromeCover(style: .fullScreen, onDismiss: finishPlayerDismissal) { isPresented in
+                systemNowPlayingPresentation(isPresented: isPresented)
+                    .navigationTransition(
+                        .zoom(
+                            sourceID: NowPlayingTransitionID.surface,
+                            in: nowPlayingTransition
+                        )
+                    )
+            })
     }
 
     @ViewBuilder
@@ -2704,14 +2093,15 @@ extension View {
             // leaving Liquid Glass without an edge over a white page. The
             // reporter keeps the capsule's frame for the pull-down shrink,
             // which anchors on it while the capsule itself stays fixed.
-            // No matchedTransitionSource: CoverZoomMotion is the
-            // single driver, and the system snapshot it registered
-            // double-rendered over the custom transition （播放页双影）.
-            modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
+            matchedTransitionSource(id: NowPlayingTransitionID.surface, in: namespace)
+                .modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
         } else if #available(iOS 18.0, *), let namespace {
             // Without its shape the player lands square behind the material.
             // Every player bar is 52pt tall or has this corner radius.
-            modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
+            matchedTransitionSource(id: NowPlayingTransitionID.surface, in: namespace) {
+                $0.clipShape(RoundedRectangle(cornerRadius: Theme.Layout.iPadChromeCornerRadius, style: .continuous))
+            }
+            .modifier(NowPlayingZoomSourceReporter(cornerRadius: Theme.Layout.iPadChromeCornerRadius))
         } else {
             // Pre-18 the cover zooms out of the mini player by hand (see
             // CoverZoomMotion), so it needs the mini player's frame.
