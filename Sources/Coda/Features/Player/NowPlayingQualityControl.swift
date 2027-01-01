@@ -79,93 +79,141 @@ struct NowPlayingQualityControl: View {
         MeteredDownloadCenter.shared.playbackSourceRequest = DownloadSourceRequest(track: track)
     }
 
-    /// Short tier label: 最高 and 母带 stand alone, the rest keep only
-    /// their spec beside the name.
-    private func optionTitle(_ level: PlaybackQualityLevel) -> String {
-        switch level {
-        case .highest, .master: return level.title
-        default: return "\(level.title) · \(level.detail)"
-        }
-    }
-
-    /// Compact quality pop-up shared by iOS and macOS. Picking a tier
-    /// switches the current song to it right away. The current tier is
-    /// highlighted (background, semibold, checkmark); text stays the
-    /// default colour, never the app's red accent tint.
+    /// Reference-style quality pop-up shared by iOS and macOS: platform
+    /// header, one capsule row per tier (标准 up to 母带) with the
+    /// estimated file size, the playing tier as a white capsule with a
+    /// checkmark, and 切换音源 at the bottom. Picking a tier switches
+    /// the current song to it right away.
     #if os(iOS)
-    private var optionRowHeight: CGFloat { 44 }
+    private var optionRowHeight: CGFloat { 42 }
     private var optionFontSize: CGFloat { 15 }
-    private var panelWidth: CGFloat? { nil }
     #else
-    private var optionRowHeight: CGFloat { 30 }
+    private var optionRowHeight: CGFloat { 36 }
     private var optionFontSize: CGFloat { 13 }
-    private var panelWidth: CGFloat? { 176 }
     #endif
 
+    /// The serving source's name: an external source when one is playing,
+    /// else the song's own platform.
+    private var sourceName: String {
+        player.externalSource ?? player.currentTrack?.provider.name ?? String(localized: "音质")
+    }
+
+    /// Estimated size from the song's length and the tier's typical
+    /// bitrate; the panel labels it 约, never as an exact figure.
+    private func sizeText(_ quality: AudioQuality) -> String? {
+        let seconds = player.duration > 0 ? player.duration : (player.currentTrack?.duration ?? 0)
+        guard seconds > 0 else { return nil }
+        let kbps: Double
+        switch quality {
+        case .standard: kbps = 128
+        case .higher: kbps = 192
+        case .exhigh: kbps = 320
+        case .lossless: kbps = 1_700
+        case .hires: kbps = 3_000
+        case .jyeffect: kbps = 2_280
+        case .sky: kbps = 890
+        case .jymaster: kbps = 5_340
+        }
+        let megabytes = kbps * seconds / 8_000
+        return String(localized: "约 \(megabytes.formatted(.number.precision(.fractionLength(1)))) MB")
+    }
+
     private var qualityOptionsPanel: some View {
-        VStack(spacing: 2) {
-            ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
-                // Highlight the tier actually playing; picking one does
-                // not change the expected-quality preference.
-                let isCurrent = currentQuality.map {
-                    PlaybackQualityLevel(quality: $0, alwaysHighest: false) == level
-                } ?? false
-                Button {
-                    // Capture the service itself before dismissing: on iOS
-                    // the sheet teardown must not drop the switch task.
-                    let service = player
-                    showsOptions = false
-                    Task { await service.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(optionTitle(level))
-                            .font(.system(size: optionFontSize, weight: isCurrent ? .semibold : .regular))
-                        Spacer(minLength: 8)
-                        if isCurrent {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 8)
-                    .frame(height: optionRowHeight)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7)
-                            .fill(isCurrent ? Color.primary.opacity(0.12) : .clear)
-                    )
-                    .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if player.externalSource == nil, let provider = player.currentTrack?.provider {
+                    PlatformMark(provider: provider, size: 16)
+                } else {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 13, weight: .semibold))
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
+                Text(sourceName)
+                    .font(.system(size: optionFontSize - 1, weight: .medium))
+                    .lineLimit(1)
             }
-            Divider().padding(.vertical, 2)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            Divider().opacity(0.5)
+
+            VStack(spacing: 2) {
+                ForEach(AudioQuality.allCases) { quality in
+                    let isCurrent = currentQuality == quality
+                    Button {
+                        // Capture the service itself before dismissing: on iOS
+                        // the popover teardown must not drop the switch task.
+                        let service = player
+                        showsOptions = false
+                        Task { await service.switchAudioQuality(to: quality, alwaysHighest: false) }
+                    } label: {
+                        HStack(spacing: 14) {
+                            Text(quality.displayName)
+                                .font(.system(size: optionFontSize, weight: isCurrent ? .semibold : .regular))
+                                .foregroundStyle(isCurrent ? Color.black : Color.primary.opacity(0.88))
+                                .lineLimit(1)
+                                .frame(width: 92, height: 30)
+                                .background(Capsule().fill(isCurrent ? Color.white : .clear))
+                                .overlay {
+                                    Capsule().strokeBorder(
+                                        isCurrent ? Color.clear : Color.primary.opacity(0.35),
+                                        lineWidth: 0.75)
+                                }
+                            if let size = sizeText(quality) {
+                                Text(size)
+                                    .font(.system(size: optionFontSize))
+                                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            if isCurrent {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(height: optionRowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
+                }
+            }
+            .padding(.vertical, 8)
+
+            Divider().opacity(0.5)
+
             Button {
                 let service = player
                 showsOptions = false
-                // Let the sheet finish dismissing before presenting the
+                // Let the popover finish dismissing before presenting the
                 // source picker, or iOS drops the second presentation.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     Self.openSourcePicker(player: service)
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text("音源优选")
-                        .font(.system(size: optionFontSize))
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: optionFontSize - 1, weight: .medium))
+                    Text("切换音源")
+                        .font(.system(size: optionFontSize, weight: .medium))
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 8)
-                .frame(height: optionRowHeight)
+                .padding(.horizontal, 16)
+                .frame(height: optionRowHeight + 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(6)
-        .frame(width: panelWidth)
-        .frame(maxWidth: panelWidth == nil ? .infinity : nil)
+        .frame(width: 288)
+        .compatGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .tint(.primary)
     }
 
@@ -223,31 +271,36 @@ struct NowPlayingQualityControl: View {
     }
 }
 
-/// macOS shows the options in a popover by the badge. On iOS the badge
-/// sits near the bottom of the screen, so a compact popover there is
-/// clipped (tiers cut off, taps landing outside dismiss instead of
-/// switching); a sheet with a detent tall enough for every tier plus
-/// 音源优选 shows them all with full-size rows.
+/// Both platforms show the options in a glass popover by the badge,
+/// arrow pointing at it, the way the reference does. On iPhone a popover
+/// normally adapts to a sheet, so compact adaptation is pinned to
+/// popover where available (iOS 16.4+); older iOS keeps a sheet.
 private struct QualityOptionsPresentation<Panel: View>: ViewModifier {
     @Binding var isPresented: Bool
     @ViewBuilder var panel: () -> Panel
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        content.sheet(isPresented: $isPresented) {
-            panel()
-                .padding(.horizontal, 10)
-                .padding(.top, 14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .presentationDetents([.height(430)])
-                .presentationDragIndicator(.visible)
-                // The player page disables interactive dismissal so only a
-                // top-region pull closes it; this sheet keeps its own.
-                .interactiveDismissDisabled(false)
+        if #available(iOS 16.4, *) {
+            content.popover(isPresented: $isPresented, arrowEdge: .top) {
+                panel()
+                    .presentationCompactAdaptation(.popover)
+                    .presentationBackground(.clear)
+            }
+        } else {
+            content.sheet(isPresented: $isPresented) {
+                panel()
+                    .padding(.top, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .presentationDetents([.height(520)])
+                    .presentationDragIndicator(.visible)
+                    .interactiveDismissDisabled(false)
+            }
         }
         #else
         content.popover(isPresented: $isPresented, arrowEdge: .top) {
             panel()
+                .presentationBackground(.clear)
         }
         #endif
     }
