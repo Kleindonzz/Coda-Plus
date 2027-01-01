@@ -6,6 +6,7 @@ extension AudioFileMetadata {
     /// and ilst items survive. The audio payload is copied byte for byte.
     static func embed(_ metadata: EmbeddedAudioMetadata, in data: Data,
                       format: OfflineAudioFormat) throws -> Data {
+        let metadata = metadata.fillingGaps(from: read(data: data, format: format))
         let bytes = [UInt8](data)
         switch format {
         case .mp3, .aac:

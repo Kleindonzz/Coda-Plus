@@ -59,7 +59,7 @@ struct LXQualityToken: Sendable, Equatable {
         LXQualityToken("jymaster", .jymaster, aliasOf: "master"),
     ]
 
-    private static let byToken = Dictionary(uniqueKeysWithValues: all.map { ($0.token, $0) })
+    private static let byToken = Dictionary(all.map { ($0.token, $0) }, uniquingKeysWith: { first, _ in first })
 
     static func named(_ token: String) -> LXQualityToken? { byToken[token] }
 
@@ -79,7 +79,7 @@ struct LXQualityToken: Sendable, Equatable {
 
     /// The script's word for each LX token it lists, by LX token.
     static func spoken(_ declared: [String]) -> [String: String] {
-        Dictionary(uniqueKeysWithValues: effective(declared).map { (named($0)!.canonical, $0) })
+        Dictionary(effective(declared).map { (named($0)!.canonical, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Tokens a script lists that Coda does not understand.

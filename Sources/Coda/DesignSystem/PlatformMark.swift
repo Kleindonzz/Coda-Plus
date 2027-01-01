@@ -12,7 +12,7 @@ struct PlatformGlyph: Shape {
             CGAffineTransform(translationX: rect.midX - 12 * scale, y: rect.midY - 12 * scale).scaledBy(x: scale, y: scale))
     }
 
-    private static let drawings = Dictionary(uniqueKeysWithValues: MusicProvider.legacy.map { ($0, drawing(of: $0)) })
+    private static let drawings = Dictionary(MusicProvider.legacy.map { ($0, drawing(of: $0)) }, uniquingKeysWith: { first, _ in first })
     private static let parsedGlyphs = OSAllocatedUnfairLock<[String: Path]>(initialState: [:])
 
     /// The plugin's own mark (`PlatformDescriptor.glyph`: a path, or one

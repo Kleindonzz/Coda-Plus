@@ -184,7 +184,7 @@ enum MergedLikedSongs {
                 if let identity,
                    let match = candidates.first(where: { identities[$0]?.matches(identity) == true }) {
                     let shown = result.tracks[match]
-                    if !(result.versions[shown.id] ?? [shown]).contains(where: { $0.provider == track.provider }) {
+                    if !(result.versions[shown.id] ?? [shown]).contains(where: { $0.id == track.id }) {
                         result.versions[shown.id, default: [shown]].append(track)
                     }
                 } else {

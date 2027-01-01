@@ -58,9 +58,9 @@ enum TimedLyricTextBuilder {
                 continue
             }
             let characterPositions = Dictionary(
-                uniqueKeysWithValues: timedIndices.enumerated().map {
+                timedIndices.enumerated().map {
                     ($0.element, $0.offset)
-                }
+                }, uniquingKeysWith: { first, _ in first }
             )
             let usesWordTimingForLongTone =
                 timedIndices.count > 1

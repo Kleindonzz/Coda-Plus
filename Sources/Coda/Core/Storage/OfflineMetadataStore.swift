@@ -35,7 +35,7 @@ struct OfflineLyrics: Codable, Sendable {
         self.requested = requested.rawValue
         source = selection?.source.rawValue
         response = selection?.response
-        self.checks = Dictionary(uniqueKeysWithValues: checks.map { ($0.key.rawValue, $0.value) })
+        self.checks = Dictionary(checks.map { ($0.key.rawValue, $0.value) }, uniquingKeysWith: { first, _ in first })
         self.activeProviders = activeProviders?.map(\.rawValue)
         version = Self.currentVersion
         userEdited = selection?.userEdited == true ? true : nil

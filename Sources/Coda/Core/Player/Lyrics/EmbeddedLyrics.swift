@@ -170,7 +170,14 @@ enum EmbeddedLyrics {
             }.joined(separator: "\n")
             return try? AlternativeLyricsAPI.response(lrc: lrc, yrc: trimmed)
         }
-        return try? AlternativeLyricsAPI.response(lrc: strippingEnhancedTags(trimmed))
+        if let synced = try? AlternativeLyricsAPI.response(lrc: strippingEnhancedTags(trimmed)) {
+            return synced
+        }
+        // Plain unsynchronized text: still a response, quality scoring
+        // rejects it for the synced column.
+        return LyricResponse(lrc: .init(lyric: trimmed), tlyric: nil, romalrc: nil,
+                             yrc: nil, ytlrc: nil, yromalrc: nil, lyricUser: nil,
+                             transUser: nil, nolyric: nil, uncollected: nil)
     }
 
     /// The separated tags combined: word timing upgrades the main text,

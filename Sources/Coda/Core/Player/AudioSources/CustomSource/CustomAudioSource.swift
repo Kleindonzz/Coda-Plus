@@ -77,7 +77,7 @@ struct CustomAudioSource: AudioSource {
             let results = CustomSourceResults.shared
             let stats = CustomSourceStats.shared
             let last = results.lastChosen(query)
-            let everyPlatform = Dictionary(uniqueKeysWithValues: searchablePlatforms.map { ($0, [String]()) })
+            let everyPlatform = Dictionary(searchablePlatforms.map { ($0, [String]()) }, uniquingKeysWith: { first, _ in first })
             return store.enabledSources.flatMap { script in
                 // Platforms the script declared last time it loaded, or every one before that.
                 let declared = script.capabilities ?? everyPlatform
