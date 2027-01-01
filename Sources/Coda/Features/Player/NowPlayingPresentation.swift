@@ -177,22 +177,18 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     if topDragOffset != 0 { topDragOffset = 0 }
                     return
                 }
-                // Before iOS 18 `CoverZoomMotion` drives the shrink from
-                // its own recognizer; feeding it this offset too would
-                // shrink the page twice.
-                if #available(iOS 18.0, *) {
-                    // 1:1 with the finger, full width, like the
-                    // Apple Music sheet; no rubber band, no shrink.
-                    let pull = value.translation.height
-                    let threshold = NowPlayingPresentationMetrics.dismissDistance
-                    topDragOffset = reduceMotion ? 0 : pull
-                    let crossed = pull > threshold
-                    if crossed != crossedDismissThreshold {
-                        crossedDismissThreshold = crossed
-                        if crossed {
-                            UIImpactFeedbackGenerator(style: .light)
-                                .impactOccurred()
-                        }
+                // CoverZoomMotion drives the slide from its own
+                // recognizer on every iOS version; feeding this offset
+                // too was the second driver behind the ghosting and
+                // the mid-screen capsule. Only the threshold tick
+                // stays here.
+                let crossed = value.translation.height
+                    > NowPlayingPresentationMetrics.dismissDistance
+                if crossed != crossedDismissThreshold {
+                    crossedDismissThreshold = crossed
+                    if crossed {
+                        UIImpactFeedbackGenerator(style: .light)
+                            .impactOccurred()
                     }
                 }
             }
@@ -203,13 +199,8 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         predictedTranslation: value.predictedEndTranslation.height)
                 else {
                     crossedDismissThreshold = false
-                    // Release spring: the page rebounds with a small
-                    // overshoot past full size, then settles — the
-                    // momentum the pull earned, per the motion spec.
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.15)
-                                               : AppAnimation.release) {
-                        topDragOffset = 0
-                    }
+                    // CoverZoomMotion springs the page back itself.
+                    topDragOffset = 0
                     return
                 }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -233,17 +224,9 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         guard !isDismissing else { return }
         isDismissing = true
         if let completion { deferDismissCompletion(completion) }
-        if #available(iOS 18.0, *) {
-            // Reverse of the open morph: same spring, page slides
-            // down and morphs into the capsule it grew out of. Before iOS 18
-            // CoverZoomMotion drives the close itself.
-            withAnimation(reduceMotion ? .easeOut(duration: 0.2)
-                                       : AppAnimation.playerMorph) {
-                isPresented = false
-            }
-        } else {
-            isPresented = false
-        }
+        // CoverZoomMotion drives the close itself; animating the
+        // binding here would be a second driver.
+        isPresented = false
     }
 }
 #endif

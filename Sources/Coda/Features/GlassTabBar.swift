@@ -862,16 +862,8 @@ struct IOSMiniPlayerBar: View {
         // The bar stays visible while idle; there is no player page to open yet.
         guard player.hasCurrentTrack else { return }
         #if os(iOS)
-        if #available(iOS 18.0, *) {
-            // Same spring as the close, so the zoom morph is symmetric.
-            withAnimation(AppAnimation.playerMorph) {
-                player.showNowPlaying = true
-            }
-        } else {
-            withAnimation(NowPlayingPresentationMetrics.presentationAnimation) {
-                player.showNowPlaying = true
-            }
-        }
+        // CoverZoomMotion drives the open; no SwiftUI animation here.
+        player.showNowPlaying = true
         #else
         withAnimation(AppAnimation.smooth) { player.showNowPlaying = true }
         #endif

@@ -366,7 +366,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private let requestDismiss: () -> Void
     private let mask = UIView()
     private var animator: UIViewPropertyAnimator?
-    private var fadeAnimator: UIViewPropertyAnimator?
     private var pan: UIPanGestureRecognizer?
     /// Normalized release velocity for the next close, set by a dismissing drag.
     private var pendingCloseVelocity: CGFloat = 0
@@ -393,8 +392,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     func invalidate() {
         animator?.stopAnimation(true)
         animator = nil
-        fadeAnimator?.stopAnimation(true)
-        fadeAnimator = nil
         if let pan { pan.view?.removeGestureRecognizer(pan) }
         pan = nil
     }
@@ -418,12 +415,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             return
         }
         apply(collapsedGeometry(of: surface), to: surface)
-        surface.alpha = 0
-        // The player covers the mini player within the first few frames, so
-        // the grow reads as one surface rather than a fade over a scale.
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-            surface.alpha = 1
-        }
+        // Opaque from the first frame: any fade cross-blends the page
+        // with the browsing page underneath (the ghosting seen with
+        // the system zoom). The mask alone grows it out of the capsule.
+        surface.alpha = 1
         // Response-based like the iOS 18 zoom: a soft start, no hard stop.
         let animator = UIViewPropertyAnimator(
             duration: 0,
@@ -455,27 +450,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             timingParameters: Self.spring(response: 0.46, dampingFraction: 0.86, velocity: velocity)
         )
         animator.addAnimations { self.apply(target, to: surface) }
-        guard target.fades else {
-            run(animator) { _ in completion() }
-            return
-        }
-        // Cross-fade into the mini player as the shrink lands. The fade, not
-        // the spring's long settling tail, ends the transition.
-        var finished = false
-        let finish = { [weak self] in
-            guard !finished else { return }
-            finished = true
-            self?.animator?.stopAnimation(true)
-            self?.animator = nil
-            self?.fadeAnimator = nil
-            completion()
-        }
-        let fade = UIViewPropertyAnimator(duration: 0.2, controlPoint1: CGPoint(x: 0.42, y: 0),
-                                          controlPoint2: CGPoint(x: 1, y: 1)) { surface.alpha = 0 }
-        fade.addCompletion { _ in finish() }
-        fadeAnimator = fade
-        run(animator) { _ in finish() }
-        fade.startAnimation(afterDelay: velocity > 1 ? 0.1 : 0.16)
+        // No fade tail: the mask lands exactly on the capsule frame,
+        // then the surface unmounts and the real capsule is already
+        // there — an opaque hand-off, never a cross-blend.
+        run(animator) { _ in completion() }
     }
 
     /// A spring described like SwiftUI's `.spring(response:dampingFraction:)`.
@@ -513,16 +491,18 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         /// Visible part of the surface, in its own (untransformed) bounds.
         var maskFrame: CGRect
         var cornerRadius: CGFloat
-        var fades = false
 
         static func expanded(_ bounds: CGRect) -> Geometry {
             Geometry(transform: .identity, maskFrame: bounds, cornerRadius: 0)
         }
     }
 
-    /// The surface scaled to the mini player's width, centered on it, and
-    /// masked to a strip of the mini player's height. Without a visible mini
-    /// player it slides off the bottom edge instead.
+    /// The surface translated onto the mini player and masked to its
+    /// exact frame: no scaling (content never distorts) and no fade.
+    /// Animating mask + translation to full screen grows the page out
+    /// of the capsule full-width, Apple Music sheet style; reversing
+    /// slides it down and narrows the mask into the capsule at the end.
+    /// Without a visible mini player it slides off the bottom edge.
     private func collapsedGeometry(of surface: UIView) -> Geometry {
         let bounds = surface.bounds
         guard let window = surface.window,
@@ -537,15 +517,13 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // The surface fills the window, so window and surface centers agree.
         let source = zoomSource.frame
         let center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
-        let scale = max(0.05, source.width / bounds.width)
-        let height = min(bounds.height, source.height / scale)
-        let radius = zoomSource.cornerRadius / scale
         return Geometry(
-            transform: CGAffineTransform(translationX: source.midX - center.x, y: source.midY - center.y)
-                .scaledBy(x: scale, y: scale),
-            maskFrame: CGRect(x: 0, y: bounds.midY - height / 2, width: bounds.width, height: height),
-            cornerRadius: radius,
-            fades: true
+            transform: CGAffineTransform(translationX: source.midX - center.x,
+                                         y: source.midY - center.y),
+            maskFrame: CGRect(x: bounds.midX - source.width / 2,
+                              y: bounds.midY - source.height / 2,
+                              width: source.width, height: source.height),
+            cornerRadius: zoomSource.cornerRadius
         )
     }
 
@@ -939,27 +917,13 @@ public struct IOSMainWindow: View {
         settings.showMainWindowAmbientBackground
     }
 
-    @ViewBuilder
+    // Single driver on every iOS version: the system zoom transition
+    // cross-faded a translucent copy of the page over the browsing page
+    // (double-exposure ghosting on device) and fought the in-page drag
+    // offset, landing the capsule mid-screen. CoverZoomMotion alone
+    // drives open, drag and close, opaque throughout.
     private var presentationRoot: some View {
-        if #available(iOS 18.0, *) {
-            zoomNowPlayingRoot
-        } else {
-            coverNowPlayingRoot
-        }
-    }
-
-    @available(iOS 18.0, *)
-    private var zoomNowPlayingRoot: some View {
-        appContent
-            .modifier(PlayerChromeCover(style: .fullScreen, onDismiss: finishPlayerDismissal) { isPresented in
-                systemNowPlayingPresentation(isPresented: isPresented)
-                    .navigationTransition(
-                        .zoom(
-                            sourceID: NowPlayingTransitionID.surface,
-                            in: nowPlayingTransition
-                        )
-                    )
-            })
+        coverNowPlayingRoot
     }
 
     @ViewBuilder
