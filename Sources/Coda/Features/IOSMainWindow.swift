@@ -1205,7 +1205,12 @@ public struct IOSMainWindow: View {
                     onSelect: { tabSelection.wrappedValue = $0 },
                     onReselect: handleReselect
                 )
-                .padding(.top, 6)
+                // No top padding: the capsule sits in the navigation
+                // bar row itself, vertically centred with the
+                // toolbar settings button beside it (user direction:
+                // move up, same size and position as the gear). The
+                // root pages' header reserves below are unchanged,
+                // so 探索 search row neither moves nor is covered.
                 .zIndex(6)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }

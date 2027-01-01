@@ -1446,7 +1446,10 @@ struct FloatingTopCapsule: View {
     @State private var dragVisitedOther = false
 
     private static let segmentWidth: CGFloat = 88
-    private static let height: CGFloat = 48
+    /// Same height as the toolbar's circular settings button
+    /// (44 on iOS), so the capsule and the gear share one row:
+    /// equal height, equal vertical centre (user direction).
+    private static let height: CGFloat = FloatingGlassCircleButton.defaultDiameter
     private static let inset: CGFloat = 4
     /// The grown lens overflows the capsule on every side, like the
     /// system tab bar's, so its rim and refraction read over the page.
