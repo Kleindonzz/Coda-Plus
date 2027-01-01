@@ -101,8 +101,8 @@ struct NowPlayingQualityControl: View {
     /// tier is on its way, and 切换音源 at the bottom. Picking a tier
     /// switches the current song to it right away.
     #if os(iOS)
-    private var optionRowHeight: CGFloat { 42 }
-    private var optionFontSize: CGFloat { 15 }
+    private var optionRowHeight: CGFloat { 44 }
+    private var optionFontSize: CGFloat { 16 }
     #else
     private var optionRowHeight: CGFloat { 36 }
     private var optionFontSize: CGFloat { 13 }
@@ -270,14 +270,14 @@ struct NowPlayingQualityControl: View {
                     .font(.system(size: optionFontSize - 1, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color(red: 0.96, green: 0.80, blue: 0.45))
             .frame(maxWidth: .infinity)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
 
-            Divider().opacity(0.5)
+            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 18)
 
-            VStack(spacing: 2) {
+            VStack(spacing: 0) {
                 ForEach(AudioQuality.allCases) { quality in
                     let isCurrent = currentQuality == quality
                     let local = localCopy(quality)
@@ -289,18 +289,20 @@ struct NowPlayingQualityControl: View {
                         showsOptions = false
                         Task { await service.switchAudioQuality(to: quality, alwaysHighest: false) }
                     } label: {
-                        HStack(spacing: 14) {
+                        HStack(spacing: 18) {
                             Text(quality.displayName)
                                 .font(.system(size: optionFontSize, weight: isCurrent ? .semibold : .regular))
-                                .foregroundStyle(isCurrent ? Color.black : Color.primary.opacity(0.88))
+                                .foregroundStyle(isCurrent ? Color.black : Color.white.opacity(0.94))
                                 .lineLimit(1)
-                                .frame(width: 92, height: 30)
+                                .padding(.horizontal, 13)
+                                .frame(minWidth: 64, minHeight: 30)
                                 .background(Capsule().fill(isCurrent ? Color.white : .clear))
                                 .overlay {
                                     Capsule().strokeBorder(
-                                        isCurrent ? Color.clear : Color.primary.opacity(0.35),
+                                        isCurrent ? Color.clear : Color.white.opacity(0.45),
                                         lineWidth: 0.75)
                                 }
+                                .frame(width: 88, alignment: .leading)
                             if let progress {
                                 HStack(spacing: 6) {
                                     if let fraction = progress.fraction {
@@ -314,29 +316,29 @@ struct NowPlayingQualityControl: View {
                                         .font(.system(size: optionFontSize - 2))
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.white.opacity(0.75))
                                 .monospacedDigit()
                             } else if let local {
                                 Text(localSizeText(local))
                                     .font(.system(size: optionFontSize))
-                                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                                    .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.72))
                                     .monospacedDigit()
                                     .lineLimit(1)
                             } else if let size = sizeText(quality) {
                                 Text(size)
                                     .font(.system(size: optionFontSize))
-                                    .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                                    .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.72))
                                     .monospacedDigit()
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 8)
                             if local != nil {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.primary)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 18)
                         .frame(height: optionRowHeight)
                         .contentShape(Rectangle())
                     }
@@ -346,9 +348,9 @@ struct NowPlayingQualityControl: View {
                         quality, isCurrent: isCurrent, local: local, progress: progress))
                 }
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, 10)
 
-            Divider().opacity(0.5)
+            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 18)
 
             Button {
                 let service = player
@@ -360,25 +362,31 @@ struct NowPlayingQualityControl: View {
                 }
             } label: {
                 HStack(spacing: 6) {
+                    Spacer(minLength: 0)
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: optionFontSize - 1, weight: .medium))
                     Text("切换音源")
                         .font(.system(size: optionFontSize, weight: .medium))
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.65))
                 }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .frame(height: optionRowHeight + 4)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .frame(height: optionRowHeight + 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .frame(width: 288)
-        .compatGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .tint(.primary)
+        .frame(width: 276)
+        .background(Color.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 32, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+        }
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
         .task(id: localReloadKey) { await loadLocal() }
         .onChange(of: cacheProgress.value) { value in
             // A finished cache transfer becomes a local copy: reread the
@@ -499,14 +507,15 @@ private struct QualityOptionsPresentation<Panel: View>: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
         if #available(iOS 16.4, *) {
-            content.popover(isPresented: $isPresented, arrowEdge: .top) {
+            content.popover(isPresented: $isPresented, arrowEdge: .bottom) {
                 panel()
                     .presentationCompactAdaptation(.popover)
-                    .presentationBackground(.clear)
+                    .presentationBackground(.ultraThinMaterial)
             }
         } else {
             content.sheet(isPresented: $isPresented) {
                 panel()
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
                     .padding(.top, 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .presentationDetents([.height(520)])
@@ -515,9 +524,9 @@ private struct QualityOptionsPresentation<Panel: View>: ViewModifier {
             }
         }
         #else
-        content.popover(isPresented: $isPresented, arrowEdge: .top) {
+        content.popover(isPresented: $isPresented, arrowEdge: .bottom) {
             panel()
-                .presentationBackground(.clear)
+                .presentationBackground(.ultraThinMaterial)
         }
         #endif
     }
