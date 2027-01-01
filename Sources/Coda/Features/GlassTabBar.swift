@@ -1179,126 +1179,209 @@ private struct MiniPlayerZoomSource: ViewModifier {
 
 #if os(iOS)
 /// Floating liquid-glass top capsule switching 推荐/探索/音乐库, replacing
-/// the tab roots' large titles when 顶部样式 is 悬浮顶栏胶囊. The selected
-/// segment is a glass slider that springs between segments, follows a drag
-/// and snaps on release; pressing squashes the capsule slightly and it
-/// springs back, after the iOS 27 Liquid Glass behaviour.
+/// the tab roots' large titles when 顶部样式 is 悬浮顶栏胶囊.
+///
+/// Modelled on the system tab bar's Liquid Glass lens: at rest the
+/// selected segment is a light glass pill; pressing grows it into a
+/// magnifying lens taller and wider than the capsule itself, the
+/// segment under it swells and takes the accent colour, dragging
+/// carries the lens across segments with a fluid lag and a live
+/// preview, and releasing springs it shut onto the segment it covers.
+/// A quick tap flies the lens to the tapped segment and settles the
+/// same way, so the pill stretches instead of teleporting.
 struct FloatingTopCapsule: View {
     let selection: IOSTab
     let onSelect: (IOSTab) -> Void
     let onReselect: (IOSTab) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragOffset: CGFloat = 0
-    @State private var dragging = false
-    @State private var pressed = false
+    /// Finger down: the pill is grown into the lens.
+    @State private var lensActive = false
+    /// Lens centre while the finger is down; nil rests on the selection.
+    @State private var lensCenter: CGFloat?
+    @State private var dragStartCenter: CGFloat = 0
+    @State private var maxDragDistance: CGFloat = 0
 
     private static let segmentWidth: CGFloat = 88
     private static let height: CGFloat = 48
     private static let inset: CGFloat = 4
+    /// The grown lens overflows the capsule on every side, like the
+    /// system tab bar's, so its rim and refraction read over the page.
+    private static let lensWidth: CGFloat = 118
+    private static let lensHeight: CGFloat = 58
+
     private var tabs: [IOSTab] { IOSTab.barItems.map(\.tab) }
     private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
-    private var sliderX: CGFloat {
-        let base = CGFloat(selectedIndex) * Self.segmentWidth
-        return min(max(base + dragOffset, 0), CGFloat(tabs.count - 1) * Self.segmentWidth)
+    private var capsuleWidth: CGFloat {
+        Self.segmentWidth * CGFloat(tabs.count) + Self.inset * 2
     }
-    private var spring: Animation? {
+    private func segmentCenter(_ index: Int) -> CGFloat {
+        Self.inset + CGFloat(index) * Self.segmentWidth + Self.segmentWidth / 2
+    }
+    private var effectiveCenter: CGFloat {
+        lensCenter ?? segmentCenter(selectedIndex)
+    }
+    /// Segment the lens currently covers; the selection at rest.
+    private var previewIndex: Int {
+        let raw = Int(((effectiveCenter - Self.inset) / Self.segmentWidth).rounded(.down))
+        return min(max(raw, 0), tabs.count - 1)
+    }
+    private var sliderWidth: CGFloat {
+        lensActive && !reduceMotion ? Self.lensWidth : Self.segmentWidth
+    }
+    private var sliderHeight: CGFloat {
+        lensActive && !reduceMotion
+            ? Self.lensHeight
+            : Self.height - Self.inset * 2
+    }
+    /// Grow/shrink and the release snap share one springy settle.
+    private var settleSpring: Animation {
         reduceMotion ? .easeOut(duration: 0.15)
-                     : .spring(response: 0.34, dampingFraction: 0.78)
+                     : .spring(response: 0.36, dampingFraction: 0.68)
+    }
+    /// While dragging the lens trails the finger a touch, then catches
+    /// up — the fluid lag of the system lens, never a rigid follow.
+    private var centerAnimation: Animation {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        return lensActive
+            ? .interactiveSpring(response: 0.22, dampingFraction: 0.82)
+            : settleSpring
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            // Selected-segment slider: its own Liquid Glass, the same
-            // native material as the capsule body and the bottom Safari
-            // capsule. A plain white fill read as a flat pill with no
-            // refraction, so the current page never looked like glass.
-            Color.clear
-                .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
-                .compatGlass(interactive: true, in: Capsule())
-                .overlay {
-                    Capsule().fill(LinearGradient(
-                        colors: [.white.opacity(0.35), .white.opacity(0.05)],
-                        startPoint: .top, endPoint: .bottom))
-                }
-                .overlay {
-                    Capsule().stroke(
-                        LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
-                                                .white.opacity(0.6)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 1.2)
-                }
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-                .offset(x: Self.inset + sliderX)
-                .animation(dragging ? nil : spring, value: sliderX)
-                .allowsHitTesting(false)
+        ZStack(alignment: .topLeading) {
+            capsuleBody
+            lens
             HStack(spacing: 0) {
-                ForEach(IOSTab.barItems, id: \.tab) { item in
-                    segment(item)
+                ForEach(Array(IOSTab.barItems.enumerated()), id: \.element.tab) { index, item in
+                    segment(item, index: index)
                 }
             }
             .padding(Self.inset)
         }
-        .frame(width: Self.segmentWidth * CGFloat(tabs.count) + Self.inset * 2,
-               height: Self.height)
-        .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
-        .overlay {
-            // Bright rim so the glass edge reads over flat page
-            // backgrounds, where refraction alone is invisible.
-            Capsule().stroke(
-                LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.1),
-                                        .white.opacity(0.35)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .frame(width: capsuleWidth, height: Self.height)
         .contentShape(Capsule())
-        .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-        .animation(reduceMotion ? .easeOut(duration: 0.15)
-                                : .spring(response: 0.30, dampingFraction: 0.55),
-                   value: pressed)
-        .gesture(dragGesture)
+        .gesture(lensGesture)
         .blocksTouchPassThrough(in: Capsule())
-        .accessibilityElement(children: .contain)
-    }
-
-    private func segment(_ item: GlassTabBar.Item) -> some View {
-        let isSelected = item.tab == selection
-        return Button {
-            if isSelected { onReselect(item.tab) } else { onSelect(item.tab) }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: item.icon)
-                    .font(.system(size: 14, weight: .semibold))
-                Text(item.title)
-                    .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
-                    .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("页面切换")
+        .accessibilityValue(IOSTab.barItems[selectedIndex].title)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                onSelect(tabs[min(selectedIndex + 1, tabs.count - 1)])
+            case .decrement:
+                onSelect(tabs[max(selectedIndex - 1, 0)])
+            @unknown default:
+                break
             }
-            .foregroundStyle(isSelected ? AnyShapeStyle(.primary)
-                                        : AnyShapeStyle(.secondary))
-            .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.title)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .animation(spring, value: isSelected)
     }
 
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                dragging = true
-                pressed = true
-                dragOffset = value.translation.width
+    /// The capsule's own glass, kept as a background layer so the
+    /// legacy surface's clip shape cannot crop the grown lens.
+    private var capsuleBody: some View {
+        Color.clear
+            .frame(width: capsuleWidth, height: Self.height)
+            .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
+            .overlay {
+                // Bright rim so the glass edge reads over flat page
+                // backgrounds, where refraction alone is invisible.
+                Capsule().stroke(
+                    LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.1),
+                                            .white.opacity(0.35)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 1)
+                    .allowsHitTesting(false)
             }
-            .onEnded { value in
-                dragging = false
-                pressed = false
-                let target = Int((sliderX / Self.segmentWidth).rounded())
-                dragOffset = 0
-                let tab = tabs[min(max(target, 0), tabs.count - 1)]
-                if tab != selection { onSelect(tab) }
+    }
+
+    /// Selected pill at rest, magnifying lens under the finger. Its own
+    /// Liquid Glass — the same native material as the capsule body and
+    /// the bottom Safari capsule; a plain white fill read as a flat
+    /// pill with no refraction.
+    private var lens: some View {
+        Color.clear
+            .frame(width: sliderWidth, height: sliderHeight)
+            .compatGlass(interactive: true, in: Capsule())
+            .overlay {
+                Capsule().fill(LinearGradient(
+                    colors: [.white.opacity(lensActive ? 0.45 : 0.35),
+                             .white.opacity(0.05)],
+                    startPoint: .top, endPoint: .bottom))
+            }
+            .overlay {
+                Capsule().stroke(
+                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
+                                            .white.opacity(0.6)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: lensActive ? 1.6 : 1.2)
+            }
+            .shadow(color: .black.opacity(lensActive ? 0.25 : 0.18),
+                    radius: lensActive ? 14 : 6,
+                    y: lensActive ? 6 : 2)
+            .offset(x: effectiveCenter - sliderWidth / 2,
+                    y: (Self.height - sliderHeight) / 2)
+            .animation(settleSpring, value: lensActive)
+            .animation(centerAnimation, value: effectiveCenter)
+            .allowsHitTesting(false)
+    }
+
+    private func segment(_ item: GlassTabBar.Item, index: Int) -> some View {
+        let isPreview = index == previewIndex
+        // Under the lens the covered segment magnifies and takes the
+        // accent colour, as in the system tab bar; the rest recede.
+        let emphasized = lensActive && isPreview
+        return HStack(spacing: 5) {
+            Image(systemName: item.icon)
+                .font(.system(size: 14, weight: .semibold))
+            Text(item.title)
+                .font(.system(size: 15,
+                              weight: isPreview ? .semibold : .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(emphasized ? AnyShapeStyle(Theme.accent)
+                         : isPreview ? AnyShapeStyle(.primary)
+                         : AnyShapeStyle(.secondary))
+        .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
+        .scaleEffect(reduceMotion ? 1
+                     : emphasized ? 1.18
+                     : lensActive ? 0.94 : 1)
+        .opacity(lensActive && !isPreview ? 0.75 : 1)
+        .animation(settleSpring, value: lensActive)
+        .animation(settleSpring, value: previewIndex)
+        .accessibilityHidden(true)
+    }
+
+    private var lensGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                if !lensActive {
+                    // The lens forms over the pressed segment, so a
+                    // press on another page previews it before release.
+                    let pressed = min(max(
+                        Int((value.startLocation.x - Self.inset)
+                            / Self.segmentWidth), 0), tabs.count - 1)
+                    dragStartCenter = segmentCenter(pressed)
+                    maxDragDistance = 0
+                    lensActive = true
+                }
+                maxDragDistance = max(maxDragDistance,
+                                      abs(value.translation.width))
+                lensCenter = min(max(dragStartCenter + value.translation.width,
+                                     segmentCenter(0)),
+                                 segmentCenter(tabs.count - 1))
+            }
+            .onEnded { _ in
+                let target = previewIndex
+                let wasTap = maxDragDistance < 10
+                lensActive = false
+                lensCenter = nil
+                if tabs[target] != selection {
+                    onSelect(tabs[target])
+                } else if wasTap {
+                    onReselect(selection)
+                }
             }
     }
 }
