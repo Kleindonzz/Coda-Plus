@@ -366,7 +366,15 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private let requestDismiss: () -> Void
     private let mask = UIView()
     private var animator: UIViewPropertyAnimator?
+    private var fadeAnimator: UIViewPropertyAnimator?
     private var pan: UIPanGestureRecognizer?
+    /// Watches a close for the moment the mask reaches the capsule, so the
+    /// surface can hand off instead of sitting on the capsule as a slice of
+    /// the player page while the spring's settling tail runs out.
+    private var closeWatch: CADisplayLink?
+    private var closeTarget: Geometry?
+    private var closeCompletion: (() -> Void)?
+    private var closeHandedOff = false
     /// Normalized release velocity for the next close, set by a dismissing drag.
     private var pendingCloseVelocity: CGFloat = 0
     private var dragStart: CGFloat = 0
@@ -392,6 +400,17 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     func invalidate() {
         animator?.stopAnimation(true)
         animator = nil
+        fadeAnimator?.stopAnimation(true)
+        fadeAnimator = nil
+        closeWatch?.invalidate()
+        closeWatch = nil
+        closeTarget = nil
+        closeCompletion = nil
+        if let surface {
+            surface.mask = nil
+            surface.transform = .identity
+            surface.isHidden = true
+        }
         if let pan { pan.view?.removeGestureRecognizer(pan) }
         pan = nil
     }
@@ -414,11 +433,24 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             }
             return
         }
+        // Clear any state a previous transition left behind, then start
+        // from the capsule. A short fade-in covers only the capsule-sized
+        // first frames, so the page slice inside the mask never sits on
+        // the real capsule as a leftover block; it is opaque long before
+        // the mask is large enough to cross-blend with the page beneath.
+        animator?.stopAnimation(true)
+        animator = nil
+        fadeAnimator?.stopAnimation(true)
+        surface.isHidden = false
+        surface.transform = .identity
+        surface.mask = nil
         apply(collapsedGeometry(of: surface), to: surface)
-        // Opaque from the first frame: any fade cross-blends the page
-        // with the browsing page underneath (the ghosting seen with
-        // the system zoom). The mask alone grows it out of the capsule.
-        surface.alpha = 1
+        surface.alpha = 0
+        let fade = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) {
+            surface.alpha = 1
+        }
+        fadeAnimator = fade
+        fade.startAnimation()
         // Response-based like the iOS 18 zoom: a soft start, no hard stop.
         let animator = UIViewPropertyAnimator(
             duration: 0,
@@ -439,10 +471,16 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         animator = nil
         if reduceMotion {
             run(UIViewPropertyAnimator(duration: 0.2, curve: .easeInOut) { surface.alpha = 0 }) { _ in
+                surface.isHidden = true
+                surface.mask = nil
+                surface.transform = .identity
                 completion()
             }
             return
         }
+        fadeAnimator?.stopAnimation(true)
+        fadeAnimator = nil
+        surface.alpha = 1
         if surface.mask == nil { installMask(on: surface, geometry: .expanded(surface.bounds)) }
         let target = collapsedGeometry(of: surface)
         let animator = UIViewPropertyAnimator(
@@ -450,10 +488,65 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             timingParameters: Self.spring(response: 0.46, dampingFraction: 0.86, velocity: velocity)
         )
         animator.addAnimations { self.apply(target, to: surface) }
-        // No fade tail: the mask lands exactly on the capsule frame,
-        // then the surface unmounts and the real capsule is already
-        // there — an opaque hand-off, never a cross-blend.
-        run(animator) { _ in completion() }
+        // Hand off as soon as the mask reaches the capsule instead of
+        // waiting out the spring's settling tail: until then the mask
+        // holds a capsule-sized slice of the player page, which reads
+        // as the previous page left behind inside the capsule. The
+        // watcher below ends the transition at landing; the animator
+        // completion is only the fallback if it settles first.
+        closeTarget = target
+        closeCompletion = completion
+        closeHandedOff = false
+        run(animator) { [weak self] _ in self?.finishClose(fade: false) }
+        let watch = CADisplayLink(target: self, selector: #selector(checkCloseHandoff))
+        watch.add(to: .main, forMode: .common)
+        closeWatch = watch
+    }
+
+    /// Ends a close once the mask is within a few points of the capsule
+    /// frame: a short fade over that capsule-sized region reveals the
+    /// real capsule underneath, then the surface is cleared and
+    /// unmounted so no slice of the page remains.
+    @objc private func checkCloseHandoff() {
+        guard let surface, let target = closeTarget,
+              let maskFrame = mask.layer.presentation()?.frame,
+              let transform = surface.layer.presentation()?.transform else { return }
+        let remaining = max(
+            abs(maskFrame.width - target.maskFrame.width),
+            abs(maskFrame.height - target.maskFrame.height),
+            abs(transform.m42 - target.transform.ty)
+        )
+        if remaining < 28 { finishClose(fade: true) }
+    }
+
+    private func finishClose(fade: Bool) {
+        guard !closeHandedOff, let completion = closeCompletion else { return }
+        closeHandedOff = true
+        closeWatch?.invalidate()
+        closeWatch = nil
+        closeTarget = nil
+        closeCompletion = nil
+        animator?.stopAnimation(true)
+        animator = nil
+        guard let surface else { completion(); return }
+        let clear = { [weak self] in
+            surface.isHidden = true
+            surface.mask = nil
+            surface.transform = .identity
+            surface.alpha = 0
+            self?.fadeAnimator = nil
+            completion()
+        }
+        if fade {
+            let fadeAnimator = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) {
+                surface.alpha = 0
+            }
+            fadeAnimator.addCompletion { _ in clear() }
+            self.fadeAnimator = fadeAnimator
+            fadeAnimator.startAnimation()
+        } else {
+            clear()
+        }
     }
 
     /// A spring described like SwiftUI's `.spring(response:dampingFraction:)`.
@@ -468,9 +561,12 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
 
     private func settleOpen() {
         guard let surface else { return }
+        fadeAnimator?.stopAnimation(true)
+        fadeAnimator = nil
         surface.transform = .identity
         surface.alpha = 1
         surface.mask = nil
+        surface.isHidden = false
         pan?.isEnabled = true
     }
 
@@ -583,6 +679,8 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             // May interrupt the open; the drag continues from full size.
             animator?.stopAnimation(true)
             animator = nil
+            fadeAnimator?.stopAnimation(true)
+            fadeAnimator = nil
             surface.alpha = 1
             dragStart = translation
             if !reduceMotion { installMask(on: surface, geometry: .expanded(surface.bounds)) }
