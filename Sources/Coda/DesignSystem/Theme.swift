@@ -201,7 +201,7 @@ enum AppAnimation {
     /// reversible surface. Slightly slower/softer than `morph`
     /// because the surface is full-screen; damping stays high enough
     /// that the bottom edge never lifts off the capsule on landing.
-    static let playerMorph = Animation.spring(response: 0.46, dampingFraction: 0.86)
+    static let playerMorph = Animation.spring(response: 0.44, dampingFraction: 0.90)
     static let bouncy = Animation.spring(response: 0.4, dampingFraction: 0.6)
     static let snappy = Animation.spring(response: 0.25, dampingFraction: 0.8)
 
