@@ -437,8 +437,12 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private var dragMode: DragMode = .page(base: 0)
     private var dragProgress: CGFloat = 1
 
-    private static let dragCornerRadius: CGFloat = 36
-    private static let dragMinimumScale: CGFloat = 0.86
+    private static let dragCornerRadius: CGFloat = 38
+    /// Scheme 1 staged geometry: progress 1...0.4 is the sheet
+    /// slide (full width, 1:1 down), 0.4...0 is the shrink into
+    /// the capsule (height first, width in the final third).
+    private static let slidePhaseEnd: CGFloat = 0.4
+    private var wasPastDismissThreshold = false
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
@@ -582,10 +586,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             start = releasedProgress
             startVelocity = -velocity
         } else {
-            let collapsedScale = closeTarget?.transform.a ?? 0
-            start = collapsedScale < 1
-                ? min(1, max(0, (surface.transform.a - collapsedScale) / (1 - collapsedScale)))
-                : 1
+            let slide = max(1, surface.bounds.height * 0.52)
+            start = min(1, max(Self.slidePhaseEnd,
+                1 - (1 - Self.slidePhaseEnd)
+                    * max(0, surface.transform.ty) / slide))
             startVelocity = -velocity
         }
         startMorph(from: start, target: 0,
@@ -721,10 +725,19 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         animator = nil
         morphProgress = start
         morphTarget = target
-        // Upstream springs: open 0.5/0.94 soft start, close
-        // 0.42/1.0 critically damped with release velocity.
-        morphResponse = target == 1 ? 0.5 : 0.42
-        morphDampingFraction = target == 1 ? 0.94 : 1
+        // Scheme 3 velocity-continuous physics: the release
+        // velocity is inherited in full and also picks the
+        // spring — a slow release settles soft and long, a hard
+        // fling answers short and crisp, so there is no seam
+        // where the finger's motion hands over to the spring.
+        let speed = min(1, abs(velocity) / 3)
+        if target == 1 {
+            morphResponse = 0.52 - 0.14 * speed
+            morphDampingFraction = 0.96 - 0.08 * speed
+        } else {
+            morphResponse = 0.5 - 0.14 * speed
+            morphDampingFraction = 0.98 - 0.1 * speed
+        }
         morphVelocity = velocity
         morphSettled = settled
         morphLastTime = 0
@@ -777,33 +790,83 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Interpolates from the captured start geometry to the
-    /// target (collapsed mini-player strip or full screen),
-    /// upstream style: the whole page scales toward the capsule
-    /// width while its centre travels onto the capsule and the
-    /// mask closes to a strip of capsule height.
+    /// Scheme 1 staged geometry (Apple Music): closing, the
+    /// first 60% of progress is a full-width sheet sliding down
+    /// 1:1 with corners rounding to 38 and no shrink; the last
+    /// 40% shrinks into the capsule, height first and width
+    /// only in the final third, so the cover truly shrinks
+    /// instead of the page being cropped into a slice. Opening
+    /// runs the same path in reverse. A captured start geometry
+    /// (drag release, spring-back grab) blends into the staged
+    /// path over the first stretch so reversing never jumps.
     private func morphGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
-        let bounds = surface.bounds
-        let span = morphTarget - morphStartProgress
-        let q = span == 0 ? 1
-            : min(1, max(0, (progress - morphStartProgress) / span))
-        let from = morphFrom ?? collapsedGeometry(of: surface)
-        let to = morphTarget == 1
-            ? Geometry.expanded(bounds)
-            : collapsedGeometry(of: surface)
-        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * q }
-        let scale = lerp(from.transform.a, to.transform.a)
+        let staged = stagedGeometry(of: surface, progress: progress)
+        guard let from = morphFrom else { return staged }
+        let travelled = abs(progress - morphStartProgress)
+        let blend = min(1, travelled / 0.15)
+        if blend >= 1 { return staged }
+        return Self.lerpGeometry(from, staged, blend * blend * (3 - 2 * blend))
+    }
+
+    private static func lerpGeometry(_ a: Geometry, _ b: Geometry, _ q: CGFloat) -> Geometry {
+        func lerp(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x + (y - x) * q }
+        let scale = lerp(a.transform.a, b.transform.a)
         return Geometry(
             transform: CGAffineTransform(scaleX: scale, y: scale)
                 .concatenating(CGAffineTransform(
-                    translationX: lerp(from.transform.tx, to.transform.tx),
-                    y: lerp(from.transform.ty, to.transform.ty))),
+                    translationX: lerp(a.transform.tx, b.transform.tx),
+                    y: lerp(a.transform.ty, b.transform.ty))),
             maskFrame: CGRect(
-                x: lerp(from.maskFrame.minX, to.maskFrame.minX),
-                y: lerp(from.maskFrame.minY, to.maskFrame.minY),
-                width: lerp(from.maskFrame.width, to.maskFrame.width),
-                height: lerp(from.maskFrame.height, to.maskFrame.height)),
-            cornerRadius: lerp(from.cornerRadius, to.cornerRadius))
+                x: lerp(a.maskFrame.minX, b.maskFrame.minX),
+                y: lerp(a.maskFrame.minY, b.maskFrame.minY),
+                width: lerp(a.maskFrame.width, b.maskFrame.width),
+                height: lerp(a.maskFrame.height, b.maskFrame.height)),
+            cornerRadius: lerp(a.cornerRadius, b.cornerRadius))
+    }
+
+    private static func smoothstep(_ edge0: CGFloat, _ edge1: CGFloat, _ x: CGFloat) -> CGFloat {
+        let t = min(1, max(0, (x - edge0) / (edge1 - edge0)))
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Canonical staged geometry at a morph progress; also used
+    /// while progress-dragging so grabbing mid-morph and
+    /// reversing direction stay on the same path (scheme 5).
+    private func stagedGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
+        let bounds = surface.bounds
+        let p = min(1, max(0, progress))
+        let collapsed = collapsedGeometry(of: surface)
+        let slideDistance = bounds.height * 0.52
+        if p >= Self.slidePhaseEnd {
+            // Sheet slide: full width, no shrink, corners to 38.
+            let q = (p - Self.slidePhaseEnd) / (1 - Self.slidePhaseEnd)
+            return Geometry(
+                transform: CGAffineTransform(
+                    translationX: 0, y: (1 - q) * slideDistance),
+                maskFrame: bounds,
+                cornerRadius: Self.dragCornerRadius * (1 - q))
+        }
+        // Shrink: height closes first (mask strip + centre
+        // travel), width narrows only in the final third.
+        let heightT = Self.smoothstep(0, 0.45, p)
+        let widthT = Self.smoothstep(0, 0.33, p)
+        let scale = collapsed.transform.a
+            + (1 - collapsed.transform.a) * widthT
+        let ty = collapsed.transform.ty
+            + (slideDistance - collapsed.transform.ty) * heightT
+        let tx = collapsed.transform.tx * (1 - widthT)
+        let maskHeight = collapsed.maskFrame.height
+            + (bounds.height - collapsed.maskFrame.height) * heightT
+        let maskY = collapsed.maskFrame.minY
+            + (0 - collapsed.maskFrame.minY) * heightT
+        let radius = collapsed.cornerRadius
+            + (Self.dragCornerRadius - collapsed.cornerRadius) * heightT
+        return Geometry(
+            transform: CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(translationX: tx, y: ty)),
+            maskFrame: CGRect(x: 0, y: maskY,
+                              width: bounds.width, height: maskHeight),
+            cornerRadius: radius / max(scale, 0.05))
     }
 
     /// A spring described like SwiftUI's `.spring(response:dampingFraction:)`.
@@ -894,19 +957,19 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 maskFrame: bounds,
                 cornerRadius: 0)
         }
-        // Upstream drag feel: the page follows the finger down and
-        // shrinks toward 0.86 over a full page height of travel,
-        // corners rounding to 36 over the first 40pt.
-        let progress = min(1, max(0, translation) / max(1, bounds.height))
-        let scale = 1 - (1 - Self.dragMinimumScale) * progress
-        let radius = Self.dragCornerRadius * min(1, max(0, translation) / 40)
+        // Scheme 1: full-width sheet, 1:1 with the finger, no
+        // shrink while dragging; corners round to 38 over the
+        // first 60pt. Scheme 3: near the dismiss threshold the
+        // sheet gains a slight magnetic pull ahead of the
+        // finger, so crossing it feels like a soft snap.
+        let magnet = 16 * Self.smoothstep(70, 130, translation)
+        let radius = Self.dragCornerRadius
+            * min(1, max(0, translation) / 60)
         return Geometry(
-            transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(
-                    translationX: 0, y: max(0, translation) * scale)),
+            transform: CGAffineTransform(
+                translationX: 0, y: translation + magnet),
             maskFrame: bounds,
-            cornerRadius: radius / scale
-        )
+            cornerRadius: radius)
     }
 
     private func installMask(on surface: UIView, geometry: Geometry) {
@@ -958,6 +1021,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         switch pan.state {
         case .began:
             dragStart = translation
+            wasPastDismissThreshold = false
             fadeAnimator?.stopAnimation(true)
             fadeAnimator = nil
             surface.alpha = 1
@@ -1004,6 +1068,17 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                     surface.alpha = 1 - min(1, max(0, distance) / max(1, surface.bounds.height))
                 } else {
                     apply(dragGeometry(of: surface, translation: distance), to: surface)
+                    // Light tick as the pull crosses the dismiss
+                    // threshold, once per crossing (scheme 3).
+                    let past = NowPlayingPresentationMetrics.shouldDismiss(
+                        translation: distance, predictedTranslation: distance)
+                    if past != wasPastDismissThreshold {
+                        wasPastDismissThreshold = past
+                        if past {
+                            UIImpactFeedbackGenerator(style: .light)
+                                .impactOccurred(intensity: 0.6)
+                        }
+                    }
                 }
             case .progress(let start, let geometry):
                 dragProgress = min(1, max(0, start - delta / progressTravel(of: surface)))
@@ -1021,7 +1096,14 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                     translation: distance,
                     predictedTranslation: distance + velocity * 0.25
                 ) {
-                    pendingCloseVelocity = closeVelocity(of: surface, velocity: velocity)
+                    // Hand the spring the exact staged progress
+                    // and the finger velocity in progress/sec, so
+                    // the shrink continues the drag with no seam.
+                    let slide = max(1, surface.bounds.height * 0.52)
+                    pendingCloseProgress = min(1, max(Self.slidePhaseEnd,
+                        1 - (1 - Self.slidePhaseEnd) * distance / slide))
+                    pendingCloseVelocity = max(0, velocity)
+                        / slide * (1 - Self.slidePhaseEnd)
                     requestDismiss()
                 } else {
                     springBack(surface, velocity: velocity)
@@ -1057,39 +1139,12 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         max(160, collapsedGeometry(of: surface).transform.ty)
     }
 
-    /// Geometry while progress-dragging: from the captured grab
-    /// geometry toward whichever endpoint the finger heads to,
-    /// so reversing direction mid-drag stays continuous.
+    /// Geometry while progress-dragging: the canonical staged
+    /// path itself, so reversing direction mid-drag retraces
+    /// the same geometry with no jump (schemes 1 + 5).
     private func progressDragGeometry(of surface: UIView, progress: CGFloat,
                                       start: CGFloat, from: Geometry) -> Geometry {
-        let opening = progress >= start
-        let endpoint = opening ? Geometry.expanded(surface.bounds)
-            : collapsedGeometry(of: surface)
-        let span = (opening ? 1 : 0) - start
-        let q = span == 0 ? 1 : min(1, max(0, (progress - start) / span))
-        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * q }
-        let scale = lerp(from.transform.a, endpoint.transform.a)
-        return Geometry(
-            transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(
-                    translationX: lerp(from.transform.tx, endpoint.transform.tx),
-                    y: lerp(from.transform.ty, endpoint.transform.ty))),
-            maskFrame: CGRect(
-                x: lerp(from.maskFrame.minX, endpoint.maskFrame.minX),
-                y: lerp(from.maskFrame.minY, endpoint.maskFrame.minY),
-                width: lerp(from.maskFrame.width, endpoint.maskFrame.width),
-                height: lerp(from.maskFrame.height, endpoint.maskFrame.height)),
-            cornerRadius: lerp(from.cornerRadius, endpoint.cornerRadius))
-    }
-
-    /// UIKit springs take velocity relative to the distance left to travel.
-    private func closeVelocity(of surface: UIView, velocity: CGFloat) -> CGFloat {
-        guard velocity > 0 else { return 0 }
-        let current = surface.transform.ty
-        let target = collapsedGeometry(of: surface).transform.ty
-        let remaining = target - current
-        guard abs(remaining) > 1 else { return 0 }
-        return min(8, max(0, velocity / remaining))
+        stagedGeometry(of: surface, progress: progress)
     }
 
     private func springBack(_ surface: UIView, velocity: CGFloat) {
@@ -1101,9 +1156,15 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         }
         let remaining = surface.transform.ty
         let relative = remaining > 1 ? min(8, max(0, -velocity / remaining)) : 0
+        // Scheme 3: an upward fling springs back short and
+        // crisp, a slow release drifts back soft.
+        let speed = min(1, abs(velocity) / 1200)
         let animator = UIViewPropertyAnimator(
             duration: 0,
-            timingParameters: Self.spring(response: 0.38, dampingFraction: 0.86, velocity: relative)
+            timingParameters: Self.spring(
+                response: 0.42 - 0.1 * speed,
+                dampingFraction: 0.92 - 0.06 * speed,
+                velocity: relative)
         )
         animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
         run(animator) { position in
