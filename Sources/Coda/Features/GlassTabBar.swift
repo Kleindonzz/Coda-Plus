@@ -358,8 +358,9 @@ struct GlassTabBar: View {
     /// Outer rail: fully transparent, NOT material. A material
     /// rail blurs the page first, leaving the lens nothing sharp to
     /// refract — on device the pressed lens showed no distortion at
-    /// all. No fill at all (user direction: fully transparent liquid
-    /// glass); the rim and shadow carry the edge. Reduce
+    /// all. No fill, no white rim, no painted backing at all (user
+    /// direction: fully transparent, no white base); only the clear
+    /// glass lens and a faint shadow read over the page. Reduce
     /// Transparency turns it opaque.
     private var rail: some View {
         Group {
@@ -369,15 +370,7 @@ struct GlassTabBar: View {
                 Capsule().fill(.clear)
             }
         }
-        .overlay {
-            Capsule().stroke(
-                LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.08),
-                                        .white.opacity(0.3)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
         .allowsHitTesting(false)
     }
 
@@ -416,17 +409,9 @@ struct GlassTabBar: View {
             .fill(.clear)
             .frame(width: width, height: height)
             .modifier(LensGlassSurface(lensActive: lensActive))
-            .overlay {
-                Capsule().stroke(
-                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
-                                            .white.opacity(0.6)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: grown ? 1.6 : 1.2)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(grown ? 0.25 : 0.16),
-                    radius: grown ? 14 : 6,
-                    y: grown ? 6 : 2)
+            .shadow(color: .black.opacity(grown ? 0.18 : 0.08),
+                    radius: grown ? 12 : 4,
+                    y: grown ? 5 : 1)
             .scaleEffect(x: 1 + lensStretch, y: 1 - lensStretch * 0.35)
             .offset(x: innerInset + effectiveCenter - width / 2,
                     y: (contentHeight + innerInset * 2 - height) / 2)
@@ -1601,8 +1586,10 @@ struct FloatingTopCapsule: View {
     /// leaving the lens nothing sharp to refract — on device the
     /// pressed lens showed no distortion at all, and a glass rail
     /// would mute the lens the same way. No fill at all (user
-    /// direction: fully transparent liquid glass); rim and shadow
-    /// carry the edge. Reduce Transparency turns it opaque.
+    /// direction: fully transparent, no white base); no white rim
+    /// stroke either — it read as a white pill on device. Only the
+    /// clear glass lens and a faint shadow remain. Reduce
+    /// Transparency turns it opaque.
     private var rail: some View {
         Group {
             if reduceTransparency {
@@ -1612,16 +1599,7 @@ struct FloatingTopCapsule: View {
             }
         }
         .frame(width: capsuleWidth, height: Self.height)
-        .overlay {
-            // Bright rim so the edge reads over flat page backgrounds.
-            Capsule().stroke(
-                LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.1),
-                                        .white.opacity(0.35)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
         .allowsHitTesting(false)
     }
 
@@ -1637,17 +1615,9 @@ struct FloatingTopCapsule: View {
             .fill(.clear)
             .frame(width: sliderWidth, height: sliderHeight)
             .modifier(LensGlassSurface(lensActive: lensActive))
-            .overlay {
-                Capsule().stroke(
-                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
-                                            .white.opacity(0.6)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: lensActive ? 1.6 : 1.2)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(lensActive ? 0.25 : 0.18),
-                    radius: lensActive ? 14 : 6,
-                    y: lensActive ? 6 : 2)
+            .shadow(color: .black.opacity(lensActive ? 0.18 : 0.08),
+                    radius: lensActive ? 12 : 4,
+                    y: lensActive ? 5 : 1)
             // Transform, not frame: the stretch interpolates exactly
             // and never forces layout while the finger is moving.
             .scaleEffect(x: 1 + lensStretch, y: 1 - lensStretch * 0.35)
