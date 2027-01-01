@@ -1195,6 +1195,9 @@ struct FloatingTopCapsule: View {
     let onReselect: (IOSTab) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// Shared morph identity for the per-cell selection glass.
+    @Namespace private var glassNamespace
     /// Finger down: the pill is grown into the lens.
     @State private var lensActive = false
     /// Lens centre while the finger is down; nil rests on the selection.
@@ -1250,16 +1253,27 @@ struct FloatingTopCapsule: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            capsuleBody
-            lens
-            HStack(spacing: 0) {
-                ForEach(Array(IOSTab.barItems.enumerated()), id: \.element.tab) { index, item in
-                    segment(item, index: index)
+            rail
+            // Selection glass lives inside one container so it morphs
+            // between cells; the rail behind it is plain material, never
+            // glass — glass on glass mutes the inner pill.
+            CompatGlassGroup(spacing: 24) {
+                HStack(spacing: 0) {
+                    ForEach(Array(IOSTab.barItems.enumerated()), id: \.element.tab) { index, item in
+                        segment(item, index: index)
+                    }
                 }
+                .padding(Self.inset)
             }
-            .padding(Self.inset)
         }
         .frame(width: capsuleWidth, height: Self.height)
+        // State-bound animation outside the glass container: wrapping
+        // the tap/drag mutations in withAnimation captures stale state
+        // on rapid input and desyncs the morph.
+        .animation(settleSpring, value: lensActive)
+        .animation(settleSpring, value: previewIndex)
+        .animation(settleSpring, value: selection)
+        .animation(centerAnimation, value: effectiveCenter)
         .contentShape(Capsule())
         .gesture(lensGesture)
         .blocksTouchPassThrough(in: Capsule())
@@ -1278,37 +1292,55 @@ struct FloatingTopCapsule: View {
         }
     }
 
-    /// The capsule's own glass, kept as a background layer so the
-    /// legacy surface's clip shape cannot crop the grown lens.
-    private var capsuleBody: some View {
-        Color.clear
-            .frame(width: capsuleWidth, height: Self.height)
-            .modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
-            .overlay {
-                // Bright rim so the glass edge reads over flat page
-                // backgrounds, where refraction alone is invisible.
-                Capsule().stroke(
-                    LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.1),
-                                            .white.opacity(0.35)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 1)
-                    .allowsHitTesting(false)
+    /// Outer rail: plain material, NOT glass. Nesting the selection
+    /// glass inside a glass rail mutes the inner pill to a flat overlay
+    /// (verified gotcha, km segmented-controls pattern). Under Reduce
+    /// Transparency the rail turns opaque, which is also the backing
+    /// the inactive cells' `Glass.identity` lacks on its own.
+    private var rail: some View {
+        Group {
+            if reduceTransparency {
+                Capsule().fill(Platform.windowBackgroundColor)
+            } else {
+                Capsule().fill(.ultraThinMaterial)
             }
+        }
+        .frame(width: capsuleWidth, height: Self.height)
+        .overlay {
+            // Bright rim so the edge reads over flat page backgrounds.
+            Capsule().stroke(
+                LinearGradient(colors: [.white.opacity(0.65), .white.opacity(0.1),
+                                        .white.opacity(0.35)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .allowsHitTesting(false)
     }
 
-    /// Selected pill at rest, magnifying lens under the finger. Its own
-    /// Liquid Glass — the same native material as the capsule body and
-    /// the bottom Safari capsule; a plain white fill read as a flat
-    /// pill with no refraction.
-    private var lens: some View {
-        Color.clear
-            .frame(width: sliderWidth, height: sliderHeight)
-            .compatGlass(interactive: true, in: Capsule())
+    /// Selection glass, rendered for EVERY cell at all times: the
+    /// covered cell is native Liquid Glass, the rest are
+    /// `Glass.identity`, sharing one `glassEffectID` so the container
+    /// morphs the pill between cells instead of destroying/recreating
+    /// it. Pressing grows the covered cell's surface into the lens and
+    /// dragging offsets it after the finger — one surface interpolating
+    /// size and position, never an if/else branch swap.
+    @ViewBuilder
+    private func selectionGlass(index: Int) -> some View {
+        let active = index == previewIndex
+        Capsule()
+            .fill(.clear)
+            .frame(width: active ? sliderWidth : Self.segmentWidth,
+                   height: active ? sliderHeight : Self.height - Self.inset * 2)
+            .modifier(TopCapsuleSelectionGlass(active: active,
+                                               namespace: glassNamespace))
             .overlay {
                 Capsule().fill(LinearGradient(
                     colors: [.white.opacity(lensActive ? 0.45 : 0.35),
                              .white.opacity(0.05)],
                     startPoint: .top, endPoint: .bottom))
+                    .opacity(active ? 1 : 0)
             }
             .overlay {
                 Capsule().stroke(
@@ -1316,14 +1348,12 @@ struct FloatingTopCapsule: View {
                                             .white.opacity(0.6)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                     lineWidth: lensActive ? 1.6 : 1.2)
+                    .opacity(active ? 1 : 0)
             }
-            .shadow(color: .black.opacity(lensActive ? 0.25 : 0.18),
+            .shadow(color: .black.opacity(active ? (lensActive ? 0.25 : 0.18) : 0),
                     radius: lensActive ? 14 : 6,
                     y: lensActive ? 6 : 2)
-            .offset(x: effectiveCenter - sliderWidth / 2,
-                    y: (Self.height - sliderHeight) / 2)
-            .animation(settleSpring, value: lensActive)
-            .animation(centerAnimation, value: effectiveCenter)
+            .offset(x: active ? effectiveCenter - segmentCenter(index) : 0)
             .allowsHitTesting(false)
     }
 
@@ -1344,12 +1374,13 @@ struct FloatingTopCapsule: View {
                          : isPreview ? AnyShapeStyle(.primary)
                          : AnyShapeStyle(.secondary))
         .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
+        // Scale the label only; the glass surface behind it interpolates
+        // its own size, so it is attached after the scale.
         .scaleEffect(reduceMotion ? 1
                      : emphasized ? 1.18
                      : lensActive ? 0.94 : 1)
+        .background { selectionGlass(index: index) }
         .opacity(lensActive && !isPreview ? 0.75 : 1)
-        .animation(settleSpring, value: lensActive)
-        .animation(settleSpring, value: previewIndex)
         .accessibilityHidden(true)
     }
 
@@ -1383,6 +1414,43 @@ struct FloatingTopCapsule: View {
                     onReselect(selection)
                 }
             }
+    }
+}
+
+/// One cell's selection surface. On OS 26+ every cell carries native
+/// glass — `.regular.interactive()` when covered, `Glass.identity`
+/// otherwise — under one shared `glassEffectID`, so the container
+/// morphs between cells. Before OS 26 only the covered cell draws the
+/// legacy material surface; the rest stay clear over the rail. Under
+/// Reduce Transparency the rail behind is opaque (the backing identity
+/// lacks) and the system frosts the active glass further.
+private struct TopCapsuleSelectionGlass: ViewModifier {
+    let active: Bool
+    let namespace: Namespace.ID
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(active ? .regular.interactive() : .identity,
+                             in: Capsule())
+                .glassEffectID("topCapsuleSelection", in: namespace)
+        } else {
+            legacy(content)
+        }
+        #else
+        legacy(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func legacy(_ content: Content) -> some View {
+        if active {
+            content.background { LegacyGlassBackground(shape: Capsule()) }
+        } else {
+            content
+        }
     }
 }
 #endif
