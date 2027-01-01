@@ -188,6 +188,7 @@ private struct AppRootNavigationTitle: ViewModifier {
     #if os(iOS)
     var phoneLayout = PhonePageLayout()
     @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
+    @Environment(\.topCapsuleActive) private var topCapsuleActive
     @Environment(\.appMainTitleHidden) private var mainTitleHidden
     private var drawsTitle: Bool { tabRoot && phoneLayout.isEnabled && !phoneLandscapeChrome }
     #endif
@@ -206,11 +207,19 @@ private struct AppRootNavigationTitle: ViewModifier {
             .toolbar {
                 if drawsTitle {
                     ToolbarItem(placement: .principal) {
+                        // Capsule mode: the floating capsule already names
+                        // the page, so the inline title that normally
+                        // fades in once the large title scrolls away must
+                        // never appear — it landed under the capsule and
+                        // doubled its label. The (invisible) principal
+                        // item stays so the system title doesn't take
+                        // its place; navigationTitle itself is kept for
+                        // pushed pages' back buttons.
                         Text(title)
                             .font(.headline)
-                            .opacity(mainTitleHidden ? 1 : 0)
+                            .opacity(mainTitleHidden && !topCapsuleActive ? 1 : 0)
                             .animation(.easeInOut(duration: 0.2), value: mainTitleHidden)
-                            .accessibilityHidden(!mainTitleHidden)
+                            .accessibilityHidden(topCapsuleActive || !mainTitleHidden)
                     }
                 }
             }
