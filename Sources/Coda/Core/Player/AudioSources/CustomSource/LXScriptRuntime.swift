@@ -152,7 +152,15 @@ final class LXScriptRuntime: @unchecked Sendable {
     private func finishInit(_ result: Result<Capabilities, Error>) {
         guard let continuation = initContinuation else { return }
         initContinuation = nil
-        if case .failure = result { context = nil }
+        if case .failure = result {
+            // The script may still have timers and requests in flight;
+            // mark closed so their callbacks cannot re-enter a context
+            // that is being released.
+            isClosed = true
+            tasks.values.forEach { $0.cancel() }
+            tasks.removeAll()
+            context = nil
+        }
         continuation.resume(with: result)
     }
 
@@ -223,6 +231,7 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 
     private func handle(_ action: String, _ payload: String) {
+        guard !isClosed else { return }
         let object = payload.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0, options: [.fragmentsAllowed]) }
         let data = object as? [String: Any] ?? [:]
         switch action {

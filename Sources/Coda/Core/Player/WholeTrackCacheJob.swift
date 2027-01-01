@@ -594,10 +594,12 @@ private final class ByteCounter: @unchecked Sendable {
 }
 
 /// Keeps progress reports to a rate the main actor and the UI can use: a
-/// phase change always goes through, bytes only every quarter megabyte.
+/// phase change always goes through, bytes at most five times a second
+/// (a byte-count throttle at fast download speeds floods the main actor
+/// with published-progress updates and glass re-renders).
 private final class ReportThrottle: @unchecked Sendable {
     private let lock = NSLock()
-    private var lastBytes: Int64 = -1
+    private var lastReport = Date.distantPast
     private var lastPhase: WholeTrackCacheJob.Phase?
 
     func shouldReport(received: Int64, total: Int64?, phase: WholeTrackCacheJob.Phase) -> Bool {
@@ -605,10 +607,11 @@ private final class ReportThrottle: @unchecked Sendable {
         defer { lock.unlock() }
         let phaseChanged = phase != lastPhase
         let complete = total.map { received >= $0 } ?? false
-        guard phaseChanged || complete || received == 0 || abs(received - lastBytes) >= 256 * 1024 else {
+        let now = Date()
+        guard phaseChanged || complete || received == 0 || now.timeIntervalSince(lastReport) >= 0.2 else {
             return false
         }
-        lastBytes = received
+        lastReport = now
         lastPhase = phase
         return true
     }

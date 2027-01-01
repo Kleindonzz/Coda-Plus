@@ -221,17 +221,14 @@ struct CustomAudioSource: AudioSource {
     /// entry asks; a script that fails to load, or a platform it does not
     /// serve, answers no round.
     private static func prepare(_ states: [EntryState], goal: QualityRace.Goal, store: CustomSourceStore) async {
-        let scripts = Array(Set(states.map(\.entry.scriptID)))
-        let loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = await withTaskGroup(
-            of: (String, Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>).self) { group in
-            for id in scripts {
-                group.addTask {
-                    do { return (id, .success(try await store.runtime(for: id))) } catch { return (id, .failure(error)) }
-                }
-            }
-            var loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = [:]
-            for await (id, result) in group { loaded[id] = result }
-            return loaded
+        // Scripts load one at a time: evaluating every imported script's
+        // JavaScript context in parallel beside a playing stream is a
+        // memory/CPU spike, and loaded scripts are cached after the first
+        // race anyway.
+        var loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = [:]
+        for id in Array(Set(states.map(\.entry.scriptID))) {
+            do { loaded[id] = .success(try await store.runtime(for: id)) }
+            catch { loaded[id] = .failure(error) }
         }
         for state in states {
             switch loaded[state.entry.scriptID] {

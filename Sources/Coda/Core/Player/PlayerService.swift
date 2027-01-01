@@ -1303,14 +1303,15 @@ final class PlayerService: ObservableObject {
                 : String(localized: "联网后才能切换音源"))
             return
         }
-        // A chosen source may replace a song that is still loading or stuck
-        // buffering, which is when it is needed most; a preference change
-        // waits for the next load.
+        // A quality pick in the player works whether the song is playing,
+        // paused, still loading or not loaded at all: it resolves and
+        // whole-track-caches the picked tier, then installs it at the
+        // current position without starting playback the listener did not
+        // ask for (`installResolvedAsset` autoplays only while playing).
+        // Only a settings preference change waits for the next load.
         let replacesLoading = !engine.hasCurrentItem || isBuffering
-        guard choice != nil || !replacesLoading else {
-            ToastCenter.shared.show(updatesPreference
-                ? String(localized: "音质已保存，下次载入时生效")
-                : String(localized: "歌曲载入后才能切换音质"))
+        guard !updatesPreference || !replacesLoading else {
+            ToastCenter.shared.show(String(localized: "音质已保存，下次载入时生效"))
             return
         }
         // The tiers a quality pick may land on, nearest first: the picked
@@ -1437,9 +1438,9 @@ final class PlayerService: ObservableObject {
             // at a time). Only a source the user picked by name stays
             // single-source below.
             if choice == nil {
-                RunLog.info(.playback, "音质切换开始 \(track.id) -> \(wantedTier.rawValue) at=\(Int(progress))")
+                RunLog.infoSync(.playback, "音质切换开始 \(track.id) -> \(wantedTier.rawValue) at=\(Int(progress.isFinite ? max(0, progress) : 0))")
                 let race = await PlaybackSourceResolver.resolveQualityPick(track, wanted: wantedTier)
-                RunLog.info(.playback, "音质切换竞速完成 \(track.id) url=\(race.url != nil) external=\(race.external?.id.rawValue ?? "official")")
+                RunLog.infoSync(.playback, "音质切换竞速完成 \(track.id) url=\(race.url != nil) external=\(race.external?.id.rawValue ?? "official")")
                 guard !Task.isCancelled, generation == resolveGeneration,
                       currentTrack?.id == track.id, scope == offlineAccountScope else { return }
                 if let raceURL = race.url, race.data?.freeTrialInfo == nil || isTrial {
@@ -1467,7 +1468,10 @@ final class PlayerService: ObservableObject {
                 return
             }
             let actual = served.flatMap(AudioQuality.init(rawValue:))
-            if choice == nil || external == nil, let served, served == servedQuality,
+            // Same tier from the same source: nothing to swap while a stream
+            // is installed. With nothing loaded the pick still installs and
+            // caches it, so it falls through.
+            if engine.hasCurrentItem, choice == nil || external == nil, let served, served == servedQuality,
                external?.id == currentExternalSourceID, trial == isTrial {
                 if choice != nil { pinnedSource = nil; return }
                 if let actual, belowWanted(actual) {
@@ -1503,24 +1507,17 @@ final class PlayerService: ObservableObject {
             // out simply falls through to the ordinary install (and its
             // rollback), with the old stream untouched until then.
             if isPlaying, !url.isFileURL {
-                RunLog.info(.playback, "音质切换预加载 \(track.id) served=\(served ?? "?")")
+                RunLog.infoSync(.playback, "音质切换预加载 \(track.id) served=\(served ?? "?")")
                 await Self.preloadReplacement(url: url, at: livePlaybackTime)
-                RunLog.info(.playback, "音质切换预加载完成 \(track.id)")
+                RunLog.infoSync(.playback, "音质切换预加载完成 \(track.id)")
                 guard !Task.isCancelled, generation == resolveGeneration,
                       currentTrack?.id == track.id, scope == offlineAccountScope else { return }
             }
-            // Cache the whole song at the new tier in the background
-            // (multi-connection, encrypted sources decrypted), replacing
-            // any lower cached copy; pause/seek do not cancel it.
-            if SettingsManager.shared.enableAudioCache, !trial, let served {
-                WholeTrackCacheJob.shared.start(
-                    track: track, url: url, quality: served,
-                    servedQuality: served,
-                    servedBitrate: external?.bitrate ?? bitrate.map { $0 * 1000 },
-                    source: external.map { AudioCacheSource.external($0.displayName) } ?? .netease,
-                    origin: AudioCacheOrigin(sourceID: external?.id, pin: external?.pin))
-            }
-            let position = livePlaybackTime
+            // Whole-track caching starts inside installResolvedAsset once
+            // the new stream is in, not beside the swap: four segment
+            // downloads plus a standby preload plus the install buffer in
+            // the same second is memory pressure the switch does not need.
+            let position = livePlaybackTime.isFinite ? max(0, livePlaybackTime) : (progress.isFinite ? max(0, progress) : 0)
             let previousURL = engine.sourceURL
             let previousQuality = servedQuality
             let previousQishuiQualityOption = servedQishuiQualityOption
@@ -1560,10 +1557,10 @@ final class PlayerService: ObservableObject {
             currentExternalSourceID = external?.id
             streamOrigin = AudioCacheOrigin(sourceID: external?.id, pin: external?.pin)
             AudioSpectrum.shared.beginPreparing()
-            RunLog.info(.playback, "音质切换换装 \(track.id) at=\(Int(position))")
+            RunLog.infoSync(.playback, "音质切换换装 \(track.id) at=\(Int(position))")
             let loaded = await loadResolvedURL(track, url: url, durationMS: durationMS,
                 generation: generation, resumeAt: position)
-            RunLog.info(.playback, "音质切换换装完成 \(track.id) loaded=\(loaded)")
+            RunLog.infoSync(.playback, "音质切换换装完成 \(track.id) loaded=\(loaded)")
             guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
             if case .loaded = loaded {
                 scheduleLyricsResync()
@@ -1632,7 +1629,7 @@ final class PlayerService: ObservableObject {
         player.isMuted = true
         player.automaticallyWaitsToMinimizeStalling = false
         await player.seek(to: CMTime(seconds: max(0, position), preferredTimescale: 600),
-                          toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
+                          toleranceBefore: CMTime(seconds: 3, preferredTimescale: 600), toleranceAfter: .positiveInfinity)
         let deadline = Date().addingTimeInterval(6)
         while Date() < deadline, !Task.isCancelled {
             if item.status == .failed { break }
