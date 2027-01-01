@@ -141,6 +141,11 @@ struct NowPlayingAnchorReporter: ViewModifier {
 final class NowPlayingMorphState: ObservableObject {
     static let shared = NowPlayingMorphState()
     @Published var isMorphing = false
+    /// Playback-controls opacity while the capsule morphs open:
+    /// the cover and title/artist enlarge with the capsule first,
+    /// the controls fade in over the second half of the morph
+    /// (and fade back out first when it reverses into the capsule).
+    @Published var controlsOpacity: Double = 1
     /// True while the artwork (cover) page is showing; the
     /// pull-down-to-dismiss drag only begins there.
     var artworkPageVisible = true

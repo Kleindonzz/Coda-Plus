@@ -484,6 +484,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             surface.isHidden = true
         }
         morphActive = false
+        NowPlayingMorphState.shared.controlsOpacity = 1
         if let pan { pan.view?.removeGestureRecognizer(pan) }
         pan = nil
         if let tap { tap.view?.removeGestureRecognizer(tap) }
@@ -524,9 +525,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // Opaque from the first frame: the short fade cross-blended
         // a translucent copy over the page beneath （双影）.
         surface.alpha = 1
-        // Upstream feel: the page grows out of the mini-player strip
-        // with a soft-start spring (0.5/0.94), opaque from frame one
-        // instead of upstream's short fade-in (which ghosted here).
+        // The bottom capsule enlarges into the cover and
+        // title/artist, then the full page; controls fade in
+        // over the second half. Opaque from frame one.
         startMorph(from: 0, target: 1) { [weak self] in
             self?.settleOpen()
         }
@@ -684,6 +685,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             surface.transform = .identity
             surface.alpha = 0
             self.morphActive = false
+            NowPlayingMorphState.shared.controlsOpacity = 1
             self.fadeAnimator = nil
             completion()
         }
@@ -732,10 +734,22 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 : collapsedGeometry(of: surface))
         }
         if let surface { apply(morphGeometry(of: surface, progress: start), to: surface) }
+        updateControlsOpacity(progress: start)
         let link = CADisplayLink(target: self, selector: #selector(stepMorph(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         morphLink = link
+    }
+
+    /// Controls fade in over the morph's second half (cover and
+    /// title/artist enlarge with the capsule first); reversing
+    /// into the capsule fades them back out first.
+    private func updateControlsOpacity(progress: CGFloat) {
+        let opacity = Double(Self.smoothstep(0.45, 0.85, progress))
+        let state = NowPlayingMorphState.shared
+        if abs(state.controlsOpacity - opacity) > 0.005 {
+            state.controlsOpacity = opacity
+        }
     }
 
     private func stopMorph() {
@@ -760,6 +774,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         if morphProgress > 1 { morphProgress = 1; morphVelocity = min(morphVelocity, 0) }
         if morphProgress < 0 { morphProgress = 0; morphVelocity = max(morphVelocity, 0) }
         apply(morphGeometry(of: surface, progress: morphProgress), to: surface)
+        updateControlsOpacity(progress: morphProgress)
         // Close hand-off in the last points around the capsule,
         // with the short opacity gradient in finishClose.
         if morphTarget == 0, morphProgress < 0.035 {
@@ -775,22 +790,83 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Scheme 1 staged geometry (Apple Music): closing, the
-    /// first 60% of progress is a full-width sheet sliding down
-    /// 1:1 with corners rounding to 38 and no shrink; the last
-    /// 40% shrinks into the capsule, height first and width
-    /// only in the final third, so the cover truly shrinks
-    /// instead of the page being cropped into a slice. Opening
-    /// runs the same path in reverse. A captured start geometry
-    /// (drag release, spring-back grab) blends into the staged
-    /// path over the first stretch so reversing never jumps.
+    /// Capsule-enlarge geometry: progress 0 is the bottom
+    /// capsule itself, 1 is full screen. The whole page scales
+    /// so its cover sits exactly on the capsule cover (real
+    /// layout frames both ends), the title/artist below the
+    /// cover enlarges with it into place, and the rounded mask
+    /// grows from the capsule frame to the full bounds — the
+    /// capsule visibly enlarges into the cover/title and then
+    /// the page, with the controls fading in over the second
+    /// half (see `updateControlsOpacity`). Closing retraces
+    /// the same path into the capsule. The pull-down drag
+    /// itself stays the full-width 1:1 sheet (`dragGeometry`);
+    /// only the spring morph uses this path. A captured start
+    /// geometry (drag release, spring-back grab) blends into
+    /// the path over the first stretch so reversing never jumps.
     private func morphGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
-        let staged = stagedGeometry(of: surface, progress: progress)
-        guard let from = morphFrom else { return staged }
+        let canonical = canonicalGeometry(of: surface, progress: progress)
+        guard let from = morphFrom else { return canonical }
         let travelled = abs(progress - morphStartProgress)
         let blend = min(1, travelled / 0.15)
-        if blend >= 1 { return staged }
-        return Self.lerpGeometry(from, staged, blend * blend * (3 - 2 * blend))
+        if blend >= 1 { return canonical }
+        return Self.lerpGeometry(from, canonical, blend * blend * (3 - 2 * blend))
+    }
+
+    private func canonicalGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
+        capsuleGeometry(of: surface, progress: progress)
+            ?? stagedGeometry(of: surface, progress: progress)
+    }
+
+    /// Capsule -> cover/title -> full page interpolation, or
+    /// nil when any real frame is missing (first ever open
+    /// before the page cover was reported): the caller falls
+    /// back to the full-width sheet rise, controls still fade.
+    private func capsuleGeometry(of surface: UIView, progress: CGFloat) -> Geometry? {
+        guard let window = surface.window,
+              let capsule = NowPlayingZoomSource.source(within: window.bounds),
+              let capsuleCover = NowPlayingMorphAnchor.frame(.capsuleCover, within: window.bounds),
+              let pageCover = NowPlayingMorphAnchor.frame(.pageCover, within: window.bounds),
+              pageCover.width > capsuleCover.width,
+              capsule.frame.width > 1, capsule.frame.height > 1
+        else { return nil }
+        let bounds = surface.bounds
+        let p = min(1, max(0, progress))
+        let eased = p * p * (3 - 2 * p)
+        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
+        // Scale so the page cover matches the capsule cover at
+        // progress 0; geometric interpolation so the cover
+        // grows evenly instead of rushing the last stretch.
+        let startScale = min(0.5, max(0.04, capsuleCover.width / pageCover.width))
+        let scale = exp(lerp(log(startScale), 0))
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        // Cover centre travels capsule cover -> page cover; the
+        // title/artist under the cover rides the same transform.
+        let coverCenter = CGPoint(
+            x: lerp(capsuleCover.midX, pageCover.midX),
+            y: lerp(capsuleCover.midY, pageCover.midY))
+        let translation = CGPoint(
+            x: coverCenter.x - center.x - scale * (pageCover.midX - center.x),
+            y: coverCenter.y - center.y - scale * (pageCover.midY - center.y))
+        // Visible window grows capsule frame -> full bounds.
+        let visible = CGRect(
+            x: lerp(capsule.frame.minX, bounds.minX),
+            y: lerp(capsule.frame.minY, bounds.minY),
+            width: lerp(capsule.frame.width, bounds.width),
+            height: lerp(capsule.frame.height, bounds.height))
+        // Mask lives in untransformed bounds: invert the
+        // transform (about the centre) on the visible rect.
+        let maskFrame = CGRect(
+            x: center.x + (visible.minX - center.x - translation.x) / scale,
+            y: center.y + (visible.minY - center.y - translation.y) / scale,
+            width: visible.width / scale,
+            height: visible.height / scale)
+        return Geometry(
+            transform: CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(
+                    translationX: translation.x, y: translation.y)),
+            maskFrame: maskFrame,
+            cornerRadius: lerp(capsule.cornerRadius, 0) / scale)
     }
 
     private static func lerpGeometry(_ a: Geometry, _ b: Geometry, _ q: CGFloat) -> Geometry {
@@ -855,6 +931,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         isClosing = false
         morphProgress = 1
         morphVelocity = 0
+        NowPlayingMorphState.shared.controlsOpacity = 1
     }
 
     private func run(_ animator: UIViewPropertyAnimator,
@@ -880,11 +957,11 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Fully slid off the bottom: the sheet's top edge passes
-    /// the capsule and leaves the screen, revealing the real
-    /// capsule underneath with no leftover slice.
+    /// The capsule itself (canonical progress 0): the page
+    /// shrunk onto the bottom capsule, cover on cover, ready
+    /// to hand off to the real capsule underneath.
     private func collapsedGeometry(of surface: UIView) -> Geometry {
-        stagedGeometry(of: surface, progress: 0)
+        canonicalGeometry(of: surface, progress: 0)
     }
 
     /// Pull distance -> morph progress: a threshold pull
@@ -1030,6 +1107,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             case .progress(let start, let geometry):
                 dragProgress = min(1, max(0, start - delta / progressTravel(of: surface)))
                 morphProgress = dragProgress
+                updateControlsOpacity(progress: dragProgress)
                 apply(progressDragGeometry(of: surface, progress: dragProgress,
                                            start: start, from: geometry), to: surface)
             }
@@ -1079,12 +1157,12 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         max(160, surface.bounds.height)
     }
 
-    /// Geometry while progress-dragging: the canonical staged
-    /// path itself, so reversing direction mid-drag retraces
-    /// the same geometry with no jump (schemes 1 + 5).
+    /// Geometry while progress-dragging: the canonical
+    /// capsule-enlarge path itself, so reversing direction
+    /// mid-drag retraces the same geometry with no jump.
     private func progressDragGeometry(of surface: UIView, progress: CGFloat,
                                       start: CGFloat, from: Geometry) -> Geometry {
-        stagedGeometry(of: surface, progress: progress)
+        canonicalGeometry(of: surface, progress: progress)
     }
 
     private func springBack(_ surface: UIView) {

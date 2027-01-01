@@ -366,6 +366,12 @@ struct NowPlayingView: View {
         }
         .frame(width: width)
         .fixedSize(horizontal: false, vertical: true)
+        #if os(iOS)
+        // Capsule-open morph: cover + title/artist enlarge with
+        // the capsule, controls fade in over the morph's second
+        // half (driven by CoverZoomMotion progress).
+        .opacity(morphState.controlsOpacity)
+        #endif
     }
 
     @ViewBuilder
