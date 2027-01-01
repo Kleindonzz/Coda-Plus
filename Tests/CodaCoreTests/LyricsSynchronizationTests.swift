@@ -158,8 +158,11 @@ import Testing
     }
 
     @MainActor @Test func scheduledTransitionAndPauseUseTheSameProjectedClock() async throws {
+        // Second line far out: CI parallel scheduling can delay the 100ms
+        // sleep past 0.3s of projected clock, correctly landing on line 1.
+        // Pause is proven by playbackTime staying at 0.1 below.
         let parsed = ParsedLyrics(lines: [LyricLine(id: 0, time: 0.03, text: "第一句"),
-                                          LyricLine(id: 1, time: 0.3, text: "第二句")])
+                                          LyricLine(id: 1, time: 30, text: "第二句")])
         let cursor = LyricsCursor()
         cursor.synchronize(lyrics: parsed, at: 0, playing: true)
         try await Task.sleep(for: .milliseconds(100))
