@@ -436,36 +436,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         case progress(start: CGFloat, geometry: Geometry)
     }
     private var dragMode: DragMode = .page(base: 0)
-    /// Apple Music anchor: cover + title + mini controls flying between
-    /// the capsule's real cover frame and the page's real cover frame.
-    /// No background card (the previous anchor's glass card read as a
-    /// grey block); the shrinking page itself is the card. Built only
-    /// from a synchronous cache hit, so it never shows a placeholder.
-    private final class Anchor {
-        let container = UIView()
-        let cover = UIImageView()
-        let title = UILabel()
-        let artist = UILabel()
-        let play = UIImageView()
-        let next = UIImageView()
-        var capsuleCover: CGRect
-        var pageCover: CGRect
-        var capsuleFrame: CGRect
-        init(capsuleCover: CGRect, pageCover: CGRect, capsuleFrame: CGRect) {
-            self.capsuleCover = capsuleCover
-            self.pageCover = pageCover
-            self.capsuleFrame = capsuleFrame
-        }
-    }
-    private var anchor: Anchor?
-    private var dragProgress: CGFloat = 1
     private var morphActive = false
 
     private static let dragCornerRadius: CGFloat = 38
-    /// Scheme 1 staged geometry: progress 1...0.4 is the sheet
-    /// slide (full width, 1:1 down), 0.4...0 is the shrink into
-    /// the capsule (height first, width in the final third).
-    private static let slidePhaseEnd: CGFloat = 0.4
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
@@ -492,7 +465,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     }
 
     func invalidate() {
-        removeAnchor()
         closeGeneration += 1
         isClosing = false
         animator?.stopAnimation(true)
@@ -553,7 +525,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // Upstream feel: the page grows out of the mini-player strip
         // with a soft-start spring (0.5/0.94), opaque from frame one
         // instead of upstream's short fade-in (which ghosted here).
-        startAnchor(progress: 0)
         startMorph(from: 0, target: 1) { [weak self] in
             self?.settleOpen()
         }
@@ -607,9 +578,8 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         } else if let releasedProgress {
             start = releasedProgress
         } else {
-            start = Self.dragProgress(distance: surface.transform.ty)
+            start = dragProgress(of: surface, distance: surface.transform.ty)
         }
-        startAnchor(progress: start)
         startMorph(from: start, target: 0) { [weak self] in
             self?.finishClose(fade: false)
         }
@@ -629,7 +599,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             }
             return
         }
-        startAnchor(progress: morphProgress)
         startMorph(from: morphProgress, target: 1,
                    fromGeometry: currentGeometry(of: surface)) { [weak self] in
             self?.settleOpen()
@@ -712,7 +681,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             surface.mask = nil
             surface.transform = .identity
             surface.alpha = 0
-            self.removeAnchor()
             self.morphActive = false
             self.fadeAnimator = nil
             completion()
@@ -725,7 +693,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             // hard cut at hand-off.
             let fadeAnimator = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) { [weak self] in
                 surface.alpha = 0
-                self?.anchor?.container.alpha = 0
             }
             fadeAnimator.addCompletion { _ in clear() }
             self.fadeAnimator = fadeAnimator
@@ -791,7 +758,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         if morphProgress > 1 { morphProgress = 1; morphVelocity = min(morphVelocity, 0) }
         if morphProgress < 0 { morphProgress = 0; morphVelocity = max(morphVelocity, 0) }
         apply(morphGeometry(of: surface, progress: morphProgress), to: surface)
-        updateAnchor(progress: morphProgress)
         // Close hand-off in the last points around the capsule,
         // with the short opacity gradient in finishClose.
         if morphTarget == 0, morphProgress < 0.035 {
@@ -846,37 +812,21 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         return t * t * (3 - 2 * t)
     }
 
-    /// Canonical staged geometry at a morph progress; also used
-    /// while progress-dragging so grabbing mid-morph and
-    /// reversing direction stay on the same path (scheme 5).
+    /// Full-width sheet geometry: progress 1 is full screen,
+    /// 0 is slid entirely off the bottom (into the capsule zone,
+    /// where the real capsule is revealed underneath). No shrink,
+    /// no card: the page translates 1:1 at full width and only
+    /// its top corners round as it leaves. Opening retraces it,
+    /// rising from the bottom.
     private func stagedGeometry(of surface: UIView, progress: CGFloat) -> Geometry {
-        // Apple Music slow-motion geometry: the card moves down
-        // AND shrinks continuously from the first frame (about
-        // 92% width early, 70% mid-way), corners round to ~38
-        // at once, height closes late; no full-width slide phase
-        // and no cropped slice. Opening retraces it.
         let bounds = surface.bounds
         let p = min(1, max(0, progress))
-        let collapsed = collapsedGeometry(of: surface)
-        let scaleT = Self.smoothstep(0, 0.88, p)
-        let scale = collapsed.transform.a
-            + (1 - collapsed.transform.a) * scaleT
-        let travelT = Self.smoothstep(0, 0.92, p)
-        let ty = collapsed.transform.ty * (1 - travelT)
-        let tx = collapsed.transform.tx * (1 - scaleT)
-        let heightT = Self.smoothstep(0, 0.38, p)
-        let maskHeight = collapsed.maskFrame.height
-            + (bounds.height - collapsed.maskFrame.height) * heightT
-        let maskY = collapsed.maskFrame.minY * (1 - heightT)
-        let radius = collapsed.cornerRadius
-            + (Self.dragCornerRadius - collapsed.cornerRadius)
-            * Self.smoothstep(0.55, 1, p)
+        let ty = bounds.height * (1 - p)
+        let radius = Self.dragCornerRadius * min(1, ty / 60)
         return Geometry(
-            transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(translationX: tx, y: ty)),
-            maskFrame: CGRect(x: 0, y: maskY,
-                              width: bounds.width, height: maskHeight),
-            cornerRadius: radius / max(scale, 0.05))
+            transform: CGAffineTransform(translationX: 0, y: ty),
+            maskFrame: bounds,
+            cornerRadius: radius)
     }
 
     /// A spring described like SwiftUI's `.spring(response:dampingFraction:)`.
@@ -891,18 +841,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
 
     private func settleOpen() {
         guard let surface else { return }
-        // Unhiding the page cover is a SwiftUI update; keep the anchor
-        // (identical frame and image) for one runloop so the swap
-        // never shows a frame with no cover. A close begun in the
-        // meantime reuses the same anchor and cancels the removal.
-        if let settledAnchor = anchor {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.anchor === settledAnchor,
-                      !self.isClosing, self.morphLink == nil,
-                      self.morphProgress >= 1 else { return }
-                self.removeAnchor()
-            }
-        }
         morphActive = false
         fadeAnimator?.stopAnimation(true)
         fadeAnimator = nil
@@ -940,41 +878,18 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// The surface scaled to the mini player's width, centred on
-    /// it, and masked to a strip of the mini player's height
-    /// (upstream geometry). Without a visible mini player it
-    /// slides off the bottom edge instead.
+    /// Fully slid off the bottom: the sheet's top edge passes
+    /// the capsule and leaves the screen, revealing the real
+    /// capsule underneath with no leftover slice.
     private func collapsedGeometry(of surface: UIView) -> Geometry {
-        let bounds = surface.bounds
-        guard let window = surface.window,
-              let zoomSource = NowPlayingZoomSource.source(within: window.bounds),
-              bounds.width > 0 else {
-            return Geometry(
-                transform: CGAffineTransform(translationX: 0, y: bounds.height),
-                maskFrame: bounds,
-                cornerRadius: 0
-            )
-        }
-        let source = zoomSource.frame
-        let center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
-        let scale = max(0.05, source.width / bounds.width)
-        let height = min(bounds.height, source.height / scale)
-        return Geometry(
-            transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(
-                    translationX: source.midX - center.x,
-                    y: source.midY - center.y)),
-            maskFrame: CGRect(x: 0, y: bounds.midY - height / 2,
-                              width: bounds.width, height: height),
-            cornerRadius: zoomSource.cornerRadius / scale
-        )
+        stagedGeometry(of: surface, progress: 0)
     }
 
     /// Pull distance -> morph progress: a threshold pull
     /// already carries the page a visible stretch toward the
     /// capsule, and release continues from the same progress.
-    private static func dragProgress(distance: CGFloat) -> CGFloat {
-        min(1, max(0.25, 1 - max(0, distance) / 480))
+    private func dragProgress(of surface: UIView, distance: CGFloat) -> CGFloat {
+        min(1, max(0, 1 - max(0, distance) / max(1, surface.bounds.height)))
     }
 
     private func dragGeometry(of surface: UIView, translation: CGFloat) -> Geometry {
@@ -992,14 +907,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // (scheme 3 cancelled).
         let radius = Self.dragCornerRadius
             * min(1, max(0, translation) / 60)
-        // Reference: the card already shrinks while pulling.
-        let scale = 1 - 0.09 * min(1, max(0, translation) / 320)
         return Geometry(
-            transform: CGAffineTransform(scaleX: scale, y: scale)
-                .concatenating(CGAffineTransform(
-                    translationX: 0, y: translation)),
+            transform: CGAffineTransform(translationX: 0, y: translation),
             maskFrame: bounds,
-            cornerRadius: radius / scale)
+            cornerRadius: radius)
     }
 
     private func installMask(on surface: UIView, geometry: Geometry) {
@@ -1015,156 +926,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         mask.layer.cornerRadius = geometry.cornerRadius
     }
 
-
-    // MARK: Apple Music anchor (cover + title + mini controls)
-
-    /// Builds the anchor only when every input is real and synchronous:
-    /// both cover frames reported from layout and the artwork already
-    /// resident in the memory cache. Otherwise the single-layer morph
-    /// runs alone, exactly as before — never a placeholder block.
-    private func startAnchor(progress: CGFloat) {
-        guard anchor == nil, !reduceMotion, let surface,
-              let window = surface.window,
-              surface.bounds.height > surface.bounds.width,
-              let capsule = NowPlayingZoomSource.source(within: window.bounds),
-              let capsuleCover = NowPlayingMorphAnchor.frame(.capsuleCover, within: window.bounds),
-              let pageCover = NowPlayingMorphAnchor.frame(.pageCover, within: window.bounds),
-              pageCover.width > capsuleCover.width,
-              let track = PlayerService.shared.currentTrack,
-              let image = Self.cachedArtwork(for: track) else { return }
-        let anchor = Anchor(capsuleCover: capsuleCover, pageCover: pageCover,
-                            capsuleFrame: capsule.frame)
-        anchor.container.frame = window.bounds
-        anchor.container.isUserInteractionEnabled = false
-        anchor.container.accessibilityElementsHidden = true
-        anchor.cover.image = image
-        anchor.cover.contentMode = .scaleAspectFill
-        anchor.cover.clipsToBounds = true
-        anchor.cover.layer.cornerCurve = .continuous
-        anchor.cover.layer.shadowColor = UIColor.black.cgColor
-        anchor.cover.layer.shadowOpacity = 0.25
-        anchor.cover.layer.shadowRadius = 12
-        anchor.cover.layer.shadowOffset = CGSize(width: 0, height: 4)
-        anchor.title.text = track.name
-        anchor.title.font = .systemFont(ofSize: 22, weight: .semibold)
-        anchor.title.textColor = .white
-        anchor.title.lineBreakMode = .byTruncatingTail
-        anchor.artist.text = track.artistNames
-        anchor.artist.font = .systemFont(ofSize: 17, weight: .regular)
-        anchor.artist.textColor = UIColor.white.withAlphaComponent(0.65)
-        anchor.artist.lineBreakMode = .byTruncatingTail
-        for label in [anchor.title, anchor.artist] {
-            label.layer.shadowColor = UIColor.black.cgColor
-            label.layer.shadowOpacity = 0.35
-            label.layer.shadowRadius = 4
-            label.layer.shadowOffset = CGSize(width: 0, height: 1)
-        }
-        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
-        anchor.play.image = UIImage(
-            systemName: PlayerService.shared.isPlaying ? "pause.fill" : "play.fill",
-            withConfiguration: symbolConfig)
-        anchor.next.image = UIImage(systemName: "forward.fill",
-                                    withConfiguration: symbolConfig)
-        for control in [anchor.play, anchor.next] {
-            control.tintColor = .white
-            control.contentMode = .center
-            control.layer.shadowColor = UIColor.black.cgColor
-            control.layer.shadowOpacity = 0.35
-            control.layer.shadowRadius = 4
-            control.layer.shadowOffset = CGSize(width: 0, height: 1)
-        }
-        for view in [anchor.cover, anchor.title, anchor.artist, anchor.play, anchor.next] {
-            anchor.container.addSubview(view)
-        }
-        window.addSubview(anchor.container)
-        self.anchor = anchor
-        NowPlayingMorphState.shared.isMorphing = true
-        updateAnchor(progress: progress)
-    }
-
-    private static func cachedArtwork(for track: Track) -> UIImage? {
-        guard let picUrl = track.album.picUrl else { return nil }
-        for size in [1536, 800, 512, 256, 128] {
-            if let url = picUrl.resizedImageURL(size),
-               let image = ImageCache.shared.cachedImage(for: url) {
-                return image
-            }
-        }
-        return nil
-    }
-
-    private func removeAnchor() {
-        anchor?.container.removeFromSuperview()
-        anchor = nil
-        if NowPlayingMorphState.shared.isMorphing {
-            NowPlayingMorphState.shared.isMorphing = false
-        }
-    }
-
-    /// One interpolation for both directions: progress 0 is the capsule
-    /// (cover in its real capsule slot, title beside it, mini controls
-    /// in), progress 1 is the page (cover at its real page frame, title
-    /// at its page position, controls out). Opening and closing retrace
-    /// the same path, and grabbing mid-morph just drives progress.
-    private func updateAnchor(progress: CGFloat) {
-        guard let anchor else { return }
-        let p = min(1, max(0, progress))
-        let q = Self.smoothstep(0, 1, p)
-        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * q }
-        // Square at every progress: interpolate the side and the center,
-        // never width and height separately, so the artwork shrinks
-        // whole into the capsule instead of stretching into a crop.
-        let side = lerp(min(anchor.capsuleCover.width, anchor.capsuleCover.height),
-                        min(anchor.pageCover.width, anchor.pageCover.height))
-        let cover = CGRect(
-            x: lerp(anchor.capsuleCover.midX, anchor.pageCover.midX) - side / 2,
-            y: lerp(anchor.capsuleCover.midY, anchor.pageCover.midY) - side / 2,
-            width: side, height: side)
-        anchor.cover.frame = cover
-        anchor.cover.layer.cornerRadius = lerp(8, min(16, cover.width * 0.06))
-        // Title: beside the capsule cover at progress 0; at the page end
-        // beside a header cover, or under a large artwork-page cover.
-        let largeCover = anchor.pageCover.width > 120
-        let pageTitleX = largeCover ? anchor.pageCover.minX
-            : anchor.pageCover.maxX + 12
-        let pageTitleY = largeCover ? anchor.pageCover.maxY + 20
-            : anchor.pageCover.minY + 6
-        let titleX = lerp(anchor.capsuleCover.maxX + 8, pageTitleX)
-        let titleY = lerp(anchor.capsuleFrame.midY - 18, pageTitleY)
-        let titleWidth = max(60, lerp(
-            anchor.capsuleFrame.maxX - anchor.capsuleCover.maxX - 96,
-            anchor.pageCover.width > 120
-                ? anchor.pageCover.width
-                : (surface?.bounds.width ?? 390) - pageTitleX - 110))
-        let scale = lerp(0.68, 1)
-        anchor.title.frame = CGRect(x: titleX, y: titleY,
-                                    width: titleWidth / scale, height: 28)
-        anchor.title.transform = CGAffineTransform(scaleX: scale, y: scale)
-        anchor.title.layer.anchorPoint = CGPoint(x: 0, y: 0)
-        anchor.title.frame.origin = CGPoint(x: titleX, y: titleY)
-        anchor.artist.frame = CGRect(x: titleX, y: titleY + 28 * scale,
-                                     width: titleWidth / scale, height: 22)
-        anchor.artist.transform = CGAffineTransform(scaleX: scale, y: scale)
-        anchor.artist.layer.anchorPoint = CGPoint(x: 0, y: 0)
-        anchor.artist.frame.origin = CGPoint(x: titleX, y: titleY + 28 * scale)
-        // Mini controls fade in over the last stretch into the capsule
-        // and back out at the very end, where the real capsule (with
-        // its own controls) takes over — no doubled buttons.
-        let controlsAlpha = Self.smoothstep(0.30, 0.12, p)
-            * Self.smoothstep(0, 0.05, p)
-        anchor.play.alpha = controlsAlpha
-        anchor.next.alpha = controlsAlpha
-        anchor.next.frame = CGRect(
-            x: anchor.capsuleFrame.maxX - 22 - 26,
-            y: anchor.capsuleFrame.midY - 20, width: 26, height: 40)
-        anchor.play.frame = CGRect(
-            x: anchor.capsuleFrame.maxX - 22 - 26 - 34,
-            y: anchor.capsuleFrame.midY - 20, width: 34, height: 40)
-        // Blend with the real capsule at the collapsed end; stay fully
-        // opaque at the page end and swap with the page's own cover on
-        // settle (same frame, same image, invisible hand-off).
-        anchor.container.alpha = Self.smoothstep(0, 0.06, p)
-    }
 
     // MARK: Drag
 
@@ -1248,7 +1009,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 dragMode = .page(base: 0)
                 if !reduceMotion {
                     installMask(on: surface, geometry: .expanded(surface.bounds))
-                    startAnchor(progress: 1)
                 }
             }
         case .changed:
@@ -1260,12 +1020,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                     surface.alpha = 1 - min(1, max(0, distance) / max(1, surface.bounds.height))
                 } else {
                     apply(dragGeometry(of: surface, translation: distance), to: surface)
-                    updateAnchor(progress: Self.dragProgress(distance: distance))
                 }
             case .progress(let start, let geometry):
                 dragProgress = min(1, max(0, start - delta / progressTravel(of: surface)))
                 morphProgress = dragProgress
-                updateAnchor(progress: dragProgress)
                 apply(progressDragGeometry(of: surface, progress: dragProgress,
                                            start: start, from: geometry), to: surface)
             }
@@ -1281,7 +1039,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 ) {
                     // Hand over the exact staged progress; the
                     // fixed spring continues from rest.
-                    pendingCloseProgress = Self.dragProgress(distance: distance)
+                    pendingCloseProgress = dragProgress(of: surface, distance: distance)
                     requestDismiss()
                 } else {
                     springBack(surface)
@@ -1312,7 +1070,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     /// roughly the capsule centre's travel, so the page tracks
     /// the finger while progress-dragging.
     private func progressTravel(of surface: UIView) -> CGFloat {
-        max(160, collapsedGeometry(of: surface).transform.ty)
+        max(160, surface.bounds.height)
     }
 
     /// Geometry while progress-dragging: the canonical staged
@@ -1341,7 +1099,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         animator.addAnimations {
             self.apply(.expanded(surface.bounds), to: surface)
             surface.alpha = 1
-            self.updateAnchor(progress: 1)
         }
         run(animator) { position in
             if position == .end { self.settleOpen() }
