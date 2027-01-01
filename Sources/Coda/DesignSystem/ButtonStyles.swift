@@ -30,8 +30,10 @@ private struct MacInteractiveCardStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? pressScale : (isHovering ? hoverScale : 1.0))
             .modifier(MacCardHoverShadow(enabled: showShadow, active: isHovering))
-            .animation(AppAnimation.spring, value: configuration.isPressed)
-            .animation(AppAnimation.spring, value: isHovering)
+            .animation(configuration.isPressed ? AppAnimation.press
+                                               : AppAnimation.release,
+                       value: configuration.isPressed)
+            .animation(AppAnimation.morph, value: isHovering)
             .scrollAwareHover(pointingHand: true) { isHovering = $0 }
     }
 }
@@ -96,7 +98,7 @@ struct RowHighlightPressFeedback: PressFeedback {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(.primary.opacity(isPressed ? 0.08 : 0))
             )
-            .animation(isPressed ? .easeOut(duration: 0.08) : .easeOut(duration: 0.35), value: isPressed)
+            .animation(isPressed ? AppAnimation.press : AppAnimation.release, value: isPressed)
     }
 }
 
@@ -172,8 +174,9 @@ struct TouchPressEffect: ViewModifier {
         content
             .scaleEffect(isPressed && !reduceMotion ? scale : 1, anchor: anchor)
             .opacity(isPressed ? dimming : 1)
-            .animation(isPressed ? .easeOut(duration: 0.12)
-                                 : (reduceMotion ? AppAnimation.quick : AppAnimation.spring),
+            .animation(reduceMotion ? AppAnimation.quick
+                                    : (isPressed ? AppAnimation.press
+                                                 : AppAnimation.release),
                        value: isPressed)
     }
 }
@@ -223,8 +226,10 @@ struct InteractiveRowStyle: ButtonStyle {
                     .fill(isHovering || configuration.isPressed ? hoverColor : .clear)
             )
             .opacity(configuration.isPressed ? 0.8 : 1.0)
-            .animation(AppAnimation.quick, value: configuration.isPressed)
-            .animation(AppAnimation.quick, value: isHovering)
+            .animation(configuration.isPressed ? AppAnimation.press
+                                               : AppAnimation.release,
+                       value: configuration.isPressed)
+            .animation(AppAnimation.morph, value: isHovering)
             .scrollAwareHover(pointingHand: true) { isHovering = $0 }
         #else
         configuration.label
@@ -233,7 +238,7 @@ struct InteractiveRowStyle: ButtonStyle {
                     .fill(configuration.isPressed ? hoverColor : .clear)
             )
             .opacity(configuration.isPressed ? 0.8 : 1.0)
-            .animation(AppAnimation.quick, value: configuration.isPressed)
+            .animation(configuration.isPressed ? AppAnimation.press : AppAnimation.release, value: configuration.isPressed)
         #endif
     }
 }
@@ -271,8 +276,10 @@ struct ChipButtonStyle: ButtonStyle {
             )
             .foregroundStyle(isSelected ? .white : .primary)
             .scaleEffect(configuration.isPressed ? 0.95 : (isHovering ? 1.03 : 1.0))
-            .animation(AppAnimation.spring, value: configuration.isPressed)
-            .animation(AppAnimation.spring, value: isHovering)
+            .animation(configuration.isPressed ? AppAnimation.press
+                                               : AppAnimation.release,
+                       value: configuration.isPressed)
+            .animation(AppAnimation.morph, value: isHovering)
             .scrollAwareHover(pointingHand: true) { isHovering = $0 }
         #else
         configuration.label
@@ -288,7 +295,7 @@ struct ChipButtonStyle: ButtonStyle {
             )
             .foregroundStyle(isSelected ? .white : .primary)
             .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
-            .animation(AppAnimation.spring, value: configuration.isPressed)
+            .animation(configuration.isPressed ? AppAnimation.press : AppAnimation.release, value: configuration.isPressed)
         #endif
     }
 }
@@ -363,7 +370,7 @@ struct PlayerSymbolBounce: ViewModifier {
                         withAnimation(.easeOut(duration: 0.1)) { fallbackScale = 1.12 }
                         do { try await Task.sleep(for: .milliseconds(100)) }
                         catch { return }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.6)) { fallbackScale = 1 }
+                        withAnimation(AppAnimation.press) { fallbackScale = 1 }
                     }
                 }
                 .onDisappear {
@@ -390,7 +397,9 @@ struct PlayerTransportButtonStyle: ButtonStyle {
                     .frame(width: diameter, height: diameter)
                     .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.1 : 0.24),
+            .animation(reduceMotion ? nil
+                                    : (configuration.isPressed ? AppAnimation.press
+                                                               : AppAnimation.release),
                        value: configuration.isPressed)
     }
 }

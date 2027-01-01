@@ -98,12 +98,23 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     @State private var topDragOffset: CGFloat = 0
 
     /// How far the pull has shrunk the page toward the capsule, 0…1.
-    /// Reaches 1 a little past the dismiss threshold, so releasing there
-    /// hands the zoom a page already most of the way into the capsule.
+    /// Keyed to the dismiss threshold rather than page height, so the
+    /// morph reads the same on every phone: ~0.62 at the threshold,
+    /// saturating a little past it, handing the zoom a page already
+    /// most of the way into the capsule. The curve eases in so the
+    /// first points of pull barely deform the page, then the shrink
+    /// gathers pace — one continuous morph, not a linear scale.
     private func shrinkProgress(pageHeight: CGFloat) -> CGFloat {
         guard !reduceMotion, topDragOffset > 0 else { return 0 }
-        return min(1, topDragOffset / max(1, pageHeight * 0.38))
+        let raw = topDragOffset
+            / (NowPlayingPresentationMetrics.dismissDistance * 1.6)
+        let clamped = min(1, raw)
+        return clamped * clamped * (3 - 2 * clamped)
     }
+
+    /// The pull has crossed the dismiss threshold; crossing it ticks
+    /// once so the finger feels the snap point before release.
+    @State private var crossedDismissThreshold = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -142,11 +153,13 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 // next presentation must start full-screen again.
                 topDragOffset = 0
                 isDismissing = false
+                crossedDismissThreshold = false
             }
             .onChange(of: isPresented) { presented in
                 if presented {
                     topDragOffset = 0
                     isDismissing = false
+                    crossedDismissThreshold = false
                 }
             }
         }
@@ -176,7 +189,21 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 // its own recognizer; feeding it this offset too would
                 // shrink the page twice.
                 if #available(iOS 18.0, *) {
-                    topDragOffset = reduceMotion ? 0 : value.translation.height
+                    // Past the threshold the page resists (rubber band),
+                    // so the morph saturates instead of running away.
+                    let pull = value.translation.height
+                    let threshold = NowPlayingPresentationMetrics.dismissDistance
+                    topDragOffset = reduceMotion ? 0
+                        : pull <= threshold ? pull
+                        : threshold + (pull - threshold) * 0.45
+                    let crossed = pull > threshold
+                    if crossed != crossedDismissThreshold {
+                        crossedDismissThreshold = crossed
+                        if crossed {
+                            UIImpactFeedbackGenerator(style: .light)
+                                .impactOccurred()
+                        }
+                    }
                 }
             }
             .onEnded { value in
@@ -185,7 +212,12 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         translation: value.translation.height,
                         predictedTranslation: value.predictedEndTranslation.height)
                 else {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                    crossedDismissThreshold = false
+                    // Release spring: the page rebounds with a small
+                    // overshoot past full size, then settles — the
+                    // momentum the pull earned, per the motion spec.
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                                               : AppAnimation.release) {
                         topDragOffset = 0
                     }
                     return
@@ -228,7 +260,7 @@ private struct CapsuleShrinkModifier: ViewModifier {
     let dragOffset: CGFloat
 
     func body(content: Content) -> some View {
-        let scale = 1 - 0.24 * progress
+        let scale = 1 - 0.30 * progress
         content
             // At rest the clip must not bite: this view sits inside the
             // safe area, so an exact clip would cut the page's
@@ -237,12 +269,12 @@ private struct CapsuleShrinkModifier: ViewModifier {
             // Expand the clip well past the safe area at rest and pull
             // it in as the shrink begins.
             .clipShape(RoundedRectangle(
-                cornerRadius: 44 * progress, style: .continuous)
+                cornerRadius: 54 * progress, style: .continuous)
                 .inset(by: -120 * (1 - min(1, progress * 4))))
             .scaleEffect(scale, anchor: anchor)
             // A little follow-through toward the capsule, on top of the
             // anchor shrink, so the page travels with the finger.
-            .offset(y: dragOffset * 0.22)
+            .offset(y: dragOffset * 0.30)
     }
 
     private var anchor: UnitPoint {

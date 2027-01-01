@@ -1260,6 +1260,7 @@ struct MainWindowConfigurator: NSViewRepresentable {
 
 struct ToastView: View {
     let toast: Toast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Text(toast.message)
@@ -1267,9 +1268,36 @@ struct ToastView: View {
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            .compatGlass(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+            .padding(.vertical, 10)
+            // Glass capsule with a bright rim; Reduce Transparency
+            // swaps in the opaque backing inside compatGlass.
+            .compatGlass(in: Capsule())
+            .overlay {
+                if !reduceTransparency {
+                    Capsule().stroke(
+                        LinearGradient(colors: [.white.opacity(0.7),
+                                                .white.opacity(0.1),
+                                                .white.opacity(0.4)],
+                                       startPoint: .topLeading,
+                                       endPoint: .bottomTrailing),
+                        lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
+    }
+
+    /// Elastic entrance (overshoot settle) and a shrink-fade exit,
+    /// per the Liquid Glass motion vocabulary; Reduce Motion fades.
+    static func transition(reduceMotion: Bool) -> AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .scale(scale: 0.82, anchor: .top)
+                .combined(with: .offset(y: -14))
+                .combined(with: .opacity),
+            removal: .scale(scale: 0.9, anchor: .top)
+                .combined(with: .offset(y: -8))
+                .combined(with: .opacity))
     }
 }
 
@@ -1278,6 +1306,7 @@ struct ToastView: View {
 /// surface on macOS), so it hosts its own copy while the root hides theirs.
 struct ToastOverlay: ViewModifier {
     @ObservedObject private var center = ToastCenter.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var enabled = true
     var topPadding: CGFloat = 8
 
@@ -1286,14 +1315,14 @@ struct ToastOverlay: ViewModifier {
             ZStack {
                 if enabled, let toast = center.current {
                     ToastView(toast: toast)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .transition(ToastView.transition(reduceMotion: reduceMotion))
                         .padding(.top, topPadding)
                         .frame(maxWidth: 460)
                         .padding(.horizontal, 16)
                 }
             }
             .allowsHitTesting(false)
-            .animation(.spring(duration: 0.3), value: center.current)
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : AppAnimation.release, value: center.current)
         }
     }
 }

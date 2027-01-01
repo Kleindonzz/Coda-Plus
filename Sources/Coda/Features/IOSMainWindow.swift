@@ -932,7 +932,7 @@ public struct IOSMainWindow: View {
             .loginSheet(isPresented: $showLogin)
             .modifier(FirstLaunchOnboarding())
             .modifier(PlayerChromeTopOverlay(toasts: toasts))
-            .animation(.spring(duration: 0.3), value: toasts.current)
+            .animation(AppAnimation.release, value: toasts.current)
     }
 
     /// The player loads its own artwork; the shared copy serves the ambient background.
@@ -1677,6 +1677,7 @@ private struct PlayerChromeCover<Cover: View>: ViewModifier {
 /// Toasts and the hand-off banner over the window, hidden while the player is up.
 private struct PlayerChromeTopOverlay: ViewModifier {
     @ObservedObject private var chrome = PlayerChromeState.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var toasts: ToastCenter
 
     func body(content: Content) -> some View {
@@ -1687,7 +1688,7 @@ private struct PlayerChromeTopOverlay: ViewModifier {
                         ToastView(toast: toast)
                             .frame(maxWidth: 460)
                             .padding(.horizontal, 16)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .transition(ToastView.transition(reduceMotion: reduceMotion))
                     }
                     if !chrome.hasCurrentTrack {
                         PlaybackHandoffBanner()

@@ -233,81 +233,275 @@ struct GlassTabBar: View {
     var onReselect: (IOSTab) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Finger x (in content space) while actively dragging the pill; nil at rest.
-    @State private var dragX: CGFloat?
-    @State private var isDragging = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Namespace private var glassNamespace
+    /// Finger down: the selection pill is grown into the lens.
+    @State private var lensActive = false
+    /// Lens centre (content space) while the finger is down.
+    @State private var lensCenter: CGFloat?
+    @State private var dragStartCenter: CGFloat = 0
+    @State private var maxDragDistance: CGFloat = 0
+    @State private var dragVelocity: CGFloat = 0
+    @State private var lastDragLocationX: CGFloat?
+    @State private var lastDragTime: Date?
+    @State private var velocityGeneration = 0
+    @State private var dragVisitedOther = false
+    /// Content width, read once per layout so the gesture can map
+    /// finger x to segments without a GeometryReader in the label tree.
+    @State private var contentWidth: CGFloat = 0
 
     private let innerInset: CGFloat = 4
     private let contentHeight: CGFloat = 56
-    private var settle: Animation {
-        reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.82)
+
+    private var cellWidth: CGFloat {
+        max(contentWidth, 1) / CGFloat(max(items.count, 1))
+    }
+    private var selectedIndex: Int {
+        items.firstIndex { $0.tab == selection } ?? 0
+    }
+    private func segmentCenter(_ index: Int) -> CGFloat {
+        cellWidth * (CGFloat(index) + 0.5)
+    }
+    private func index(for x: CGFloat) -> Int {
+        min(max(Int(x / max(cellWidth, 1)), 0), max(items.count - 1, 0))
+    }
+    private var effectiveCenter: CGFloat {
+        lensCenter.map { displayedCenter(raw: $0) }
+            ?? segmentCenter(selectedIndex)
+    }
+    private var previewIndex: Int { index(for: effectiveCenter) }
+    private var lensStretch: CGFloat {
+        guard lensActive, !reduceMotion else { return 0 }
+        let speed = abs(dragVelocity)
+        return 0.16 * speed / (speed + 700)
+    }
+
+    /// Magnetic pull toward segment centres plus an end rubber band,
+    /// matching the top capsule's lens feel.
+    private func displayedCenter(raw: CGFloat) -> CGFloat {
+        let lo = segmentCenter(0)
+        let hi = segmentCenter(max(items.count - 1, 0))
+        guard !reduceMotion else { return min(max(raw, lo), hi) }
+        if raw < lo { return lo - min((lo - raw) * 0.18, 12) }
+        if raw > hi { return hi + min((raw - hi) * 0.18, 12) }
+        let nearest = segmentCenter(index(for: raw))
+        let offset = raw - nearest
+        let pull = 0.32 * exp(-pow(Double(offset) / 18, 2))
+        return nearest + offset * CGFloat(1 - pull)
+    }
+
+    // Same motion vocabulary as the top capsule (press/morph/release),
+    // all state-bound outside the glass container.
+    private var settleSpring: Animation {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        return lensActive
+            ? .spring(response: 0.32, dampingFraction: 0.62)
+            : .spring(response: 0.38, dampingFraction: 0.72)
+    }
+    private var morphSpring: Animation {
+        reduceMotion ? .easeOut(duration: 0.15)
+                     : .spring(response: 0.34, dampingFraction: 0.78)
+    }
+    private var centerAnimation: Animation {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        return lensActive
+            ? .interactiveSpring(response: 0.24, dampingFraction: 0.84)
+            : .spring(response: 0.38, dampingFraction: 0.72)
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let count = max(items.count, 1)
-            let cellW = max(geo.size.width, 1) / CGFloat(count)
-            let selectedIndex = items.firstIndex { $0.tab == selection } ?? 0
-            let restX = cellW * (CGFloat(selectedIndex) + 0.5)
-            let pillX = isDragging
-                ? min(max(dragX ?? restX, cellW / 2), geo.size.width - cellW / 2)
-                : restX
-
-            ZStack(alignment: .leading) {
-                selectionPill
-                    .frame(width: cellW - 8, height: contentHeight)
-                    .position(x: pillX, y: geo.size.height / 2)
-
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    Button {
-                        if selection == item.tab { onReselect(item.tab) }
-                        else { withAnimation(settle) { selection = item.tab } }
-                    } label: {
-                        itemLabel(item)
+        ZStack {
+            rail
+            // Selection glass morphs between cells inside one container;
+            // the rail behind it is plain material, never glass — glass
+            // on glass mutes the inner pill (km segmented pattern).
+            CompatGlassGroup(spacing: 24) {
+                HStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        segment(item, index: index)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selection == item.tab ? .isSelected : [])
-                    .frame(width: cellW, height: contentHeight)
-                    .position(x: cellW * (CGFloat(index) + 0.5), y: contentHeight / 2)
                 }
             }
-            .contentShape(Rectangle())
-            .simultaneousGesture(dragGesture(cellW: cellW, count: count))
+            .padding(innerInset)
         }
-        .frame(height: contentHeight)
-        .padding(innerInset)
+        .frame(height: contentHeight + innerInset * 2)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            contentWidth = max(0, width - innerInset * 2)
+        }
+        .animation(settleSpring, value: lensActive)
+        .animation(morphSpring, value: previewIndex)
+        .animation(morphSpring, value: selection)
+        .animation(centerAnimation, value: effectiveCenter)
+        .contentShape(Capsule())
+        .gesture(lensGesture)
         .blocksTouchPassThrough(in: Capsule())
-        .modifier(LegacyTabSurface())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("页面切换")
+        .accessibilityValue(items[selectedIndex].title)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                selection = items[min(selectedIndex + 1, items.count - 1)].tab
+            case .decrement:
+                selection = items[max(selectedIndex - 1, 0)].tab
+            @unknown default:
+                break
+            }
+        }
     }
 
-    private func itemLabel(_ item: GlassTabBar.Item) -> some View {
-        TabBarItemLabel(title: Text(item.title), icon: item.icon, isSelected: selection == item.tab)
+    /// Outer rail: plain material, NOT glass, so the inner selection
+    /// glass keeps its refraction. Reduce Transparency turns it opaque,
+    /// which is also the backing `Glass.identity` lacks on its own.
+    private var rail: some View {
+        Group {
+            if reduceTransparency {
+                Capsule().fill(Platform.windowBackgroundColor)
+            } else {
+                Capsule().fill(.ultraThinMaterial)
+            }
+        }
+        .overlay {
+            Capsule().stroke(
+                LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.08),
+                                        .white.opacity(0.3)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+        .allowsHitTesting(false)
     }
 
-    private var selectionPill: some View { TabSelectionPill() }
-
-    private func index(for x: CGFloat, cellW: CGFloat, count: Int) -> Int {
-        min(max(Int(x / cellW), 0), count - 1)
+    private func segment(_ item: Item, index: Int) -> some View {
+        let isPreview = index == previewIndex
+        let emphasized = lensActive && isPreview
+        return TabBarItemLabel(title: Text(item.title), icon: item.icon,
+                               isSelected: isPreview)
+            .frame(maxWidth: .infinity)
+            .frame(height: contentHeight)
+            .scaleEffect(reduceMotion ? 1
+                         : emphasized ? 1.14
+                         : lensActive ? 0.95 : 1)
+            .opacity(lensActive && !isPreview ? 0.75 : 1)
+            .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                    : .spring(response: 0.38, dampingFraction: 0.66)
+                                        .delay(0.03),
+                       value: lensActive)
+            .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                    : .spring(response: 0.38, dampingFraction: 0.66)
+                                        .delay(0.03),
+                       value: previewIndex)
+            .background { selectionGlass(index: index) }
+            .accessibilityHidden(true)
     }
 
-    private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 8)
+    /// Selection glass rendered for EVERY cell at all times: covered
+    /// cell native tinted glass, the rest `Glass.identity`, one shared
+    /// `glassEffectID` so the container morphs between cells. Pressing
+    /// grows the covered surface into the lens; dragging offsets it
+    /// after the finger — one surface interpolating size and position.
+    @ViewBuilder
+    private func selectionGlass(index: Int) -> some View {
+        let active = index == previewIndex
+        let grown = active && lensActive && !reduceMotion
+        Capsule()
+            .fill(.clear)
+            .frame(width: grown ? cellWidth + 26 : max(cellWidth - 8, 1),
+                   height: grown ? contentHeight + 10 : contentHeight)
+            .modifier(SelectionGlassSurface(active: active,
+                                            namespace: glassNamespace,
+                                            id: "tabBarSelection"))
+            .overlay {
+                Capsule().stroke(
+                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
+                                            .white.opacity(0.6)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: grown ? 1.6 : 1.2)
+                    .opacity(active ? 1 : 0)
+            }
+            .shadow(color: .black.opacity(active ? (grown ? 0.25 : 0.16) : 0),
+                    radius: grown ? 14 : 6,
+                    y: grown ? 6 : 2)
+            .scaleEffect(x: active ? 1 + lensStretch : 1,
+                         y: active ? 1 - lensStretch * 0.35 : 1)
+            .offset(x: active ? effectiveCenter - segmentCenter(index) : 0)
+            .allowsHitTesting(false)
+    }
+
+    private var lensGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
-                // Wait for a clear horizontal intent before "lifting" the pill,
-                // so a plain tap slides rather than teleporting to the finger.
-                guard abs(value.translation.width) > abs(value.translation.height), !items.isEmpty else { return }
-                if !isDragging && abs(value.translation.width) < 8 { return }
-                isDragging = true
-                dragX = value.location.x
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                if tab != selection { selection = tab }   // live switch, pill tracks finger
+                guard contentWidth > 0, !items.isEmpty else { return }
+                // Content space excludes the rail inset.
+                let x = value.location.x - innerInset
+                if !lensActive {
+                    let pressed = index(for: value.startLocation.x - innerInset)
+                    dragStartCenter = segmentCenter(pressed)
+                    maxDragDistance = 0
+                    dragVisitedOther = pressed != selectedIndex
+                    lastDragLocationX = x
+                    lastDragTime = value.time
+                    dragVelocity = pressed == selectedIndex || reduceMotion
+                        ? 0
+                        : (pressed > selectedIndex ? 950 : -950)
+                    lensActive = true
+                    scheduleVelocityDecay()
+                } else if let lastX = lastDragLocationX,
+                          let lastTime = lastDragTime {
+                    let dt = value.time.timeIntervalSince(lastTime)
+                    if dt > 0.001 {
+                        let instant = min(max((x - lastX) / CGFloat(dt),
+                                              -2500), 2500)
+                        dragVelocity += (instant - dragVelocity) * 0.4
+                    }
+                    lastDragLocationX = x
+                    lastDragTime = value.time
+                    scheduleVelocityDecay()
+                }
+                maxDragDistance = max(maxDragDistance,
+                                      abs(value.translation.width))
+                lensCenter = dragStartCenter + value.translation.width
+                if previewIndex != selectedIndex { dragVisitedOther = true }
             }
-            .onEnded { value in
-                guard isDragging, !items.isEmpty else { return }
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                withAnimation(settle) { selection = tab; dragX = nil; isDragging = false }
+            .onEnded { _ in
+                guard lensActive, !items.isEmpty else { return }
+                let wasTap = maxDragDistance < 10
+                var target = previewIndex
+                if !wasTap, !reduceMotion,
+                   !(dragVisitedOther && target == selectedIndex) {
+                    let projected = effectiveCenter
+                        + min(max(dragVelocity * 0.06, -cellWidth / 2),
+                              cellWidth / 2)
+                    target = index(for: projected)
+                }
+                velocityGeneration += 1
+                dragVisitedOther = false
+                dragVelocity = 0
+                lastDragLocationX = nil
+                lastDragTime = nil
+                lensActive = false
+                lensCenter = nil
+                if items[target].tab != selection {
+                    selection = items[target].tab
+                } else if wasTap {
+                    onReselect(selection)
+                }
             }
+    }
+
+    private func scheduleVelocityDecay() {
+        guard !reduceMotion else { return }
+        velocityGeneration += 1
+        let generation = velocityGeneration
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard generation == velocityGeneration, lensActive,
+                  dragVelocity != 0 else { return }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.70)) {
+                dragVelocity = 0
+            }
+        }
     }
 }
 
@@ -380,25 +574,6 @@ struct TabBarItemLabel: View {
                          : AnyShapeStyle(Color.primary.opacity(0.8)))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-    }
-}
-
-/// The sliding indicator — a bar-height capsule with Telegram's faint tint.
-struct TabSelectionPill: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Capsule(style: .continuous)
-            .fill(colorScheme == .dark
-                  ? Color.white.opacity(0.10)
-                  : Color.black.opacity(0.075))
-    }
-}
-
-/// Shared floating glass material for the tab capsule.
-struct LegacyTabSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content.modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
     }
 }
 
@@ -1177,6 +1352,50 @@ private struct MiniPlayerZoomSource: ViewModifier {
     }
 }
 
+/// One cell's selection surface. On OS 26+ every cell carries native
+/// glass — accent-tinted `.regular.interactive()` when covered
+/// (untinted glass over the material rail read as no glass at all
+/// on device; the tint is what separates pill from rail), and
+/// `Glass.identity`
+/// otherwise — under one shared `glassEffectID`, so the container
+/// morphs between cells. Before OS 26 only the covered cell draws the
+/// legacy material surface; the rest stay clear over the rail. Under
+/// Reduce Transparency the rail behind is opaque (the backing identity
+/// lacks) and the system frosts the active glass further.
+private struct SelectionGlassSurface: ViewModifier {
+    let active: Bool
+    let namespace: Namespace.ID
+    let id: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content
+                .glassEffect(active ? .regular.tint(Theme.accent.opacity(0.22)).interactive() : .identity,
+                             in: Capsule())
+                .glassEffectID(id, in: namespace)
+        } else {
+            legacy(content)
+        }
+        #else
+        legacy(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func legacy(_ content: Content) -> some View {
+        if active {
+            content.background {
+                LegacyGlassBackground(shape: Capsule())
+                    .overlay { Capsule().fill(Theme.accent.opacity(0.16)) }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 #if os(iOS)
 /// Floating liquid-glass top capsule switching 推荐/探索/音乐库, replacing
 /// the tab roots' large titles when 顶部样式 is 悬浮顶栏胶囊.
@@ -1408,15 +1627,13 @@ struct FloatingTopCapsule: View {
             .fill(.clear)
             .frame(width: active ? sliderWidth : Self.segmentWidth,
                    height: active ? sliderHeight : Self.height - Self.inset * 2)
-            .modifier(TopCapsuleSelectionGlass(active: active,
-                                               namespace: glassNamespace))
-            .overlay {
-                Capsule().fill(LinearGradient(
-                    colors: [.white.opacity(lensActive ? 0.45 : 0.35),
-                             .white.opacity(0.05)],
-                    startPoint: .top, endPoint: .bottom))
-                    .opacity(active ? 1 : 0)
-            }
+            .modifier(SelectionGlassSurface(active: active,
+                                            namespace: glassNamespace,
+                                            id: "topCapsuleSelection"))
+            // No painted fill over the glass: a white gradient here
+            // flattened the refraction into a milky pill on device.
+            // Contrast comes from the accent tint in the glass itself
+            // plus the rim below.
             .overlay {
                 Capsule().stroke(
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
@@ -1449,8 +1666,7 @@ struct FloatingTopCapsule: View {
                               weight: isPreview ? .semibold : .medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(emphasized ? AnyShapeStyle(Theme.accent)
-                         : isPreview ? AnyShapeStyle(.primary)
+        .foregroundStyle(isPreview ? AnyShapeStyle(Theme.accent)
                          : AnyShapeStyle(.secondary))
         .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
         // Scale the label only; the glass surface behind it interpolates
@@ -1565,40 +1781,4 @@ struct FloatingTopCapsule: View {
     }
 }
 
-/// One cell's selection surface. On OS 26+ every cell carries native
-/// glass — `.regular.interactive()` when covered, `Glass.identity`
-/// otherwise — under one shared `glassEffectID`, so the container
-/// morphs between cells. Before OS 26 only the covered cell draws the
-/// legacy material surface; the rest stay clear over the rail. Under
-/// Reduce Transparency the rail behind is opaque (the backing identity
-/// lacks) and the system frosts the active glass further.
-private struct TopCapsuleSelectionGlass: ViewModifier {
-    let active: Bool
-    let namespace: Namespace.ID
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            content
-                .glassEffect(active ? .regular.interactive() : .identity,
-                             in: Capsule())
-                .glassEffectID("topCapsuleSelection", in: namespace)
-        } else {
-            legacy(content)
-        }
-        #else
-        legacy(content)
-        #endif
-    }
-
-    @ViewBuilder
-    private func legacy(_ content: Content) -> some View {
-        if active {
-            content.background { LegacyGlassBackground(shape: Capsule()) }
-        } else {
-            content
-        }
-    }
-}
 #endif
