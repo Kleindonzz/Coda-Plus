@@ -371,7 +371,7 @@ struct PlaybackSourcePicker: View {
         // `track` property inside the child would copy the whole View
         // struct across isolation.
         let track = track
-        platforms = Dictionary(uniqueKeysWithValues: ids.map { ($0, PlatformState.loading) })
+        platforms = Dictionary(ids.map { ($0, PlatformState.loading) }, uniquingKeysWith: { first, _ in first })
         await withTaskGroup(of: (AudioSourceID, PlatformState).self) { group in
             for id in ids {
                 group.addTask {
