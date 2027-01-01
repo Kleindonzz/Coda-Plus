@@ -234,7 +234,7 @@ struct GlassTabBar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Namespace private var glassNamespace
+    @Environment(\.colorScheme) private var colorScheme
     /// Finger down: the selection pill is grown into the lens.
     @State private var lensActive = false
     /// Lens centre (content space) while the finger is down.
@@ -302,34 +302,38 @@ struct GlassTabBar: View {
         reduceMotion ? .easeOut(duration: 0.15)
                      : .spring(response: 0.34, dampingFraction: 0.78)
     }
-    private var centerAnimation: Animation {
+    /// Dragging tracks the finger 1:1 (the magnetic pull in
+    /// `displayedCenter` supplies the feel); a state-bound spring on
+    /// the centre fought every onChanged and the lens visibly stayed
+    /// put while the selection still switched on release. Springs
+    /// only fly the lens on press and snap it home on release.
+    private var centerAnimation: Animation? {
         if reduceMotion { return .easeOut(duration: 0.15) }
-        return lensActive
-            ? .interactiveSpring(response: 0.24, dampingFraction: 0.84)
-            : .spring(response: 0.38, dampingFraction: 0.72)
+        if lensActive && maxDragDistance > 2 { return nil }
+        return lensActive ? morphSpring
+                          : .spring(response: 0.38, dampingFraction: 0.72)
     }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
             rail
-            // Selection glass morphs between cells inside one container;
-            // the rail behind it is plain material, never glass — glass
-            // on glass mutes the inner pill (km segmented pattern).
-            CompatGlassGroup(spacing: 24) {
-                HStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        segment(item, index: index)
-                    }
+            HStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    segment(item, index: index)
                 }
             }
             .padding(innerInset)
+            // One lens surface above the labels, positioned by offset:
+            // clear glass over the label is what bends its edges, and
+            // a single surface follows the finger continuously instead
+            // of morphing cell to cell inside a glass container.
+            lens
         }
         .frame(height: contentHeight + innerInset * 2)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             contentWidth = max(0, width - innerInset * 2)
         }
         .animation(settleSpring, value: lensActive)
-        .animation(morphSpring, value: previewIndex)
         .animation(morphSpring, value: selection)
         .animation(centerAnimation, value: effectiveCenter)
         .contentShape(Capsule())
@@ -350,15 +354,19 @@ struct GlassTabBar: View {
         }
     }
 
-    /// Outer rail: plain material, NOT glass, so the inner selection
-    /// glass keeps its refraction. Reduce Transparency turns it opaque,
-    /// which is also the backing `Glass.identity` lacks on its own.
+    /// Outer rail: a faint transparent fill, NOT material. A material
+    /// rail blurs the page first, leaving the lens nothing sharp to
+    /// refract — on device the pressed lens showed no distortion at
+    /// all. The fill only lifts the labels off busy content; the rim
+    /// and shadow carry the edge. Reduce Transparency turns it opaque.
     private var rail: some View {
         Group {
             if reduceTransparency {
                 Capsule().fill(Platform.windowBackgroundColor)
             } else {
-                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(colorScheme == .dark
+                               ? Color.black.opacity(0.22)
+                               : Color.white.opacity(0.22))
             }
         }
         .overlay {
@@ -392,41 +400,37 @@ struct GlassTabBar: View {
                                     : .spring(response: 0.38, dampingFraction: 0.66)
                                         .delay(0.03),
                        value: previewIndex)
-            .background { selectionGlass(index: index) }
             .accessibilityHidden(true)
     }
 
-    /// Selection glass rendered for EVERY cell at all times: covered
-    /// cell native tinted glass, the rest `Glass.identity`, one shared
-    /// `glassEffectID` so the container morphs between cells. Pressing
-    /// grows the covered surface into the lens; dragging offsets it
-    /// after the finger — one surface interpolating size and position.
-    @ViewBuilder
-    private func selectionGlass(index: Int) -> some View {
-        let active = index == previewIndex
-        let grown = active && lensActive && !reduceMotion
-        Capsule()
+    /// The selection pill / pressed lens: one untinted glass surface
+    /// above the labels, grown past the bar on press and offset after
+    /// the finger while dragging. Hit testing stays on so the glass
+    /// receives the touch its `.interactive()` deformation tracks;
+    /// the container drag gesture still owns the movement.
+    private var lens: some View {
+        let grown = lensActive && !reduceMotion
+        let width = grown ? cellWidth + 30 : max(cellWidth - 8, 1)
+        let height = grown ? contentHeight + 14 : contentHeight
+        return Capsule()
             .fill(.clear)
-            .frame(width: grown ? cellWidth + 26 : max(cellWidth - 8, 1),
-                   height: grown ? contentHeight + 10 : contentHeight)
-            .modifier(SelectionGlassSurface(active: active,
-                                            namespace: glassNamespace,
-                                            id: "tabBarSelection"))
+            .frame(width: width, height: height)
+            .modifier(LensGlassSurface(lensActive: lensActive))
             .overlay {
                 Capsule().stroke(
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
                                             .white.opacity(0.6)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                     lineWidth: grown ? 1.6 : 1.2)
-                    .opacity(active ? 1 : 0)
+                    .allowsHitTesting(false)
             }
-            .shadow(color: .black.opacity(active ? (grown ? 0.25 : 0.16) : 0),
+            .shadow(color: .black.opacity(grown ? 0.25 : 0.16),
                     radius: grown ? 14 : 6,
                     y: grown ? 6 : 2)
-            .scaleEffect(x: active ? 1 + lensStretch : 1,
-                         y: active ? 1 - lensStretch * 0.35 : 1)
-            .offset(x: active ? effectiveCenter - segmentCenter(index) : 0)
-            .allowsHitTesting(false)
+            .scaleEffect(x: 1 + lensStretch, y: 1 - lensStretch * 0.35)
+            .offset(x: innerInset + effectiveCenter - width / 2,
+                    y: (contentHeight + innerInset * 2 - height) / 2)
+            .opacity(contentWidth > 0 ? 1 : 0)
     }
 
     private var lensGesture: some Gesture {
@@ -535,7 +539,7 @@ extension AnyTransition {
     }
 }
 
-/// One tab bar item: icon over title, tinted when selected.
+/// One tab bar item: icon over title, full-strength when selected.
 struct TabBarItemLabel: View {
     struct Metrics {
         var iconSize: CGFloat = 23
@@ -565,13 +569,17 @@ struct TabBarItemLabel: View {
             }
             if let title {
                 title
-                    .font(.system(size: metrics.titleSize, weight: .semibold))
+                    .font(.system(size: metrics.titleSize,
+                                  weight: isSelected ? .bold : .medium))
                     .lineLimit(1)
             }
         }
+        // No accent colour: red on the glass read as a red cover and
+        // the selected title washed out. Full-strength primary against
+        // secondary carries the selection.
         .foregroundStyle(isSelected
-                         ? AnyShapeStyle(Theme.accent)
-                         : AnyShapeStyle(Color.primary.opacity(0.8)))
+                         ? AnyShapeStyle(Color.primary)
+                         : AnyShapeStyle(Color.secondary))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
     }
@@ -1352,29 +1360,31 @@ private struct MiniPlayerZoomSource: ViewModifier {
     }
 }
 
-/// One cell's selection surface. On OS 26+ every cell carries native
-/// glass — accent-tinted `.regular.interactive()` when covered
-/// (untinted glass over the material rail read as no glass at all
-/// on device; the tint is what separates pill from rail), and
-/// `Glass.identity`
-/// otherwise — under one shared `glassEffectID`, so the container
-/// morphs between cells. Before OS 26 only the covered cell draws the
-/// legacy material surface; the rest stay clear over the rail. Under
-/// Reduce Transparency the rail behind is opaque (the backing identity
-/// lacks) and the system frosts the active glass further.
-private struct SelectionGlassSurface: ViewModifier {
-    let active: Bool
-    let namespace: Namespace.ID
-    let id: String
+/// The single selection lens surface shared by the top capsule and the
+/// bottom bar. No tint at all: an accent tint covered the pill in red
+/// on device and killed the refraction. At rest it is untinted
+/// `.regular` glass; while pressed it switches to `.clear` glass so
+/// the labels and page content under it stay sharp in the middle and
+/// distort at the rim — the magnifying-lens look of the system tab
+/// bar. `.regular` while pressed frosts everything under it, which
+/// read as no lens at all. Before OS 26 there is no refraction to
+/// had, so the surface is a faint fill plus the rim the caller draws;
+/// it sits above the labels, so a material here would blur the text.
+private struct LensGlassSurface: ViewModifier {
+    /// Finger down: clear lens. At rest: regular glass pill.
+    let lensActive: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @ViewBuilder
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
-            content
-                .glassEffect(active ? .regular.tint(Theme.accent.opacity(0.22)).interactive() : .identity,
-                             in: Capsule())
-                .glassEffectID(id, in: namespace)
+            content.glassEffect(
+                lensActive && !reduceTransparency
+                    ? .clear.interactive()
+                    : .regular.interactive(),
+                in: Capsule())
         } else {
             legacy(content)
         }
@@ -1383,15 +1393,13 @@ private struct SelectionGlassSurface: ViewModifier {
         #endif
     }
 
-    @ViewBuilder
     private func legacy(_ content: Content) -> some View {
-        if active {
-            content.background {
-                LegacyGlassBackground(shape: Capsule())
-                    .overlay { Capsule().fill(Theme.accent.opacity(0.16)) }
-            }
-        } else {
-            content
+        content.background {
+            Capsule().fill(reduceTransparency
+                           ? Platform.windowBackgroundColor
+                           : (colorScheme == .dark
+                              ? Color.black.opacity(0.18)
+                              : Color.white.opacity(0.22)))
         }
     }
 }
@@ -1403,7 +1411,7 @@ private struct SelectionGlassSurface: ViewModifier {
 /// Modelled on the system tab bar's Liquid Glass lens: at rest the
 /// selected segment is a light glass pill; pressing grows it into a
 /// magnifying lens taller and wider than the capsule itself, the
-/// segment under it swells and takes the accent colour, dragging
+/// segment under it swells under the clear lens, dragging
 /// carries the lens across segments with a fluid lag and a live
 /// preview, and releasing springs it shut onto the segment it covers.
 /// A quick tap flies the lens to the tapped segment and settles the
@@ -1419,8 +1427,7 @@ struct FloatingTopCapsule: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    /// Shared morph identity for the per-cell selection glass.
-    @Namespace private var glassNamespace
+    @Environment(\.colorScheme) private var colorScheme
     /// Finger down: the pill is grown into the lens.
     @State private var lensActive = false
     /// Lens centre while the finger is down; nil rests on the selection.
@@ -1446,8 +1453,8 @@ struct FloatingTopCapsule: View {
     private static let inset: CGFloat = 4
     /// The grown lens overflows the capsule on every side, like the
     /// system tab bar's, so its rim and refraction read over the page.
-    private static let lensWidth: CGFloat = 118
-    private static let lensHeight: CGFloat = 58
+    private static let lensWidth: CGFloat = 124
+    private static let lensHeight: CGFloat = 62
 
     private var tabs: [IOSTab] { IOSTab.barItems.map(\.tab) }
     private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
@@ -1535,37 +1542,39 @@ struct FloatingTopCapsule: View {
                      : .spring(response: 0.38, dampingFraction: 0.66)
                         .delay(0.03)
     }
-    /// While dragging the lens trails the finger a touch, then catches
-    /// up — the fluid lag of the system lens, never a rigid follow.
-    /// On release the centre rides the release spring home.
-    private var centerAnimation: Animation {
+    /// Dragging tracks the finger 1:1 — a state-bound spring on the
+    /// centre fought every onChanged and the lens visibly stayed put
+    /// while the selection still switched on release. The magnetic
+    /// pull in `displayedCenter` supplies the fluid feel; springs
+    /// only fly the lens on press and snap it home on release.
+    private var centerAnimation: Animation? {
         if reduceMotion { return .easeOut(duration: 0.15) }
-        return lensActive
-            ? .interactiveSpring(response: 0.24, dampingFraction: 0.84)
-            : releaseSpring
+        if lensActive && maxDragDistance > 2 { return nil }
+        return lensActive ? morphSpring : releaseSpring
     }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             rail
-            // Selection glass lives inside one container so it morphs
-            // between cells; the rail behind it is plain material, never
-            // glass — glass on glass mutes the inner pill.
-            CompatGlassGroup(spacing: 24) {
-                HStack(spacing: 0) {
-                    ForEach(Array(IOSTab.barItems.enumerated()), id: \.element.tab) { index, item in
-                        segment(item, index: index)
-                    }
+            HStack(spacing: 0) {
+                ForEach(Array(IOSTab.barItems.enumerated()), id: \.element.tab) { index, item in
+                    segment(item, index: index)
                 }
-                .padding(Self.inset)
             }
+            .padding(Self.inset)
+            // One lens surface above the labels, positioned by offset:
+            // clear glass over the label is what bends its edges, and
+            // a single surface follows the finger continuously instead
+            // of morphing cell to cell inside a glass container (the
+            // container morph quantized the drag to segment centres
+            // on device — the lens stayed put, release still switched).
+            lens
         }
         .frame(width: capsuleWidth, height: Self.height)
         // State-bound animation outside the glass container: wrapping
         // the tap/drag mutations in withAnimation captures stale state
         // on rapid input and desyncs the morph.
         .animation(settleSpring, value: lensActive)
-        .animation(morphSpring, value: previewIndex)
         .animation(morphSpring, value: selection)
         .animation(centerAnimation, value: effectiveCenter)
         .contentShape(Capsule())
@@ -1586,17 +1595,21 @@ struct FloatingTopCapsule: View {
         }
     }
 
-    /// Outer rail: plain material, NOT glass. Nesting the selection
-    /// glass inside a glass rail mutes the inner pill to a flat overlay
-    /// (verified gotcha, km segmented-controls pattern). Under Reduce
-    /// Transparency the rail turns opaque, which is also the backing
-    /// the inactive cells' `Glass.identity` lacks on its own.
+    /// Outer rail: a faint transparent fill, NOT material and NOT
+    /// glass. The km pattern's material rail blurred the page first,
+    /// leaving the lens nothing sharp to refract — on device the
+    /// pressed lens showed no distortion at all, and a glass rail
+    /// would mute the lens the same way. The fill only lifts the
+    /// labels off busy content; rim and shadow carry the edge.
+    /// Reduce Transparency turns it opaque.
     private var rail: some View {
         Group {
             if reduceTransparency {
                 Capsule().fill(Platform.windowBackgroundColor)
             } else {
-                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(colorScheme == .dark
+                               ? Color.black.opacity(0.22)
+                               : Color.white.opacity(0.22))
             }
         }
         .frame(width: capsuleWidth, height: Self.height)
@@ -1613,74 +1626,64 @@ struct FloatingTopCapsule: View {
         .allowsHitTesting(false)
     }
 
-    /// Selection glass, rendered for EVERY cell at all times: the
-    /// covered cell is native Liquid Glass, the rest are
-    /// `Glass.identity`, sharing one `glassEffectID` so the container
-    /// morphs the pill between cells instead of destroying/recreating
-    /// it. Pressing grows the covered cell's surface into the lens and
-    /// dragging offsets it after the finger — one surface interpolating
-    /// size and position, never an if/else branch swap.
-    @ViewBuilder
-    private func selectionGlass(index: Int) -> some View {
-        let active = index == previewIndex
+    /// The selection pill / pressed lens: one untinted glass surface
+    /// above the labels, grown past the capsule on press and offset
+    /// after the finger while dragging. Hit testing stays on so the
+    /// glass receives the touch its `.interactive()` deformation
+    /// tracks; the container drag gesture still owns the movement.
+    /// No painted fill over the glass and no tint: both flattened the
+    /// refraction on device (milky pill, then red cover).
+    private var lens: some View {
         Capsule()
             .fill(.clear)
-            .frame(width: active ? sliderWidth : Self.segmentWidth,
-                   height: active ? sliderHeight : Self.height - Self.inset * 2)
-            .modifier(SelectionGlassSurface(active: active,
-                                            namespace: glassNamespace,
-                                            id: "topCapsuleSelection"))
-            // No painted fill over the glass: a white gradient here
-            // flattened the refraction into a milky pill on device.
-            // Contrast comes from the accent tint in the glass itself
-            // plus the rim below.
+            .frame(width: sliderWidth, height: sliderHeight)
+            .modifier(LensGlassSurface(lensActive: lensActive))
             .overlay {
                 Capsule().stroke(
                     LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.2),
                                             .white.opacity(0.6)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                     lineWidth: lensActive ? 1.6 : 1.2)
-                    .opacity(active ? 1 : 0)
+                    .allowsHitTesting(false)
             }
-            .shadow(color: .black.opacity(active ? (lensActive ? 0.25 : 0.18) : 0),
+            .shadow(color: .black.opacity(lensActive ? 0.25 : 0.18),
                     radius: lensActive ? 14 : 6,
                     y: lensActive ? 6 : 2)
             // Transform, not frame: the stretch interpolates exactly
             // and never forces layout while the finger is moving.
-            .scaleEffect(x: active ? 1 + lensStretch : 1,
-                         y: active ? 1 - lensStretch * 0.35 : 1)
-            .offset(x: active ? effectiveCenter - segmentCenter(index) : 0)
-            .allowsHitTesting(false)
+            .scaleEffect(x: 1 + lensStretch, y: 1 - lensStretch * 0.35)
+            .offset(x: effectiveCenter - sliderWidth / 2,
+                    y: (Self.height - sliderHeight) / 2)
     }
 
     private func segment(_ item: GlassTabBar.Item, index: Int) -> some View {
         let isPreview = index == previewIndex
-        // Under the lens the covered segment magnifies and takes the
-        // accent colour, as in the system tab bar; the rest recede.
+        // Under the lens the covered segment magnifies, as in the
+        // system tab bar; the rest recede.
         let emphasized = lensActive && isPreview
         return HStack(spacing: 5) {
             Image(systemName: item.icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 14,
+                              weight: isPreview ? .bold : .semibold))
             Text(item.title)
                 .font(.system(size: 15,
-                              weight: isPreview ? .semibold : .medium))
+                              weight: isPreview ? .bold : .medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(isPreview ? AnyShapeStyle(Theme.accent)
-                         : AnyShapeStyle(.secondary))
+        // No accent colour anywhere: red glass plus red text washed
+        // the selected title out. Full-strength primary against
+        // secondary carries the selection, readable through the lens.
+        .foregroundStyle(isPreview ? AnyShapeStyle(Color.primary)
+                         : AnyShapeStyle(Color.secondary))
         .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
-        // Scale the label only; the glass surface behind it interpolates
-        // its own size, so it is attached after the scale.
         .scaleEffect(reduceMotion ? 1
                      : emphasized ? 1.18
                      : lensActive ? 0.94 : 1)
         .opacity(lensActive && !isPreview ? 0.75 : 1)
-        // The label's own staggered spring, attached before the glass
-        // background so it governs the label only; the glass keeps the
-        // container-level phase/morph springs.
+        // The label's own staggered spring; the lens above it keeps
+        // the container-level phase/centre animations.
         .animation(labelSpring, value: lensActive)
         .animation(labelSpring, value: previewIndex)
-        .background { selectionGlass(index: index) }
         .accessibilityHidden(true)
     }
 
