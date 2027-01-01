@@ -173,45 +173,120 @@ struct LibraryAvatarStack_Previews: PreviewProvider {
 }
 
 #if os(iOS)
-/// Interactive pull-down player preview mirroring the real sheet spec:
-/// full-width 1:1 finger tracking, top corners rounding in, static page
-/// behind, small pull springs back, past the threshold it slides down
-/// into the bottom capsule, tapping the capsule raises it again.
-/// Defaults match production (threshold 110pt, corner 38 over 60pt,
-/// morph spring 0.45/1.0, rebound 0.38/1.0); drag the sliders under the
-/// phone frame to retune live, then copy the values back into
-/// IOSMainWindow / NowPlayingPresentationMetrics.
+/// Interactive pull-down player preview mirroring the staged
+/// close/open choreography (jianhui 2027-01-01): the whole
+/// window first moves down 1/5 then 1/3 with no shrink (title/
+/// artist rides it), vertical shrink starts at 1/3 down, the
+/// horizontal shrink follows ~0.2s later, the top edge reaches
+/// the capsule first while the bottom edge contracts slowly
+/// over the last stretch, and the cover sinks to the very
+/// bottom before returning into the capsule cover. Opening
+/// retraces the same path. Defaults match production
+/// (CoverZoomMotion phase constants, threshold 110pt, corner
+/// 38, spring 0.45/1.0); drag the sliders to retune live.
 private struct PlayerPullDownPreviewHost: View {
     @State private var presented = true
-    @State private var dragOffset: CGFloat = 0
+    /// Close progress q: 0 full screen, 1 capsule.
+    @State private var q: CGFloat = 0
+    @State private var dragStartQ: CGFloat = 0
     @State private var threshold: Double = 110
     @State private var cornerRadius: Double = 38
+    @State private var verticalStart: Double = 1.0 / 3.0
+    @State private var horizontalDelay: Double = 0.25
+    @State private var topArrives: Double = 0.85
     @State private var springResponse: Double = 0.45
     @State private var damping: Double = 1.0
 
-    private let phoneHeight: CGFloat = 700
+    private let phone = CGSize(width: 390, height: 700)
+    // Fake layout frames, mirroring the real anchors.
+    private var capsuleFrame: CGRect {
+        CGRect(x: 16, y: phone.height - 18 - 58, width: phone.width - 32, height: 58)
+    }
+    private var capsuleCover: CGRect {
+        CGRect(x: capsuleFrame.minX + 12, y: capsuleFrame.midY - 20, width: 40, height: 40)
+    }
+    private var pageCover: CGRect {
+        CGRect(x: phone.width / 2 - 150, y: 43, width: 300, height: 300)
+    }
 
-    private var radius: CGFloat {
-        CGFloat(cornerRadius) * min(1, max(0, dragOffset) / 60)
+    private func smooth(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+        let t = min(1, max(0, (q - a) / (b - a)))
+        return t * t * (3 - 2 * t)
+    }
+    private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+        a + (b - a) * t
+    }
+
+    /// Same staged geometry as CoverZoomMotion.capsuleGeometry.
+    private var staged: (scale: CGFloat, offset: CGSize, visible: CGRect, radius: CGFloat) {
+        let vStart = CGFloat(verticalStart)
+        let hStart = vStart + CGFloat(horizontalDelay)
+        let topQ = CGFloat(topArrives)
+        let downY = phone.height * min(q, vStart)
+        let topEdge = q <= vStart
+            ? downY
+            : lerp(phone.height * vStart, capsuleFrame.minY, smooth(vStart, topQ))
+        let bottomEdge = q <= vStart
+            ? phone.height + downY
+            : lerp(phone.height * (1 + vStart), capsuleFrame.maxY,
+                   pow(smooth(vStart, 1), 1.6))
+        let hT = smooth(hStart, 1)
+        let visible = CGRect(
+            x: lerp(0, capsuleFrame.minX, hT), y: topEdge,
+            width: max(1, lerp(phone.width, capsuleFrame.maxX, hT)
+                       - lerp(0, capsuleFrame.minX, hT)),
+            height: max(1, bottomEdge - topEdge))
+        let startScale = capsuleCover.width / pageCover.width
+        let scale = exp(lerp(0, log(startScale), smooth(vStart, 1)))
+        let bottomMostY = phone.height - capsuleCover.height / 2 - 6
+        let coverY: CGFloat
+        if q <= vStart {
+            coverY = pageCover.midY + downY
+        } else if q <= topQ {
+            coverY = lerp(pageCover.midY + phone.height * vStart,
+                          bottomMostY, smooth(vStart, topQ))
+        } else {
+            coverY = lerp(bottomMostY, capsuleCover.midY, smooth(topQ, 1))
+        }
+        let coverCenter = CGPoint(
+            x: lerp(pageCover.midX, capsuleCover.midX, hT), y: coverY)
+        let center = CGPoint(x: phone.width / 2, y: phone.height / 2)
+        let offset = CGSize(
+            width: coverCenter.x - center.x - scale * (pageCover.midX - center.x),
+            height: coverCenter.y - center.y - scale * (pageCover.midY - center.y))
+        let sheetRadius = CGFloat(cornerRadius) * min(1, phone.height * q / 60)
+        let radius = lerp(sheetRadius, 29, hT)
+        return (scale, offset, visible, radius)
+    }
+
+    private var phaseText: String {
+        switch q {
+        case ..<0.2: return "整窗口下移（未到 1/5）"
+        case ..<(1.0 / 3.0): return "整窗口下移 1/5 → 1/3，歌名跟随"
+        case ..<(CGFloat(verticalStart) + CGFloat(horizontalDelay)):
+            return "纵向缩小中，横向未开始"
+        case ..<CGFloat(topArrives): return "横向缩小加入，封面沉向底部"
+        case ..<1: return "顶端已到胶囊，底端缓慢收缩，封面回胶囊"
+        default: return "已收进胶囊"
+        }
     }
 
     var body: some View {
         VStack(spacing: 10) {
-            phone
-                .frame(width: 390, height: phoneHeight)
+            phoneView
+                .frame(width: phone.width, height: phone.height)
                 .clipShape(RoundedRectangle(cornerRadius: 36))
                 .overlay(
                     RoundedRectangle(cornerRadius: 36)
                         .stroke(.primary.opacity(0.25), lineWidth: 1))
             panel
-                .frame(width: 390)
+                .frame(width: phone.width)
         }
         .padding(12)
     }
 
-    private var phone: some View {
+    private var phoneView: some View {
         ZStack(alignment: .bottom) {
-            // Static browsing page revealed behind the sheet.
             PreviewBackdrop {
                 VStack {
                     Text("推荐").font(.largeTitle.bold())
@@ -226,17 +301,15 @@ private struct PlayerPullDownPreviewHost: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 18)
             if presented {
+                let g = staged
                 fakePlayer
-                    .offset(y: dragOffset)
+                    .clipShape(PreviewVisibleRect(
+                        visible: g.visible, scale: g.scale,
+                        offset: g.offset, phone: phone,
+                        radius: g.radius / g.scale))
+                    .scaleEffect(g.scale)
+                    .offset(g.offset)
                     .gesture(pullGesture)
-            }
-            if presented, dragOffset > 0 {
-                // Threshold marker: release below this line dismisses.
-                Rectangle()
-                    .fill(dragOffset > CGFloat(threshold) ? Color.red : Color.white.opacity(0.7))
-                    .frame(height: 2)
-                    .offset(y: -phoneHeight + CGFloat(threshold))
-                    .allowsHitTesting(false)
             }
         }
     }
@@ -296,54 +369,57 @@ private struct PlayerPullDownPreviewHost: View {
                 Image(systemName: "forward.fill").font(.title)
             }
             Spacer()
-            Text(dragOffset > CGFloat(threshold) ? "松手收进胶囊" : "下拉播放页试试")
+            Text(phaseText)
                 .font(.footnote).foregroundStyle(.white.opacity(0.7))
                 .padding(.bottom, 26)
         }
         .foregroundStyle(.white)
-        .frame(width: 390, height: phoneHeight)
+        .frame(width: phone.width, height: phone.height)
         .background(
             LinearGradient(colors: [.orange, .red.opacity(0.85), .purple.opacity(0.9)],
                            startPoint: .top, endPoint: .bottom))
-        .clipShape(RoundedRectangle(cornerRadius: radius))
     }
 
     private var pullGesture: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                // 1:1 tracking downward, rubber-band a third upward.
+                // Finger travel maps 1:1 onto the down-move:
+                // q = dy / height, exactly like production.
+                if dragStartQ == 0, q == 0 { dragStartQ = 0 }
                 let dy = value.translation.height
-                dragOffset = dy >= 0 ? dy : dy * 0.3
+                q = min(1, max(0, dragStartQ + (dy >= 0 ? dy : dy * 0.3) / phone.height))
             }
             .onEnded { value in
+                let travel = q * phone.height
                 let predicted = value.predictedEndTranslation.height
-                if dragOffset > CGFloat(threshold) || predicted > CGFloat(threshold) * 1.73 {
+                if travel > CGFloat(threshold) || predicted > 190 {
                     close()
                 } else {
                     withAnimation(.spring(response: springResponse * 0.85,
                                           dampingFraction: damping)) {
-                        dragOffset = 0
+                        q = 0
                     }
                 }
+                dragStartQ = 0
             }
     }
 
     private func close() {
         withAnimation(.spring(response: springResponse, dampingFraction: damping)) {
-            dragOffset = phoneHeight
+            q = 1
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + springResponse + 0.15) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + springResponse + 0.3) {
             presented = false
-            dragOffset = 0
+            q = 0
         }
     }
 
     private func open() {
         guard !presented else { return }
-        dragOffset = phoneHeight
+        q = 1
         presented = true
         withAnimation(.spring(response: springResponse, dampingFraction: damping)) {
-            dragOffset = 0
+            q = 0
         }
     }
 
@@ -351,14 +427,20 @@ private struct PlayerPullDownPreviewHost: View {
         VStack(spacing: 6) {
             sliderRow("阈值", value: $threshold, range: 40...260, unit: "pt")
             sliderRow("圆角", value: $cornerRadius, range: 0...60, unit: "pt")
+            sliderRow("纵向开始", value: $verticalStart, range: 0.15...0.5, unit: "")
+            sliderRow("横向延迟", value: $horizontalDelay, range: 0...0.4, unit: "")
+            sliderRow("顶端先到", value: $topArrives, range: 0.65...0.95, unit: "")
             sliderRow("弹簧响应", value: $springResponse, range: 0.2...0.9, unit: "s")
             sliderRow("阻尼", value: $damping, range: 0.6...1.0, unit: "")
             HStack {
-                Text("下拉 \(Int(max(0, dragOffset)))pt")
+                Text("q \(String(format: "%.2f", q)) · \(phaseText)")
                     .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer()
                 Button("恢复真机参数") {
                     threshold = 110; cornerRadius = 38
+                    verticalStart = 1.0 / 3.0; horizontalDelay = 0.25
+                    topArrives = 0.85
                     springResponse = 0.45; damping = 1.0
                 }
                 .font(.caption)
@@ -371,19 +453,40 @@ private struct PlayerPullDownPreviewHost: View {
         HStack(spacing: 10) {
             Text(title).font(.caption).frame(width: 56, alignment: .leading)
             Slider(value: value, in: range)
-            Text(unit == "s" || unit.isEmpty
-                 ? String(format: "%.2f%@", value.wrappedValue, unit)
-                 : "\(Int(value.wrappedValue))\(unit)")
+            Text(unit == "pt"
+                 ? "\(Int(value.wrappedValue))pt"
+                 : String(format: "%.2f%@", value.wrappedValue, unit))
                 .font(.caption.monospacedDigit())
                 .frame(width: 52, alignment: .trailing)
         }
     }
 }
 
+/// Visible-window clip in the player's untransformed coords:
+/// inverts scale/offset on the staged visible rect, like the
+/// production mask.
+private struct PreviewVisibleRect: Shape {
+    var visible: CGRect
+    var scale: CGFloat
+    var offset: CGSize
+    var phone: CGSize
+    var radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: phone.width / 2, y: phone.height / 2)
+        let mask = CGRect(
+            x: center.x + (visible.minX - center.x - offset.width) / scale,
+            y: center.y + (visible.minY - center.y - offset.height) / scale,
+            width: visible.width / scale,
+            height: visible.height / scale)
+        return Path(roundedRect: mask, cornerRadius: radius)
+    }
+}
+
 struct PlayerPullDown_Previews: PreviewProvider {
     static var previews: some View {
         PlayerPullDownPreviewHost()
-            .previewLayout(.fixed(width: 414, height: 920))
+            .previewLayout(.fixed(width: 414, height: 1010))
             .previewDisplayName("播放页下滑 · 参数实时调")
     }
 }

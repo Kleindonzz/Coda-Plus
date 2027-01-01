@@ -442,6 +442,23 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
 
     private static let dragCornerRadius: CGFloat = 38
 
+    // Staged close/open choreography (jianhui 2027-01-01), in
+    // close-progress q = 1 - progress (0 full screen, 1 capsule).
+    // The window first translates down 1/5, then 1/3 of its
+    // height with no shrink — title/artist (or the lyric line)
+    // rides the whole window down. Only at 1/3 down does the
+    // vertical shrink start; the horizontal shrink follows
+    // ~0.2s later (0.25 of progress at the fixed spring). The
+    // window's top edge reaches the capsule first, the bottom
+    // edge contracts slowly over the last stretch (~0.2s). The
+    // cover scales from its page frame to the capsule cover,
+    // sinking to the very bottom of the page first, then
+    // returning up into the capsule. Opening retraces q in
+    // reverse, so every delay mirrors.
+    private static let verticalShrinkStartQ: CGFloat = 1.0 / 3.0
+    private static let horizontalDelayQ: CGFloat = 0.25
+    private static let topArrivesQ: CGFloat = 0.85
+
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
     init(surface: UIView, requestDismiss: @escaping () -> Void) {
@@ -832,10 +849,15 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             ?? stagedGeometry(of: surface, progress: progress)
     }
 
-    /// Capsule -> cover/title -> full page interpolation, or
-    /// nil when any real frame is missing (first ever open
-    /// before the page cover was reported): the caller falls
-    /// back to the full-width sheet rise, controls still fade.
+    /// Staged whole-page-to-capsule interpolation (see the
+    /// phase constants above), or nil when any real frame is
+    /// missing (first ever open before the page cover was
+    /// reported): the caller falls back to the full-width
+    /// sheet rise, controls still fade. The visible window
+    /// (mask) shrinks vertically first and horizontally after
+    /// the delay; the page content scales uniformly so the
+    /// cover lands square on the capsule cover instead of
+    /// being squashed by the window's non-uniform shrink.
     private func capsuleGeometry(of surface: UIView, progress: CGFloat) -> Geometry? {
         guard let window = surface.window,
               let capsule = NowPlayingZoomSource.source(within: window.bounds),
@@ -845,29 +867,72 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
               capsule.frame.width > 1, capsule.frame.height > 1
         else { return nil }
         let bounds = surface.bounds
-        let p = min(1, max(0, progress))
-        let eased = p * p * (3 - 2 * p)
-        func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
-        // Scale so the page cover matches the capsule cover at
-        // progress 0; geometric interpolation so the cover
-        // grows evenly instead of rushing the last stretch.
+        let q = min(1, max(0, 1 - progress))
+        let vStart = Self.verticalShrinkStartQ
+        let hStart = vStart + Self.horizontalDelayQ
+        let topQ = Self.topArrivesQ
+        func seg(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+            Self.smoothstep(a, b, q)
+        }
+        func lerp(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat {
+            a + (b - a) * t
+        }
+
+        // Phase 1: whole window down 1/5, then 1/3, no shrink.
+        // Dragging maps finger travel 1:1 onto this (q = dy / H),
+        // so the title/artist or lyric line follows the window.
+        let downY = bounds.height * min(q, vStart)
+
+        // Visible window edges. Top: rides down with the window,
+        // then travels to the capsule top and arrives first.
+        // Bottom: pushed below the screen by the down-move, then
+        // contracts slowly (delayed ease) into the capsule
+        // bottom over the final stretch.
+        let topEdge = q <= vStart
+            ? downY
+            : lerp(bounds.height * vStart, capsule.frame.minY, seg(vStart, topQ))
+        let bottomT = seg(vStart, 1)
+        let bottomEdge = q <= vStart
+            ? bounds.height + downY
+            : lerp(bounds.height * (1 + vStart), capsule.frame.maxY,
+                   pow(bottomT, 1.6))
+        // Horizontal shrink starts ~0.2s after the vertical.
+        let hT = seg(hStart, 1)
+        let leftEdge = lerp(bounds.minX, capsule.frame.minX, hT)
+        let rightEdge = lerp(bounds.maxX, capsule.frame.maxX, hT)
+        let visible = CGRect(x: leftEdge, y: topEdge,
+                             width: max(1, rightEdge - leftEdge),
+                             height: max(1, bottomEdge - topEdge))
+
+        // Content scale: untouched until the vertical shrink,
+        // then geometric to the capsule-cover scale so the
+        // cover grows/shrinks evenly.
         let startScale = min(0.5, max(0.04, capsuleCover.width / pageCover.width))
-        let scale = exp(lerp(log(startScale), 0))
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        // Cover centre travels capsule cover -> page cover; the
-        // title/artist under the cover rides the same transform.
+        let scaleT = seg(vStart, 1)
+        let scale = exp(lerp(0, log(startScale), scaleT))
+
+        // Cover centre: down with the window first; then sinks
+        // to the very bottom of the page (bottom-most point,
+        // reached as the top edge arrives at the capsule), and
+        // only then returns up into the capsule cover. Sideways
+        // it waits for the horizontal phase.
+        let bottomMostY = bounds.maxY - capsuleCover.height / 2 - 6
+        let coverY: CGFloat
+        if q <= vStart {
+            coverY = pageCover.midY + downY
+        } else if q <= topQ {
+            coverY = lerp(pageCover.midY + bounds.height * vStart,
+                          bottomMostY, seg(vStart, topQ))
+        } else {
+            coverY = lerp(bottomMostY, capsuleCover.midY, seg(topQ, 1))
+        }
         let coverCenter = CGPoint(
-            x: lerp(capsuleCover.midX, pageCover.midX),
-            y: lerp(capsuleCover.midY, pageCover.midY))
+            x: lerp(pageCover.midX, capsuleCover.midX, hT),
+            y: coverY)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let translation = CGPoint(
             x: coverCenter.x - center.x - scale * (pageCover.midX - center.x),
             y: coverCenter.y - center.y - scale * (pageCover.midY - center.y))
-        // Visible window grows capsule frame -> full bounds.
-        let visible = CGRect(
-            x: lerp(capsule.frame.minX, bounds.minX),
-            y: lerp(capsule.frame.minY, bounds.minY),
-            width: lerp(capsule.frame.width, bounds.width),
-            height: lerp(capsule.frame.height, bounds.height))
         // Mask lives in untransformed bounds: invert the
         // transform (about the centre) on the visible rect.
         let maskFrame = CGRect(
@@ -875,12 +940,18 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             y: center.y + (visible.minY - center.y - translation.y) / scale,
             width: visible.width / scale,
             height: visible.height / scale)
+        // Corners round in over the first 60pt of travel, hold
+        // the sheet radius through the shrink, then settle to
+        // the capsule radius with the horizontal phase.
+        let sheetRadius = Self.dragCornerRadius
+            * min(1, bounds.height * q / 60)
+        let radius = lerp(sheetRadius, capsule.cornerRadius, hT)
         return Geometry(
             transform: CGAffineTransform(scaleX: scale, y: scale)
                 .concatenating(CGAffineTransform(
                     translationX: translation.x, y: translation.y)),
             maskFrame: maskFrame,
-            cornerRadius: lerp(capsule.cornerRadius, 0) / scale)
+            cornerRadius: radius / scale)
     }
 
     private static func lerpGeometry(_ a: Geometry, _ b: Geometry, _ q: CGFloat) -> Geometry {
@@ -1101,12 +1172,19 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 let scale = max(0.5, captured.transform.a)
                 dragMode = .page(base: captured.transform.ty / scale)
             } else {
+                // At rest: the pull drives the staged morph
+                // itself (finger travel maps 1:1 onto the
+                // window's down-move, then the shrink phases),
+                // so releasing past the threshold continues the
+                // exact same path into the capsule.
                 animator?.stopAnimation(true)
                 animator = nil
-                dragMode = .page(base: 0)
                 if !reduceMotion {
                     installMask(on: surface, geometry: .expanded(surface.bounds))
                 }
+                dragMode = .progress(start: 1, geometry: .expanded(surface.bounds))
+                dragProgress = 1
+                morphProgress = 1
             }
         case .changed:
             let delta = translation - dragStart
@@ -1122,8 +1200,12 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 dragProgress = min(1, max(0, start - delta / progressTravel(of: surface)))
                 morphProgress = dragProgress
                 updateControlsOpacity(progress: dragProgress)
-                apply(progressDragGeometry(of: surface, progress: dragProgress,
-                                           start: start, from: geometry), to: surface)
+                if reduceMotion {
+                    surface.alpha = dragProgress
+                } else {
+                    apply(progressDragGeometry(of: surface, progress: dragProgress,
+                                               start: start, from: geometry), to: surface)
+                }
             }
         case .ended, .cancelled, .failed:
             let delta = translation - dragStart
@@ -1145,11 +1227,23 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             case .progress(let start, let geometry):
                 // Predicted progress only decides dismiss vs
                 // reopen; the spring itself is fixed from rest.
+                // From rest the same 110pt / predicted-190pt
+                // threshold decides; grabbed mid-close, releasing
+                // below 0.55 progress continues into the capsule.
+                let travel = (1 - dragProgress) * progressTravel(of: surface)
                 let predicted = dragProgress
                     - velocity / progressTravel(of: surface) * 0.25
-                if pan.state == .ended, dragProgress < 0.55 || predicted < 0.5 {
+                if pan.state == .ended,
+                   dragProgress < 0.55 || predicted < 0.5
+                    || NowPlayingPresentationMetrics.shouldDismiss(
+                        translation: travel,
+                        predictedTranslation: travel + velocity * 0.25) {
                     pendingCloseProgress = dragProgress
                     requestDismiss()
+                } else if reduceMotion {
+                    run(UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) {
+                        surface.alpha = 1
+                    }) { _ in self.settleOpen() }
                 } else {
                     startMorph(from: dragProgress, target: 1,
                                fromGeometry: progressDragGeometry(
