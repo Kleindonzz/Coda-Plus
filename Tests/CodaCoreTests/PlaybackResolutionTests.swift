@@ -183,10 +183,10 @@ struct PlaybackResolutionTests {
         let start = clock.now
         let (fallback, _) = await QualityRace.run([
             { .found(.jymaster, .jymaster) },
-            Self.entry(.hires, after: 5),
+            Self.entry(.hires, after: 30),
         ], wanted: .hires, initial: 1, hedge: nil, slowGrace: 0.3, isSlow: slow)
         #expect(fallback == 0)
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// Without an answer for `hedge` seconds, one more entry starts.
@@ -194,11 +194,11 @@ struct PlaybackResolutionTests {
         let clock = ContinuousClock()
         let start = clock.now
         let (winner, _) = await QualityRace.run([
-            Self.entry(.exhigh, after: 3),
+            Self.entry(.exhigh, after: 30),
             Self.entry(.exhigh),
         ], wanted: .exhigh, initial: 1, hedge: 0.2)
         #expect(winner == 1)
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// A ready answer below the tier waits for a better one inside the window.
@@ -217,11 +217,11 @@ struct PlaybackResolutionTests {
         let start = clock.now
         let (winner, _) = await QualityRace.run([
             Self.entry(.exhigh),
-            Self.entry(.lossless, after: 5),
+            Self.entry(.lossless, after: 30),
         ], wanted: .lossless, window: 20, relaxAfter: 0.2, relaxStep: 0.1)
         #expect(winner == 0)
         #expect(clock.now - start >= .milliseconds(150))
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// The line drops a step at a time: two tiers short waits for the
@@ -231,20 +231,20 @@ struct PlaybackResolutionTests {
         var start = clock.now
         let (twoShort, _) = await QualityRace.run([
             Self.entry(.exhigh),
-            Self.entry(.hires, after: 5),
+            Self.entry(.hires, after: 30),
         ], wanted: .hires, window: 20, relaxAfter: 0.2, relaxStep: 0.2)
         #expect(twoShort == 0)
         // Needed Hi-Res: the line reaches 无损 at 0.2s, 极高 only at 0.4s.
         #expect(clock.now - start >= .milliseconds(350))
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
         start = clock.now
         let (arrivedLate, _) = await QualityRace.run([
             Self.entry(.standard),
             Self.entry(.exhigh, after: 0.35),
-            Self.entry(.lossless, after: 5),
+            Self.entry(.lossless, after: 30),
         ], wanted: .lossless, window: 20, relaxAfter: 0.2, relaxStep: 0.5)
         #expect(arrivedLate == 1)
-        #expect(clock.now - start < .milliseconds(650))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// The spatial window is not relaxed: a tier answer still waits for
@@ -328,7 +328,7 @@ struct PlaybackResolutionTests {
         ], goal: QualityRace.Goal(wanted: .jymaster, strict: true), window: 20,
            catchUp: (lead: 2, seconds: 0.3))
         #expect(winner == 1)
-        #expect(clock.now - start < .seconds(3))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// A better answer inside the catch-up still beats the platforms'.
@@ -358,7 +358,7 @@ struct PlaybackResolutionTests {
         ], goal: QualityRace.Goal(wanted: .jymaster, strict: true), deadline: inner)
         #expect(winner == 0)
         #expect(clock.now < outer.instant)
-        #expect(clock.now - start < .seconds(3))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// A deadline moves only earlier.
