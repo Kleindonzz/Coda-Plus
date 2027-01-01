@@ -58,8 +58,13 @@ struct SettingsView: View {
             FrostedBackdropStore.shared.captureNested()
             pushedPage = page
         }
-        .navigationDestination(item: $pushedPage) { page in
-            SettingsPageView(page: page)
+        // isPresented, not item: the deployment target is iOS 16, where
+        // navigationDestination(item:) does not exist yet.
+        .navigationDestination(isPresented: Binding(
+            get: { pushedPage != nil },
+            set: { if !$0 { pushedPage = nil } }
+        )) {
+            SettingsPageView(page: pushedPage ?? .general)
         }
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
     }
