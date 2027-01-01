@@ -268,6 +268,7 @@ struct ArtistDetailView: View {
         }
         .buttonStyle(.interactiveCard)
         .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
+        .coverLongPressMenu(context: .album(id: album.id, name: album.name))
     }
 
     private func toggleFollow() {
@@ -344,6 +345,7 @@ struct ArtistSectionView: View {
                                                   title: album.name, subtitle: album.publishYear)
                                 }.buttonStyle(.interactiveCard)
                                 .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
+                                .coverLongPressMenu(context: .album(id: album.id, name: album.name))
                             }
                         }
                     }.padding(.horizontal, Theme.Layout.contentInset)

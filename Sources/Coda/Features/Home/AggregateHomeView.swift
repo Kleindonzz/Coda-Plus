@@ -277,15 +277,85 @@ extension View {
                                  isCurrent: @escaping (PlayerService) -> Bool,
                                  play: @escaping () -> Void) -> some View {
         #if os(iOS)
-        overlay {
-            GeometryReader { geometry in
-                HomeCoverPlayButton(title: title, isCurrent: isCurrent, play: play)
-                    .position(x: geometry.size.width - 30, y: geometry.size.width - 30)
-            }
-        }
+        modifier(CoverPlayButtonOverlay(title: title, isCurrent: isCurrent, play: play))
         #else
         self
         #endif
+    }
+
+    /// Long-press menu for a playlist/album cover: play it, or open it.
+    /// Recommend/explore cover cards carried no context menu at all, so
+    /// long-pressing them did nothing; cards that already have their
+    /// own menu (library rename/delete, search versions) keep theirs
+    /// and do not use this.
+    func coverLongPressMenu(context: PlayContext) -> some View {
+        modifier(CoverLongPressMenu(context: context))
+    }
+}
+
+#if os(iOS)
+/// The cover play button, overlaid on the cover's bottom-trailing
+/// corner. The card width is measured in the background and the
+/// overlay itself is only the button: the previous full-card
+/// GeometryReader overlay absorbed touches across the whole card,
+/// which swallowed the long-press context menu (and fought the
+/// card's own tap) everywhere the button was added.
+private struct CoverPlayButtonOverlay: ViewModifier {
+    let title: String
+    let isCurrent: (PlayerService) -> Bool
+    let play: () -> Void
+    @State private var cardWidth: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                GeometryReader { geometry in
+                    Color.clear
+                        .preference(key: CoverCardWidthKey.self,
+                                    value: geometry.size.width)
+                }
+                .allowsHitTesting(false)
+            }
+            .onPreferenceChange(CoverCardWidthKey.self) { cardWidth = $0 }
+            .overlay(alignment: .topTrailing) {
+                // Cover is square and as wide as the card; the button's
+                // 44pt hit area centres 30pt from the cover's corner.
+                HomeCoverPlayButton(title: title, isCurrent: isCurrent, play: play)
+                    .padding(.top, max(cardWidth - 52, 0))
+                    .padding(.trailing, 8)
+                    .opacity(cardWidth > 0 ? 1 : 0)
+            }
+    }
+}
+
+private struct CoverCardWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+#endif
+
+private struct CoverLongPressMenu: ViewModifier {
+    let context: PlayContext
+    @Environment(\.openDestination) private var openDestination
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            Button {
+                PlayerService.shared.play(context: context)
+            } label: { Label("播放", systemImage: "play") }
+            Button {
+                switch context.kind {
+                case .album: openDestination(.album(context.id))
+                case .artist: openDestination(.artist(context.id))
+                default: openDestination(.playlist(context.id))
+                }
+            } label: {
+                Label(context.kind == .album ? "打开专辑" : "打开歌单",
+                      systemImage: "music.note.list")
+            }
+        }
     }
 }
 
@@ -465,6 +535,7 @@ private struct AggregateSectionView: View, Equatable {
                 }
                 .buttonStyle(.interactiveCard)
                 .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
+                .coverLongPressMenu(context: .playlist(id: playlist.id, name: playlist.name))
             }
         }
     }
@@ -482,6 +553,7 @@ private struct AggregateSectionView: View, Equatable {
                 }
                 .buttonStyle(.interactiveCard)
                 .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
+                .coverLongPressMenu(context: .album(id: album.id, name: album.name))
             }
         }
     }
@@ -658,6 +730,7 @@ struct AggregatePageView: View {
                 }
                 .buttonStyle(.cardPress)
                 .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
+                .coverLongPressMenu(context: .album(id: album.id, name: album.name))
             }
         case .artists:
             ForEach(home?.artists ?? []) { artist in
@@ -671,6 +744,7 @@ struct AggregatePageView: View {
                 }
                 .buttonStyle(.cardPress)
                 .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
+                .coverLongPressMenu(context: .playlist(id: playlist.id, name: playlist.name))
             }
         case .daily, .liked:
             EmptyView()

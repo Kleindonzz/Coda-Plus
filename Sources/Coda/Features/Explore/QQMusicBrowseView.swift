@@ -47,6 +47,7 @@ struct QQMusicBrowseView: View {
                             }
                             .buttonStyle(.interactiveCard)
                             .homeCoverPlayButton(context: .playlist(id: item.id, name: item.name), title: item.name)
+                            .coverLongPressMenu(context: .playlist(id: item.id, name: item.name))
                         }
                     }
                 }

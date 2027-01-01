@@ -91,6 +91,7 @@ struct PlatformPlaylistsView: View {
                             }
                             .buttonStyle(.interactiveCard)
                             .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
+                            .coverLongPressMenu(context: .playlist(id: playlist.id, name: playlist.name))
                         }
                     }
                     .padding(.horizontal, Theme.Layout.contentInset)
@@ -698,6 +699,7 @@ struct AggregateLibrarySections: View {
                 }
                 .buttonStyle(.interactiveCard)
                 .homeCoverPlayButton(context: .album(id: album.shown.id, name: album.shown.name), title: album.shown.name)
+                .coverLongPressMenu(context: .album(id: album.shown.id, name: album.shown.name))
             }
         }
         .accessibilityElement(children: .contain)

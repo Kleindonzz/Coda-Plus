@@ -1282,7 +1282,17 @@ private struct SearchResultsView: View {
             }
             .buttonStyle(.cardPress)
             .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
-            .contextMenu { versionMenu(aggregate.versions.albums[album.id]) { .album($0.id) } }
+            .contextMenu {
+                // Play/open first: the version menu alone is empty for
+                // single-platform albums, so long-press showed nothing.
+                Button {
+                    PlayerService.shared.play(context: .album(id: album.id, name: album.name))
+                } label: { Label("播放", systemImage: "play") }
+                Button { openDestination(.album(album.id)) } label: {
+                    Label("打开专辑", systemImage: "music.note.list")
+                }
+                versionMenu(aggregate.versions.albums[album.id]) { .album($0.id) }
+            }
         }
     }
 
@@ -1293,6 +1303,7 @@ private struct SearchResultsView: View {
             }
             .buttonStyle(.cardPress)
             .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
+            .coverLongPressMenu(context: .playlist(id: playlist.id, name: playlist.name))
         }
     }
 
