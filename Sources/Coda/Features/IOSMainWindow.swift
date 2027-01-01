@@ -448,6 +448,10 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private var anchorControls: UIImageView?
     private var anchorCoverURL: URL?
     private var morphActive = false
+    /// Anchor progress while finger-dragging (page or progress
+    /// mode), so the cover shrinks toward the capsule slot
+    /// continuously from the first pull, not only after release.
+    private var dragAnchorProgress: CGFloat?
 
     private static let dragCornerRadius: CGFloat = 38
     /// Scheme 1 staged geometry: progress 1...0.4 is the sheet
@@ -594,10 +598,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         } else if let releasedProgress {
             start = releasedProgress
         } else {
-            let slide = max(1, surface.bounds.height * 0.52)
-            start = min(1, max(Self.slidePhaseEnd,
-                1 - (1 - Self.slidePhaseEnd)
-                    * max(0, surface.transform.ty) / slide))
+            start = Self.dragProgress(distance: surface.transform.ty)
         }
         startMorph(from: start, target: 0) { [weak self] in
             self?.finishClose(fade: false)
@@ -950,6 +951,13 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         )
     }
 
+    /// Pull distance -> morph/anchor progress: a threshold pull
+    /// already carries the cover a visible stretch toward the
+    /// capsule, and release continues from the same progress.
+    private static func dragProgress(distance: CGFloat) -> CGFloat {
+        min(1, max(0.25, 1 - max(0, distance) / 480))
+    }
+
     private func dragGeometry(of surface: UIView, translation: CGFloat) -> Geometry {
         let bounds = surface.bounds
         // Pushed back above the start (reverse push after a pull):
@@ -986,7 +994,11 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         surface.transform = geometry.transform
         mask.frame = geometry.maskFrame
         mask.layer.cornerRadius = geometry.cornerRadius
-        if morphActive { updateAnchor(surface: surface, progress: morphProgress) }
+        if morphActive {
+            updateAnchor(surface: surface, progress: morphProgress)
+        } else if let dragAnchorProgress {
+            updateAnchor(surface: surface, progress: dragAnchorProgress)
+        }
     }
 
     private func removeAnchor() {
@@ -997,16 +1009,19 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         anchorControls?.removeFromSuperview(); anchorControls = nil
     }
 
-    /// Last-phase anchor cross-fade: surface fades out between
-    /// progress 0.5...0.25 while the glass card + cover + title
-    /// + mini controls land exactly on the capsule (reverse on
-    /// open, cover grows out of the capsule slot).
+    /// Full-range anchor: from the first pull the cover (and
+    /// title) continuously shrink and travel into the capsule's
+    /// left cover slot, through release, morph close and the
+    /// reverse open / spring-back. The glass card and mini
+    /// controls join in the last phase; the page itself only
+    /// cross-fades out once the anchor card can carry it.
     private func updateAnchor(surface: UIView, progress: CGFloat) {
         guard let window = surface.window,
               let source = NowPlayingZoomSource.source(within: window.bounds)
         else { return }
         let p = min(1, max(0, progress))
-        let fade = 1 - Self.smoothstep(0.25, 0.5, p)
+        // Anchor fades in over the first stretch of the pull.
+        let fade = 1 - Self.smoothstep(0.8, 1, p)
         if fade <= 0.01 {
             if anchorCard != nil { removeAnchor() }
             if surface.alpha != 1, !isClosing || p > 0.5 { surface.alpha = 1 }
@@ -1016,9 +1031,11 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         guard let card = anchorCard, let cover = anchorCover,
               let title = anchorTitle, let artist = anchorArtist,
               let controls = anchorControls else { return }
-        surface.alpha = 1 - fade
+        // Page stays opaque while pulling; it cross-fades into
+        // the anchor card only in the last phase.
+        surface.alpha = Self.smoothstep(0.3, 0.75, p)
         let capsule = source.frame
-        let q = Self.smoothstep(0, 0.5, p) // 0 capsule, 1 mid-card
+        let q = pow(p, 1.2) // 0 capsule slot, 1 full-screen cover
         func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * q }
         func lerpRect(_ a: CGRect, _ b: CGRect) -> CGRect {
             CGRect(x: lerp(a.minX, b.minX), y: lerp(a.minY, b.minY),
@@ -1029,29 +1046,29 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                              height: window.bounds.height * 0.46)
         card.frame = lerpRect(capsule, midCard)
         card.layer.cornerRadius = lerp(source.cornerRadius, 38)
-        card.alpha = fade
+        card.alpha = fade * (1 - Self.smoothstep(0.45, 0.8, p))
         let coverSize = capsule.height - 14
         let coverEnd = CGRect(x: capsule.minX + 7, y: capsule.minY + 7,
                               width: coverSize, height: coverSize)
-        let coverMid = CGRect(x: midCard.minX + 18, y: midCard.minY + 18,
-                              width: midCard.width * 0.52,
-                              height: midCard.width * 0.52)
-        cover.frame = lerpRect(coverEnd, coverMid)
-        cover.layer.cornerRadius = lerp(8, 14)
+        let coverFull = CGRect(x: 24, y: window.bounds.height * 0.14,
+                               width: window.bounds.width * 0.62,
+                               height: window.bounds.width * 0.62)
+        cover.frame = lerpRect(coverEnd, coverFull)
+        cover.layer.cornerRadius = lerp(8, 16)
         cover.alpha = fade
         let titleEnd = CGRect(x: coverEnd.maxX + 10, y: capsule.minY + 8,
                               width: capsule.width * 0.5, height: 18)
-        let titleMid = CGRect(x: midCard.minX + 18, y: coverMid.maxY + 12,
-                              width: midCard.width - 36, height: 22)
-        title.frame = lerpRect(titleEnd, titleMid)
-        title.font = .systemFont(ofSize: lerp(13.5, 17), weight: .semibold)
+        let titleFull = CGRect(x: 24, y: coverFull.maxY + 16,
+                               width: window.bounds.width - 48, height: 24)
+        title.frame = lerpRect(titleEnd, titleFull)
+        title.font = .systemFont(ofSize: lerp(13.5, 20), weight: .semibold)
         title.alpha = fade
         artist.frame = title.frame.offsetBy(dx: 0, dy: title.frame.height)
-        artist.font = .systemFont(ofSize: lerp(11.5, 14))
+        artist.font = .systemFont(ofSize: lerp(11.5, 16))
         artist.alpha = fade * 0.75
         controls.frame = CGRect(x: capsule.maxX - 76,
                                 y: capsule.midY - 13, width: 64, height: 26)
-        controls.alpha = fade * (1 - q)
+        controls.alpha = fade * (1 - Self.smoothstep(0, 0.35, p))
     }
 
     private func buildAnchor(in window: UIWindow) {
@@ -1181,15 +1198,21 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 if reduceMotion {
                     surface.alpha = 1 - min(1, max(0, distance) / max(1, surface.bounds.height))
                 } else {
+                    // Cover starts shrinking into the capsule
+                    // slot with the pull itself; the same
+                    // progress hands over to the close morph.
+                    dragAnchorProgress = Self.dragProgress(distance: distance)
                     apply(dragGeometry(of: surface, translation: distance), to: surface)
                 }
             case .progress(let start, let geometry):
                 dragProgress = min(1, max(0, start - delta / progressTravel(of: surface)))
                 morphProgress = dragProgress
+                dragAnchorProgress = dragProgress
                 apply(progressDragGeometry(of: surface, progress: dragProgress,
                                            start: start, from: geometry), to: surface)
             }
         case .ended, .cancelled, .failed:
+            dragAnchorProgress = nil
             let delta = translation - dragStart
             let velocity = pan.state == .ended ? pan.velocity(in: surface.window).y : 0
             switch dragMode {
@@ -1201,9 +1224,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 ) {
                     // Hand over the exact staged progress; the
                     // fixed spring continues from rest.
-                    let slide = max(1, surface.bounds.height * 0.52)
-                    pendingCloseProgress = min(1, max(Self.slidePhaseEnd,
-                        1 - (1 - Self.slidePhaseEnd) * distance / slide))
+                    pendingCloseProgress = Self.dragProgress(distance: distance)
                     requestDismiss()
                 } else {
                     springBack(surface)
@@ -1260,7 +1281,28 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 response: 0.38,
                 dampingFraction: 1.0)
         )
-        animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
+        animator.addAnimations {
+            self.apply(.expanded(surface.bounds), to: surface)
+            surface.alpha = 1
+            // Cover/title travel back to full size with the page.
+            if let window = surface.window {
+                let full = CGRect(x: 24, y: window.bounds.height * 0.14,
+                                  width: window.bounds.width * 0.62,
+                                  height: window.bounds.width * 0.62)
+                self.anchorCover?.frame = full
+                self.anchorTitle?.frame = CGRect(
+                    x: 24, y: full.maxY + 16,
+                    width: window.bounds.width - 48, height: 24)
+                self.anchorArtist?.frame = CGRect(
+                    x: 24, y: full.maxY + 40,
+                    width: window.bounds.width - 48, height: 24)
+            }
+            self.anchorCard?.alpha = 0
+            self.anchorCover?.alpha = 0
+            self.anchorTitle?.alpha = 0
+            self.anchorArtist?.alpha = 0
+            self.anchorControls?.alpha = 0
+        }
         run(animator) { position in
             if position == .end { self.settleOpen() }
         }
