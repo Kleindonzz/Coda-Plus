@@ -289,7 +289,7 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
         private var motion: CoverZoomMotion?
         /// Interruption is a first-class transition (scheme 5): the
         /// binding may flip at any point mid-animation and the motion
-        /// reverses from its current progress and velocity instead of
+        /// reverses from its current progress instead of
         /// waiting for the running transition to finish.
         private enum Phase { case idle, presented, closing }
         private var phase: Phase = .idle
@@ -377,7 +377,7 @@ private struct OverFullScreenCover<CoverContent: View>: UIViewControllerRepresen
 
 /// Drives the pre-iOS 18 player surface: grows it out of the mini player,
 /// follows a downward drag from the handle, and shrinks it back into the mini
-/// player with the release velocity. The surface keeps its full-size layout
+/// player with a fixed spring. The surface keeps its full-size layout
 /// throughout; only its transform and a rounded mask change, so the lyrics
 /// and the Metal background are never laid out at in-between sizes.
 ///
@@ -410,10 +410,11 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     private var morphSettled: (() -> Void)?
     private var morphFrom: Geometry?
     private var morphStartProgress: CGFloat = 0
-    private var morphResponse: CGFloat = 0.5
-    private var morphDampingFraction: CGFloat = 0.94
-    /// Normalized release velocity for the next close, set by a dismissing drag.
-    private var pendingCloseVelocity: CGFloat = 0
+    /// Fixed spring for every morph (scheme 3 cancelled: no
+    /// release-velocity inheritance, no speed-picked response).
+    /// Critically damped, so landing never rebounds.
+    private static let morphResponse: CGFloat = 0.45
+    private static let morphDampingFraction: CGFloat = 1.0
     /// Progress a dismissing progress-drag released at, for `close()`.
     private var pendingCloseProgress: CGFloat?
     private var dragStart: CGFloat = 0
@@ -453,7 +454,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     /// slide (full width, 1:1 down), 0.4...0 is the shrink into
     /// the capsule (height first, width in the final third).
     private static let slidePhaseEnd: CGFloat = 0.4
-    private var wasPastDismissThreshold = false
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
@@ -541,7 +541,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         // Upstream feel: the page grows out of the mini-player strip
         // with a soft-start spring (0.5/0.94), opaque from frame one
         // instead of upstream's short fade-in (which ghosted here).
-        startMorph(from: 0, target: 1, velocity: 0) { [weak self] in
+        startMorph(from: 0, target: 1) { [weak self] in
             self?.settleOpen()
         }
     }
@@ -554,8 +554,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         isClosing = true
         pan?.isEnabled = true
         tap?.isEnabled = true
-        let velocity = pendingCloseVelocity
-        pendingCloseVelocity = 0
         let releasedProgress = pendingCloseProgress
         pendingCloseProgress = nil
         // Capture a spring-back's presentation geometry before
@@ -585,34 +583,29 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         closeTarget = collapsedGeometry(of: surface)
         closeCompletion = completion
         closeHandedOff = false
-        // Continue from wherever the page currently is, with its
-        // current velocity: interrupting an open keeps the morph's
-        // progress and velocity (sign flipped by the spring), a
-        // progress-drag release hands over its exact progress, and
-        // a page drag estimates progress from its current scale.
+        // Continue from wherever the page currently is
+        // (scheme 5): interrupting an open keeps the morph's
+        // progress, a progress-drag release hands over its exact
+        // progress, and a page drag estimates progress from its
+        // current scale. The fixed spring starts from rest.
         let start: CGFloat
-        let startVelocity: CGFloat
         if morphLink != nil {
             start = morphProgress
-            startVelocity = morphVelocity
         } else if let releasedProgress {
             start = releasedProgress
-            startVelocity = -velocity
         } else {
             let slide = max(1, surface.bounds.height * 0.52)
             start = min(1, max(Self.slidePhaseEnd,
                 1 - (1 - Self.slidePhaseEnd)
                     * max(0, surface.transform.ty) / slide))
-            startVelocity = -velocity
         }
-        startMorph(from: start, target: 0,
-                   velocity: startVelocity) { [weak self] in
+        startMorph(from: start, target: 0) { [weak self] in
             self?.finishClose(fade: false)
         }
     }
 
     /// Reverses a close in place (capsule tap or binding flip):
-    /// same surface, current progress and velocity, spring target
+    /// same surface and current progress, spring target
     /// flipped to full screen. Any hand-off already in flight is
     /// invalidated by generation so it cannot unmount the surface.
     func reverseToOpen() {
@@ -626,7 +619,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             return
         }
         startMorph(from: morphProgress, target: 1,
-                   velocity: morphVelocity,
                    fromGeometry: currentGeometry(of: surface)) { [weak self] in
             self?.settleOpen()
         }
@@ -738,32 +730,18 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     // MARK: Progress morph
 
     private func startMorph(from start: CGFloat, target: CGFloat,
-                            velocity: CGFloat, fromGeometry: Geometry? = nil,
+                            fromGeometry: Geometry? = nil,
                             settled: @escaping () -> Void) {
         stopMorph()
         animator?.stopAnimation(true)
         animator = nil
         morphProgress = start
         morphTarget = target
-        // Scheme 3 velocity-continuous physics: the release
-        // velocity is inherited in full and also picks the
-        // spring — a slow release settles soft and long, a hard
-        // fling answers short and crisp, so there is no seam
-        // where the finger's motion hands over to the spring.
-        let speed = min(1, abs(velocity) / 3)
-        // Critically damped in both directions: the previous
-        // 0.88-0.98 fractions were underdamped and visibly
-        // rebounded past the capsule / past full screen.
-        // Speed still picks the response, velocity is still
-        // inherited in full, so continuity is unchanged.
-        if target == 1 {
-            morphResponse = 0.52 - 0.14 * speed
-            morphDampingFraction = 1.0
-        } else {
-            morphResponse = 0.5 - 0.14 * speed
-            morphDampingFraction = 1.0
-        }
-        morphVelocity = velocity
+        // Fixed spring from rest in both directions (scheme 3
+        // cancelled): no release-velocity inheritance and no
+        // speed-picked response, critically damped so landing
+        // on the capsule / full screen never rebounds.
+        morphVelocity = 0
         morphActive = true
         morphSettled = settled
         morphLastTime = 0
@@ -794,15 +772,14 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         let dt = morphLastTime == 0 ? 1.0 / 120.0
             : min(1.0 / 30.0, max(0, link.timestamp - morphLastTime))
         morphLastTime = link.timestamp
-        let response = morphResponse
+        let response = Self.morphResponse
         let stiffness = pow(2 * .pi / response, 2)
-        let damping = 4 * .pi * morphDampingFraction / response
+        let damping = 4 * .pi * Self.morphDampingFraction / response
         let accel = -stiffness * (morphProgress - morphTarget) - damping * morphVelocity
         morphVelocity += accel * dt
         morphProgress += morphVelocity * dt
-        // Never overshoot either end: a hard fling's inherited
-        // velocity must not carry progress past the target and
-        // bounce back, even before the spring settles.
+        // Never overshoot either end, even before the spring
+        // settles.
         if morphProgress > 1 { morphProgress = 1; morphVelocity = min(morphVelocity, 0) }
         if morphProgress < 0 { morphProgress = 0; morphVelocity = max(morphVelocity, 0) }
         apply(morphGeometry(of: surface, progress: morphProgress), to: surface)
@@ -983,12 +960,9 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                 maskFrame: bounds,
                 cornerRadius: 0)
         }
-        // Scheme 1: full-width sheet, 1:1 with the finger, no
-        // shrink while dragging; corners round to 38 over the
-        // first 60pt. Scheme 3: near the dismiss threshold the
-        // sheet gains a slight magnetic pull ahead of the
-        // finger, so crossing it feels like a soft snap.
-        let magnet = 16 * Self.smoothstep(70, 130, translation)
+        // Corners round to 38 over the first 60pt; the sheet
+        // tracks the finger 1:1 with no magnetic pull
+        // (scheme 3 cancelled).
         let radius = Self.dragCornerRadius
             * min(1, max(0, translation) / 60)
         // Reference: the card already shrinks while pulling.
@@ -996,7 +970,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         return Geometry(
             transform: CGAffineTransform(scaleX: scale, y: scale)
                 .concatenating(CGAffineTransform(
-                    translationX: 0, y: translation + magnet)),
+                    translationX: 0, y: translation)),
             maskFrame: bounds,
             cornerRadius: radius / scale)
     }
@@ -1162,7 +1136,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         switch pan.state {
         case .began:
             dragStart = translation
-            wasPastDismissThreshold = false
             fadeAnimator?.stopAnimation(true)
             fadeAnimator = nil
             surface.alpha = 1
@@ -1209,17 +1182,6 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                     surface.alpha = 1 - min(1, max(0, distance) / max(1, surface.bounds.height))
                 } else {
                     apply(dragGeometry(of: surface, translation: distance), to: surface)
-                    // Light tick as the pull crosses the dismiss
-                    // threshold, once per crossing (scheme 3).
-                    let past = NowPlayingPresentationMetrics.shouldDismiss(
-                        translation: distance, predictedTranslation: distance)
-                    if past != wasPastDismissThreshold {
-                        wasPastDismissThreshold = past
-                        if past {
-                            UIImpactFeedbackGenerator(style: .light)
-                                .impactOccurred(intensity: 0.6)
-                        }
-                    }
                 }
             case .progress(let start, let geometry):
                 dragProgress = min(1, max(0, start - delta / progressTravel(of: surface)))
@@ -1237,30 +1199,25 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
                     translation: distance,
                     predictedTranslation: distance + velocity * 0.25
                 ) {
-                    // Hand the spring the exact staged progress
-                    // and the finger velocity in progress/sec, so
-                    // the shrink continues the drag with no seam.
+                    // Hand over the exact staged progress; the
+                    // fixed spring continues from rest.
                     let slide = max(1, surface.bounds.height * 0.52)
                     pendingCloseProgress = min(1, max(Self.slidePhaseEnd,
                         1 - (1 - Self.slidePhaseEnd) * distance / slide))
-                    pendingCloseVelocity = max(0, velocity)
-                        / slide * (1 - Self.slidePhaseEnd)
                     requestDismiss()
                 } else {
-                    springBack(surface, velocity: velocity)
+                    springBack(surface)
                 }
             case .progress(let start, let geometry):
-                // Release velocity in progress/sec; the spring
-                // inherits it whichever way it goes.
-                let progressVelocity = -velocity / progressTravel(of: surface)
-                let predicted = dragProgress + progressVelocity * 0.25
+                // Predicted progress only decides dismiss vs
+                // reopen; the spring itself is fixed from rest.
+                let predicted = dragProgress
+                    - velocity / progressTravel(of: surface) * 0.25
                 if pan.state == .ended, dragProgress < 0.55 || predicted < 0.5 {
                     pendingCloseProgress = dragProgress
-                    pendingCloseVelocity = max(0, -progressVelocity)
                     requestDismiss()
                 } else {
                     startMorph(from: dragProgress, target: 1,
-                               velocity: progressVelocity,
                                fromGeometry: progressDragGeometry(
                                    of: surface, progress: dragProgress,
                                    start: start, from: geometry)) { [weak self] in
@@ -1288,24 +1245,20 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         stagedGeometry(of: surface, progress: progress)
     }
 
-    private func springBack(_ surface: UIView, velocity: CGFloat) {
+    private func springBack(_ surface: UIView) {
         if reduceMotion {
             run(UIViewPropertyAnimator(duration: 0.2, curve: .easeOut) { surface.alpha = 1 }) { _ in
                 self.settleOpen()
             }
             return
         }
-        let remaining = surface.transform.ty
-        let relative = remaining > 1 ? min(8, max(0, -velocity / remaining)) : 0
-        // Scheme 3: an upward fling springs back short and
-        // crisp, a slow release drifts back soft.
-        let speed = min(1, abs(velocity) / 1200)
+        // Fixed critically damped spring from rest (scheme 3
+        // cancelled): no fling-speed mapping, no rebound.
         let animator = UIViewPropertyAnimator(
             duration: 0,
             timingParameters: Self.spring(
-                response: 0.42 - 0.1 * speed,
-                dampingFraction: 1.0,
-                velocity: relative)
+                response: 0.38,
+                dampingFraction: 1.0)
         )
         animator.addAnimations { self.apply(.expanded(surface.bounds), to: surface) }
         run(animator) { position in
