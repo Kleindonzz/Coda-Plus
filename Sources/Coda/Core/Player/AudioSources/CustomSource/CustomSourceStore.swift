@@ -70,7 +70,7 @@ final class CustomSourceStore: ObservableObject {
     private var measurements: [String: Task<Void, Never>] = [:]
     private var runtimes: [String: LXScriptRuntime] = [:]
     /// Finishes only once the runtime is registered, so every waiter can use it.
-    private var loading: [String: (token: UUID, task: Task<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>)] = [:]
+    private var loading: [String: (token: UUID, runtime: LXScriptRuntime, task: Task<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>)] = [:]
     private let fileURL: URL
 
     init(fileURL: URL = CodaDirectories.applicationSupport("CustomSources").appendingPathComponent("sources.json")) {
@@ -261,7 +261,7 @@ final class CustomSourceStore: ObservableObject {
         statuses[id] = .loading
         let token = UUID()
         let task = Task { try await self.load(source, into: runtime, token: token) }
-        loading[id] = (token, task)
+        loading[id] = (token, runtime, task)
         return try await task.value
     }
 
@@ -304,8 +304,13 @@ final class CustomSourceStore: ObservableObject {
     private func unload(_ id: String) {
         measurements.removeValue(forKey: id)?.cancel()
         latencies[id] = nil
-        loading[id]?.task.cancel()
-        loading[id] = nil
+        // Close the in-flight runtime too, not just cancel its task: an
+        // unclosed script keeps evaluating beside its replacement, two
+        // JS contexts for one script firing requests and timers.
+        if let pending = loading.removeValue(forKey: id) {
+            pending.task.cancel()
+            pending.runtime.close()
+        }
         runtimes.removeValue(forKey: id)?.close()
         statuses[id] = .idle
         updateNotices[id] = nil

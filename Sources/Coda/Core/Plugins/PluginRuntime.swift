@@ -255,6 +255,12 @@ final class PluginRuntime: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
                 queue.async { [self] in
+                    // Cancelled before this block ran: never start the JS
+                    // call (the cancellation handler found no id to finish).
+                    guard !box.isCancelled else {
+                        continuation.resume(throwing: PluginError.host("cancelled", "cancelled"))
+                        return
+                    }
                     let id = nextCall
                     nextCall += 1
                     box.id = id
@@ -267,6 +273,7 @@ final class PluginRuntime: @unchecked Sendable {
                 }
             }
         } onCancel: {
+            box.isCancelled = true
             queue.async { [weak self] in
                 if let id = box.id { self?.finish(id, .failure(.host("cancelled", "cancelled"))) }
             }
@@ -276,10 +283,14 @@ final class PluginRuntime: @unchecked Sendable {
     /// Written on the runtime queue, read from the cancellation handler;
     /// the lock keeps that handoff free of a data race.
     private final class CallBox: @unchecked Sendable {
-        private let storage = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        private let storage = OSAllocatedUnfairLock<(id: Int?, cancelled: Bool)>(initialState: (nil, false))
         var id: Int? {
-            get { storage.withLock { $0 } }
-            set { storage.withLock { $0 = newValue } }
+            get { storage.withLock { $0.id } }
+            set { storage.withLock { $0.id = newValue } }
+        }
+        var isCancelled: Bool {
+            get { storage.withLock { $0.cancelled } }
+            set { storage.withLock { $0.cancelled = newValue } }
         }
     }
 
