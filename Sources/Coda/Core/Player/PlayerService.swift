@@ -560,6 +560,10 @@ final class PlayerService: ObservableObject {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    // Stop FFT work the moment the app leaves the screen
+                    // instead of waiting for the next clock tick; the clock
+                    // sync re-confirms on return.
+                    AudioSpectrum.isSamplingEnabled = label == "foreground"
                     PlaybackDiagnostics.note("app \(label) playing=\(self.isPlaying) engine=\(self.engine.state) "
                         + "resolving=\(self.trackResolution != nil) at=\(Int(self.progress))")
                 }

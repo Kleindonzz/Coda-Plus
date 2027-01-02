@@ -509,7 +509,11 @@ private final class MixCloudsView: PlatformView {
         animation.timeOffset = phase.truncatingRemainder(dividingBy: seconds * 2)
         animation.isRemovedOnCompletion = false
         // Colors this soft look continuous well below the display's rate.
+        #if os(iOS)
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 5, maximum: 12, preferred: 10)
+        #else
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15)
+        #endif
         layer.add(animation, forKey: keyPath)
     }
 }

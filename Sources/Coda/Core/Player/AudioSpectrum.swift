@@ -197,8 +197,9 @@ final class SpectrumOnsetMailbox: @unchecked Sendable {
 /// and UI reads copy a single `Float` out under the lock, so neither side
 /// ever waits on the other for more than a few stores.
 private final class SpectrumStore: @unchecked Sendable {
-    /// 1024-sample Hann window with a 512-sample hop: better bass resolution
-    /// while preserving approximately 12ms onset updates at 44.1kHz.
+    /// 1024-sample Hann window, analyzed every other 512-sample hop
+    /// (~43 Hz at 44.1kHz): the bars and background move at display rates
+    /// well below that, and halving the FFT rate halves this cost.
     private static let fftSize = 1024
     private static let log2n = vDSP_Length(10)  // 2^10 == 1024
     private static let binCount = fftSize / 2
@@ -537,7 +538,7 @@ private final class SpectrumStore: @unchecked Sendable {
             frame += count
             if ringFill == n {
                 if AudioSpectrum.isSamplingEnabled {
-                    let hopMultiplier = sampleRate > 60_000 ? max(1, Int((sampleRate / 48_000).rounded())) : 1
+                    let hopMultiplier = 2 * (sampleRate > 60_000 ? max(1, Int((sampleRate / 48_000).rounded())) : 1)
                     hopCounter += 1
                     if hopCounter >= hopMultiplier {
                         analyze(blockFrames: (n / 2) * hopCounter)
