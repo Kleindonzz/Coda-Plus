@@ -354,7 +354,7 @@ struct CoverCardBody: View {
                         radius: hoverZoomsArtwork && isHovering ? 10 : 0,
                         y: hoverZoomsArtwork && isHovering ? 4 : 0)
                 .zIndex(isHovering ? 1 : 0)
-                .overlay(alignment: .bottomLeading) {
+                .overlay(alignment: .bottomTrailing) {
                     if let onPlay, isHovering {
                         PlayOverlayButton(visible: true, action: onPlay)
                             .padding(Theme.Spacing.small)

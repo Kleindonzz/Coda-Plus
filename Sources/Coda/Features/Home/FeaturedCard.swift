@@ -181,10 +181,11 @@ private enum FeaturedCardShadow {
     }()
 }
 
-/// Featured card play button. macOS: appears in the top trailing corner
-/// under a pointer or Apple Pencil, solid white. iOS: always visible in
-/// the bottom-trailing corner (clear of the platform mark and its text),
-/// translucent liquid glass matching the playlist/album cover buttons.
+/// Featured card play button. macOS: appears floating in the
+/// bottom-trailing corner under a pointer, solid white. iOS: always
+/// visible in the bottom-trailing corner (clear of the platform mark
+/// and its text), translucent liquid glass matching the playlist/album
+/// cover buttons.
 struct FeaturedCardPlayButton: View {
     let provider: MusicProvider
     let visible: Bool
@@ -207,10 +208,10 @@ struct FeaturedCardPlayButton: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             #else
-            Image(systemName: "play.fill")
+            Image(systemName: showsPause ? "pause.fill" : "play.fill")
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(provider.palette[2])
-                .offset(x: 1)
+                .offset(x: showsPause ? 0 : 1)
                 .frame(width: 36, height: 36)
                 .background(.white, in: Circle())
                 .shadow(color: .black.opacity(0.2), radius: 6, y: 2)

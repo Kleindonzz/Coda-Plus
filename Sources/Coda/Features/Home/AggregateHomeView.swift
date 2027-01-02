@@ -141,12 +141,8 @@ private struct AggregateFeatureCard: View, Equatable {
     @Environment(\.openDestination) private var openDestination
     @State private var isHovering = false
     @State private var hoverExit: Task<Void, Never>?
-    #if os(iOS)
     // Observed so the play button can switch to pause while playing.
     @ObservedObject private var player = PlayerService.shared
-    #else
-    private let player = PlayerService.shared
-    #endif
 
     init(feature: AggregateFeature) { self.feature = feature }
 
@@ -178,9 +174,11 @@ private struct AggregateFeatureCard: View, Equatable {
                          reservesPlayButtonSpace: true)
             #else
             FeaturedCard(provider: feature.provider, coverURL: feature.coverURL, headline: feature.headline,
-                         caption: feature.caption, detail: feature.detail, hidesMark: isHovering)
-                // Inside the label, so the button scales with its card.
-                .overlay(alignment: .topTrailing) { playButton }
+                         caption: feature.caption, detail: feature.detail,
+                         reservesPlayButtonSpace: true)
+                // Inside the label, so the button scales with its card;
+                // bottom-trailing, clear of the mark and the labels.
+                .overlay(alignment: .bottomTrailing) { playButton }
             #endif
         }
         // FeaturedCard already carries its own shared cached shadow.
@@ -208,8 +206,10 @@ private struct AggregateFeatureCard: View, Equatable {
         #else
         ZStack {
             if isHovering {
-                FeaturedCardPlayButton(provider: feature.provider, visible: true, action: play)
-                    .transition(.opacity.combined(with: .scale(scale: 0.7)))
+                FeaturedCardPlayButton(provider: feature.provider, visible: true, showsPause: showsPause) {
+                    if isCurrent { player.togglePlayPause() } else { play() }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.7)))
             }
         }
         .animation(AppAnimation.spring, value: isHovering)
@@ -252,12 +252,13 @@ private struct AggregateFeatureCard: View, Equatable {
 }
 
 extension View {
-    /// iOS: an always-visible play button on a cover card's bottom-trailing
-    /// corner. It overlays the card link from outside — a button inside
-    /// another's label may lose its taps on iOS. The cover is square and as
-    /// wide as the card, so the card's width locates the corner on both the
-    /// fixed-size shelves and the flexible see-all grid. macOS keeps its
-    /// hover play overlay and is untouched.
+    /// An always-visible floating play button on a cover card's
+    /// bottom-trailing corner (iOS and macOS). It overlays the card link
+    /// from outside — a button inside another's label may lose its taps.
+    /// The cover is square and as wide as the card, so the card's width
+    /// locates the corner on both the fixed-size shelves and the flexible
+    /// see-all grid; the button sits on the cover, clear of the title
+    /// text below it.
     @ViewBuilder
     func homeCoverPlayButton(context: PlayContext, title: String) -> some View {
         coverPlayButton(title: title,
@@ -276,11 +277,7 @@ extension View {
     private func coverPlayButton(title: String,
                                  isCurrent: @escaping (PlayerService) -> Bool,
                                  play: @escaping () -> Void) -> some View {
-        #if os(iOS)
         modifier(CoverPlayButtonOverlay(title: title, isCurrent: isCurrent, play: play))
-        #else
-        self
-        #endif
     }
 
     /// Long-press menu for a playlist/album cover: play it, or open it.
@@ -293,7 +290,6 @@ extension View {
     }
 }
 
-#if os(iOS)
 /// The cover play button, overlaid on the cover's bottom-trailing
 /// corner. The card width is measured in the background and the
 /// overlay itself is only the button: the previous full-card
@@ -334,7 +330,6 @@ private struct CoverCardWidthKey: PreferenceKey {
         value = max(value, nextValue())
     }
 }
-#endif
 
 private struct CoverLongPressMenu: ViewModifier {
     let context: PlayContext
@@ -377,10 +372,19 @@ struct HomeCoverPlayButton: View {
         } label: {
             Image(systemName: showsPause ? "pause.fill" : "play.fill")
                 .font(.system(size: 15, weight: .bold))
+                #if os(macOS)
+                // Same floating white circle as the featured-card button.
+                .foregroundStyle(Theme.accent)
+                #else
                 .foregroundStyle(.white)
+                #endif
                 .offset(x: showsPause ? 0 : 1)
                 .frame(width: 36, height: 36)
+                #if os(macOS)
+                .background(.white.opacity(0.92), in: Circle())
+                #else
                 .background(.black.opacity(0.35), in: Circle())
+                #endif
                 .compatGlass(interactive: true, in: Circle())
                 .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
                 .contentShape(Circle())
