@@ -371,7 +371,7 @@ enum HoverRegistry {
     }
 
     private static var liveReconcileScheduled = false
-    /// Full watchdog passes are capped at 30 Hz: `onHover` already
+    /// Full watchdog passes are capped at 60 Hz: `onHover` already
     /// drives enter/exit immediately, so the geometry pass only has
     /// to clear stuck exits. Running it on every mouseMoved (120 Hz
     /// trackpads) over every registered card/row — each walking its
@@ -392,7 +392,7 @@ enum HoverRegistry {
         }
         let now = ProcessInfo.processInfo.systemUptime
         let moved = hypot(pointer.x - lastFullPointer.x, pointer.y - lastFullPointer.y)
-        if now - lastFullReconcile >= 1.0 / 30, moved > 1 {
+        if now - lastFullReconcile >= 1.0 / 60, moved > 1 {
             pendingMouseWork?.cancel()
             pendingMouseWork = nil
             lastFullReconcile = now
@@ -403,7 +403,7 @@ enum HoverRegistry {
         pendingPointer = pointer
         pendingWindow = eventWindow
         guard pendingMouseWork == nil else { return }
-        let delay = max(0, 1.0 / 30 - (now - lastFullReconcile))
+        let delay = max(0, 1.0 / 60 - (now - lastFullReconcile))
         let work = DispatchWorkItem {
             MainActor.assumeIsolated {
                 pendingMouseWork = nil

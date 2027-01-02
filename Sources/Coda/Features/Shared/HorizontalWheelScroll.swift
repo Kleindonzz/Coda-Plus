@@ -107,6 +107,14 @@ private final class HorizontalWheelRouter {
         weak var window: NSWindow?
         var startLocation: NSPoint
         var startOffset: CGFloat
+        /// Clip origin at mouse-down, both axes: replaying the held
+        /// press must land on the content that was under the pointer
+        /// then, even if momentum scrolled the page a row meanwhile.
+        var startClipOrigin: NSPoint
+        /// Enclosing page scroller (when the press is on a shelf):
+        /// its vertical momentum moves the row too.
+        weak var pageScroller: NSScrollView?
+        var startPageOrigin: NSPoint = .zero
         var range: ClosedRange<CGFloat>
         let clickCount: Int
         var dragging = false
@@ -200,6 +208,9 @@ private final class HorizontalWheelRouter {
                          window: window, startLocation: event.locationInWindow,
                          startOffset: target.isHorizontal ? clip.bounds.origin.x
                                                           : clip.bounds.origin.y,
+                         startClipOrigin: clip.bounds.origin,
+                         pageScroller: target.isHorizontal ? enclosingPageScroller(of: target.scroller) : nil,
+                         startPageOrigin: (target.isHorizontal ? enclosingPageScroller(of: target.scroller) : nil)?.contentView.bounds.origin ?? .zero,
                          range: target.range, clickCount: event.clickCount)
         return nil
     }
@@ -209,9 +220,19 @@ private final class HorizontalWheelRouter {
     /// normally, so a click fires exactly as if nothing intervened and
     /// a release outside the card still cancels it.
     private func replayPress(_ state: DragState) {
+        // Content that was under the pointer at mouse-down has moved
+        // by the clip's scroll delta since (momentum, inertia): shift
+        // the replay by the same delta or the click lands on the row
+        // above/below the one pointed at.
+        let clipOrigin = state.scroller.contentView.bounds.origin
+        let pageOrigin = state.pageScroller?.contentView.bounds.origin ?? state.startPageOrigin
+        let location = NSPoint(
+            x: state.startLocation.x - (clipOrigin.x - state.startClipOrigin.x),
+            y: state.startLocation.y - (clipOrigin.y - state.startClipOrigin.y)
+                - (pageOrigin.y - state.startPageOrigin.y))
         guard let window = state.window,
               let down = NSEvent.mouseEvent(
-                with: .leftMouseDown, location: state.startLocation, modifierFlags: [],
+                with: .leftMouseDown, location: location, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil,
                 eventNumber: 0, clickCount: state.clickCount, pressure: 1)
