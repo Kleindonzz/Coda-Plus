@@ -379,13 +379,14 @@ private struct QueueRow: View {
         .contextMenu {
             QueueTrackContextMenuItems(
                 track: track, isCurrent: isCurrent, upcomingIndex: upcomingIndex,
+                onOpenDestination: { destination in
+                    player.activePanel = nil
+                    openDestination(destination)
+                },
                 onPlay: historyEntry.map { entry in { player.switchToHistory(entry) } },
                 showsRemove: historyEntry == nil,
                 historyEntry: historyEntry
-            ) { destination in
-                player.activePanel = nil
-                openDestination(destination)
-            }
+            )
         }
     }
 
