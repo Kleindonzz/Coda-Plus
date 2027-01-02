@@ -55,6 +55,7 @@ final class LocalPlaybackHistory: ObservableObject {
 
     private enum Operation {
         case play(PlaybackHistoryEntry)
+        case remove(String)
         case clear
     }
 
@@ -89,6 +90,7 @@ final class LocalPlaybackHistory: ObservableObject {
             for operation in pending {
                 switch operation {
                 case .play(let entry): result = Self.inserting(entry, into: result)
+                case .remove(let identity): result.removeAll { $0.identity == identity }
                 case .clear: result = []
                 }
             }
@@ -112,6 +114,16 @@ final class LocalPlaybackHistory: ObservableObject {
             save()
         } else {
             pending.append(.play(entry))
+            Task { await load() }
+        }
+    }
+
+    func remove(_ entry: PlaybackHistoryEntry) {
+        if isLoaded {
+            entries.removeAll { $0.identity == entry.identity }
+            save()
+        } else {
+            pending.append(.remove(entry.identity))
             Task { await load() }
         }
     }

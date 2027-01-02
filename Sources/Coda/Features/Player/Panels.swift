@@ -159,6 +159,20 @@ struct LyricsPanel: View {
 
 struct QueuePanel: View {
     @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var history = LocalPlaybackHistory.shared
+
+    private static let currentRowID = "queuePanelCurrent"
+
+    /// Same as iOS: history oldest first above the current song,
+    /// current song's own latest entry left out.
+    private var historyItems: [PlaybackHistoryEntry] {
+        var entries = history.entries
+        if let current = player.currentTrack,
+           let index = entries.firstIndex(where: { $0.track.id == current.id }) {
+            entries.remove(at: index)
+        }
+        return Array(entries.prefix(100).reversed())
+    }
 
     var body: some View {
         let upcoming = player.upcomingTracks
@@ -166,11 +180,21 @@ struct QueuePanel: View {
             header(upcomingCount: upcoming.count)
             Divider().opacity(0.3)
             if let current = player.currentTrack {
+                ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: Theme.Spacing.micro) {
                         PlaybackHandoffList()
                             .padding(.bottom, Theme.Spacing.small)
+                        if !historyItems.isEmpty {
+                            sectionLabel("历史播放")
+                            ForEach(historyItems) { entry in
+                                QueueRow(track: entry.track, isCurrent: false,
+                                         historyEntry: entry)
+                            }
+                        }
                         sectionLabel("正在播放")
+                            .id(Self.currentRowID)
+                            .padding(.top, historyItems.isEmpty ? 0 : Theme.Spacing.control)
                         QueueRow(track: current, isCurrent: true)
 
                         if !upcoming.isEmpty {
@@ -184,6 +208,20 @@ struct QueuePanel: View {
                         }
                     }
                     .padding(Theme.Spacing.control)
+                }
+                .onAppear {
+                    Task { @MainActor in
+                        await history.load()
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(Self.currentRowID, anchor: .top)
+                        }
+                    }
+                }
+                .onChange(of: player.currentTrack?.id) { _ in
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo(Self.currentRowID, anchor: .top)
+                    }
+                }
                 }
             } else {
                 ScrollView(showsIndicators: false) {
@@ -210,7 +248,9 @@ struct QueuePanel: View {
         HStack {
             Text("播放队列")
                 .font(Theme.Typography.cardTitle)
-            Text("\(upcomingCount + (player.hasCurrentTrack ? 1 : 0)) 首")
+            Text(historyItems.isEmpty
+                 ? "\(upcomingCount + (player.hasCurrentTrack ? 1 : 0)) 首"
+                 : "历史 \(historyItems.count) 首 · 待播 \(upcomingCount) 首")
                 .font(Theme.Typography.caption)
                 .foregroundStyle(.tertiary)
             Spacer()
@@ -244,6 +284,7 @@ private struct QueueRow: View {
     var upcomingIndex: Int? = nil
     /// Snapshot of the upcoming list, so a drop edits the rows it saw.
     var upcomingIDs: [Int] = []
+    var historyEntry: PlaybackHistoryEntry? = nil
 
     private var player: PlayerService { .shared }
     @Environment(\.openDestination) private var openDestination
@@ -261,10 +302,11 @@ private struct QueueRow: View {
                 CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
                     .frame(width: 36, height: 36)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .opacity(historyEntry == nil ? 1 : 0.65)
                 VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
                     Text(track.name)
                         .font(Theme.Typography.caption.weight(.medium))
-                        .foregroundStyle(isCurrent ? Theme.accent : .primary)
+                        .foregroundStyle(isCurrent ? Theme.accent : (historyEntry == nil ? .primary : .secondary))
                         .lineLimit(1)
                     Text(track.artistNames)
                         .font(Theme.Typography.caption)
@@ -284,7 +326,8 @@ private struct QueueRow: View {
                     PlayingIndicator(animating: player.isPlaying)
                 } else if isHovering {
                     Button {
-                        if let upcomingIndex { player.removeUpcoming(at: upcomingIndex, matching: track.id) }
+                        if let historyEntry { LocalPlaybackHistory.shared.remove(historyEntry) }
+                        else if let upcomingIndex { player.removeUpcoming(at: upcomingIndex, matching: track.id) }
                         else { player.removeFromUpcoming(track) }
                     } label: {
                         Image(systemName: "xmark")
@@ -293,7 +336,7 @@ private struct QueueRow: View {
                     }
                     .buttonStyle(.pressable)
                     .accessibilityLabel("移除")
-                    .help("移除")
+                    .help(historyEntry == nil ? "移除" : "删除历史")
                 } else {
                     Text(Formatters.trackDuration(track.duration))
                         .font(Theme.Typography.caption.monospacedDigit())
@@ -335,7 +378,10 @@ private struct QueueRow: View {
         }
         .contextMenu {
             QueueTrackContextMenuItems(
-                track: track, isCurrent: isCurrent, upcomingIndex: upcomingIndex
+                track: track, isCurrent: isCurrent, upcomingIndex: upcomingIndex,
+                onPlay: historyEntry.map { entry in { player.switchToHistory(entry) } },
+                showsRemove: historyEntry == nil,
+                historyEntry: historyEntry
             ) { destination in
                 player.activePanel = nil
                 openDestination(destination)
@@ -345,7 +391,8 @@ private struct QueueRow: View {
 
     private func playQueueTrack() {
         guard !isCurrent else { return }
-        if let upcomingIndex { player.jumpToUpcoming(at: upcomingIndex, matching: track.id) }
+        if let historyEntry { player.switchToHistory(historyEntry) }
+        else if let upcomingIndex { player.jumpToUpcoming(at: upcomingIndex, matching: track.id) }
         else { player.jumpTo(track) }
     }
 
@@ -399,6 +446,7 @@ struct QueueTrackContextMenuItems: View {
     var onPlay: (() -> Void)? = nil
     /// History rows are already played, so they offer no queue removal.
     var showsRemove: Bool = true
+    var historyEntry: PlaybackHistoryEntry? = nil
 
     private var player: PlayerService { .shared }
 
@@ -436,6 +484,12 @@ struct QueueTrackContextMenuItems: View {
                 ToastCenter.shared.show(String(localized: "链接已复制"))
             }
             ShareLink(item: url) { Text("分享") }
+        }
+        if let historyEntry {
+            Divider()
+            Button("删除历史记录", role: .destructive) {
+                LocalPlaybackHistory.shared.remove(historyEntry)
+            }
         }
         if !isCurrent, showsRemove {
             Divider()
