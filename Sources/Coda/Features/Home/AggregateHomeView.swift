@@ -252,8 +252,9 @@ private struct AggregateFeatureCard: View, Equatable {
 }
 
 extension View {
-    /// An always-visible floating play button on a cover card's
-    /// bottom-trailing corner (iOS and macOS). It overlays the card link
+    /// A floating play button on a cover card's bottom-trailing corner:
+    /// always visible on iOS, hover-only on macOS (featured-card style).
+    /// It overlays the card link
     /// from outside — a button inside another's label may lose its taps.
     /// The cover is square and as wide as the card, so the card's width
     /// locates the corner on both the fixed-size shelves and the flexible
@@ -301,8 +302,17 @@ private struct CoverPlayButtonOverlay: ViewModifier {
     let isCurrent: (PlayerService) -> Bool
     let play: () -> Void
     @State private var cardWidth: CGFloat = 0
+    @State private var isHovering = false
 
     func body(content: Content) -> some View {
+        #if os(macOS)
+        card(content).scrollAwareHover { isHovering = $0 }
+        #else
+        card(content)
+        #endif
+    }
+
+    private func card(_ content: Content) -> some View {
         content
             .background {
                 GeometryReader { geometry in
@@ -319,7 +329,16 @@ private struct CoverPlayButtonOverlay: ViewModifier {
                 HomeCoverPlayButton(title: title, isCurrent: isCurrent, play: play)
                     .padding(.top, max(cardWidth - 52, 0))
                     .padding(.trailing, 8)
+                    #if os(macOS)
+                    // Featured-card style: only under the pointer,
+                    // fading/scaling in; invisible means unclickable.
+                    .opacity(cardWidth > 0 && isHovering ? 1 : 0)
+                    .scaleEffect(isHovering ? 1 : 0.7)
+                    .animation(AppAnimation.spring, value: isHovering)
+                    .allowsHitTesting(isHovering)
+                    #else
                     .opacity(cardWidth > 0 ? 1 : 0)
+                    #endif
             }
     }
 }
