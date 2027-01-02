@@ -326,20 +326,28 @@ private struct CoverPlayButtonOverlay: ViewModifier {
             .overlay(alignment: .topTrailing) {
                 // Cover is square and as wide as the card; the button's
                 // 44pt hit area centres 30pt from the cover's corner.
+                #if os(macOS)
+                // Featured-card style: only under the pointer. The
+                // button is not rendered at all while unhovered —
+                // hundreds of opacity-0 liquid-glass circles (each
+                // also observing the player) kept the render server
+                // and layout busy on every home page.
+                if cardWidth > 0 && isHovering {
+                    HomeCoverPlayButton(title: title, isCurrent: isCurrent, play: play)
+                        .padding(.top, max(cardWidth - 52, 0))
+                        .padding(.trailing, 8)
+                        .transition(.scale(scale: 0.7).combined(with: .opacity))
+                }
+                #else
                 HomeCoverPlayButton(title: title, isCurrent: isCurrent, play: play)
                     .padding(.top, max(cardWidth - 52, 0))
                     .padding(.trailing, 8)
-                    #if os(macOS)
-                    // Featured-card style: only under the pointer,
-                    // fading/scaling in; invisible means unclickable.
-                    .opacity(cardWidth > 0 && isHovering ? 1 : 0)
-                    .scaleEffect(isHovering ? 1 : 0.7)
-                    .animation(AppAnimation.spring, value: isHovering)
-                    .allowsHitTesting(isHovering)
-                    #else
                     .opacity(cardWidth > 0 ? 1 : 0)
-                    #endif
+                #endif
             }
+            #if os(macOS)
+            .animation(AppAnimation.spring, value: isHovering)
+            #endif
     }
 }
 

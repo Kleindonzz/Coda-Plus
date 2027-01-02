@@ -371,6 +371,50 @@ enum HoverRegistry {
     }
 
     private static var liveReconcileScheduled = false
+    /// Full watchdog passes are capped at 30 Hz: `onHover` already
+    /// drives enter/exit immediately, so the geometry pass only has
+    /// to clear stuck exits. Running it on every mouseMoved (120 Hz
+    /// trackpads) over every registered card/row — each walking its
+    /// superview chain — saturated the main thread once every cover
+    /// card gained a hover entry for its play button.
+    private static var lastFullReconcile: TimeInterval = -.infinity
+    private static var lastFullPointer: NSPoint = .zero
+    private static var pendingMouseWork: DispatchWorkItem?
+    private static var pendingPointer: NSPoint = .zero
+    private static weak var pendingWindow: NSWindow?
+
+    static func noteMouseMoved(pointer: NSPoint, eventWindow: NSWindow) {
+        // Active entries reconcile immediately (few, and this is the
+        // stuck-exit correction); inactive ones wait for the capped
+        // full pass, since onHover reports their entry directly.
+        for entry in entries.allObjects where entry.isActive {
+            entry.reconcile(pointer: pointer, eventWindow: eventWindow)
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let moved = hypot(pointer.x - lastFullPointer.x, pointer.y - lastFullPointer.y)
+        if now - lastFullReconcile >= 1.0 / 30, moved > 1 {
+            pendingMouseWork?.cancel()
+            pendingMouseWork = nil
+            lastFullReconcile = now
+            lastFullPointer = pointer
+            reconcileAll(pointer: pointer, eventWindow: eventWindow)
+            return
+        }
+        pendingPointer = pointer
+        pendingWindow = eventWindow
+        guard pendingMouseWork == nil else { return }
+        let delay = max(0, 1.0 / 30 - (now - lastFullReconcile))
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated {
+                pendingMouseWork = nil
+                lastFullReconcile = ProcessInfo.processInfo.systemUptime
+                lastFullPointer = pendingPointer
+                reconcileAll(pointer: pendingPointer, eventWindow: pendingWindow)
+            }
+        }
+        pendingMouseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
 
     static func noteScroll(event: NSEvent? = nil) {
         if let event, let window = event.window {
@@ -452,7 +496,7 @@ enum HoverRegistry {
             guard let window = event.window else { return event }
             HoverRegistry.lastEventWindow = window
             let pointer = window.convertPoint(toScreen: event.locationInWindow)
-            HoverRegistry.reconcileAll(pointer: pointer, eventWindow: window)
+            HoverRegistry.noteMouseMoved(pointer: pointer, eventWindow: window)
             if event.type == .leftMouseUp {
                 // Flush cursor syncs deferred during a drag, after the
                 // drag router has popped its closedHand.

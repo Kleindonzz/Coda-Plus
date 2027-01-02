@@ -625,6 +625,10 @@ struct FrostedPageBackground: View {
                         .blur(radius: CGFloat(frostedSettings.blurRadius))
                         .saturation(1.3)
                         .clipped()
+                        // Static snapshot: rasterize the blur once
+                        // instead of re-blurring the full window on
+                        // every scroll frame of the pushed page.
+                        .drawingGroup(opaque: true)
                 }
                 Theme.LikedMusic.background(colorScheme).opacity(frostedSettings.veilOpacity)
             } else {
