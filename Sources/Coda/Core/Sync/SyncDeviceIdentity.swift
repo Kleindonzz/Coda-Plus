@@ -12,12 +12,24 @@ enum SyncDeviceIdentity {
 
     private actor Cache {
         private var identities: [String: UUID] = [:]
+        private var inFlight: [String: Task<UUID, Error>] = [:]
 
         func load(service: String) async throws -> UUID {
             if let identity = identities[service] { return identity }
-            let identity = try await SyncDeviceIdentity.readOrCreate(service: service)
-            identities[service] = identity
-            return identity
+            // Actor reentrancy: awaiting readOrCreate lets a concurrent load
+            // enter and create a second identity. Share one in-flight task.
+            if let task = inFlight[service] { return try await task.value }
+            let task = Task { try await SyncDeviceIdentity.readOrCreate(service: service) }
+            inFlight[service] = task
+            do {
+                let identity = try await task.value
+                identities[service] = identity
+                inFlight[service] = nil
+                return identity
+            } catch {
+                inFlight[service] = nil
+                throw error
+            }
         }
     }
 

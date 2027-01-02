@@ -93,6 +93,7 @@ private struct ExploreCategoryShelf: View {
                     }
                     .buttonStyle(.interactiveCard)
                     .homeCoverPlayButton(context: .playlist(id: item.playlist.id, name: item.playlist.name), title: item.playlist.name)
+                    .coverLongPressMenu(context: .playlist(id: item.playlist.id, name: item.playlist.name))
                 }
             }
         }
@@ -133,6 +134,7 @@ struct ExploreCategoryView: View {
                         }
                         .buttonStyle(.cardPress)
                         .homeCoverPlayButton(context: .playlist(id: item.playlist.id, name: item.playlist.name), title: item.playlist.name)
+                        .coverLongPressMenu(context: .playlist(id: item.playlist.id, name: item.playlist.name))
                         .staggeredAppearance(index: index % 10, id: "explore-category-\(item.id)")
                     }
                 }

@@ -145,7 +145,8 @@ actor OfflineStore {
             // Removed while it plays: the file goes when playback lets go of it,
             // and this copy has to wait for that.
             guard existing.state != .deleting else { throw OfflineAudioError.busy }
-            if existing.state == .complete,
+            if existing.state == .complete, existing.fileEdited != true,
+               existing.descriptor == descriptor,
                FileManager.default.fileExists(atPath: audioURL(existing).path) { return }
             previous = existing
             record = existing
@@ -355,7 +356,7 @@ actor OfflineStore {
         } catch {
             // A same-size edit fails the checksum, not the decode: give the
             // edited-file check its chance before calling the song missing.
-            if size == record.descriptor.byteCount, record.fileEdited != true,
+            if size == record.descriptor.byteCount, record.fileEdited != true, record.fileName != nil,
                (try? OfflineAudioValidator.validateDecoded(url: url, duration: record.descriptor.duration)) != nil {
                 record.contentMD5 = try? OfflineAudioValidator.contentMD5(url: url)
                 record.fileEdited = true

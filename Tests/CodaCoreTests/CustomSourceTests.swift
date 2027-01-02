@@ -48,7 +48,7 @@ struct CustomSourceTests {
         let address = try await runtime.musicURL(platform: "wy", quality: "flac", musicInfo: ["songmid": "42"])
         let url = try #require(URLComponents(string: address))
         #expect(url.path == "/wy/42")
-        let query = Dictionary(uniqueKeysWithValues: (url.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let query = Dictionary((url.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
         #expect(query["q"] == "flac")
         #expect(query["md5"] == "900150983cd24fb0d6963f7d28e17f72")
         #expect(query["b64"] == Data("音源".utf8).base64EncodedString())

@@ -224,6 +224,15 @@ struct CollectionsView: View {
                 .buttonStyle(.interactiveCard)
                 .homeCoverPlayButton(context: .album(id: item.id, name: item.name), title: item.name)
                 .contextMenu {
+                    // Play/open first: the version menu alone is empty
+                    // for single-platform albums, so long-press showed
+                    // nothing at all.
+                    Button {
+                        PlayerService.shared.play(context: .album(id: item.id, name: item.name))
+                    } label: { Label("播放", systemImage: "play") }
+                    Button { open(album.id) } label: {
+                        Label("打开专辑", systemImage: "music.note.list")
+                    }
                     versionMenu(album) { hit in
                         page.focusedAlbum = album.id
                         openDestination(.album(hit.item.id))
@@ -353,6 +362,7 @@ struct LibrarySectionView: View {
                                                       badgeLabel: String(localized: "\(playlist.trackCount) 首"))
                                 }.buttonStyle(.interactiveCard)
                                 .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
+                                .coverLongPressMenu(context: .playlist(id: playlist.id, name: playlist.name))
                             }
                         case .albums:
                             ForEach(account.likedAlbums) { album in
@@ -361,6 +371,7 @@ struct LibrarySectionView: View {
                                                   title: album.name, subtitle: album.artistName)
                                 }.buttonStyle(.interactiveCard)
                                 .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
+                                .coverLongPressMenu(context: .album(id: album.id, name: album.name))
                             }
                         case .artists:
                             ForEach(account.likedArtists) { artist in

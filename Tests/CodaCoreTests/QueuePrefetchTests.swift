@@ -92,7 +92,7 @@ struct PlaybackQueuePlanTests {
         #expect(limits.window(try (1...8).map { try queueTrack($0) }).count == 5)
         #expect(limits.window(try [queueTrack(1, seconds: 600), queueTrack(2, seconds: 601), queueTrack(3)]).map(\.id) == [1])
         #expect(limits.window(try [queueTrack(1, seconds: 0), queueTrack(2)]).isEmpty)
-        #expect(limits.window(try [queueTrack(1, seconds: 1201), queueTrack(2)]).isEmpty)
+        #expect(limits.window(try [queueTrack(1, seconds: 1201), queueTrack(2)]).map(\.id) == [1])
     }
 
     @Test func onlyAFreeNetworkOnAChargedDeviceFillsTheCacheAhead() {

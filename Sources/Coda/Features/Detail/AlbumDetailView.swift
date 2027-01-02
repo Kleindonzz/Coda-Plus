@@ -114,6 +114,7 @@ struct AlbumDetailView: View {
                                     }
                                     .buttonStyle(.interactiveCard)
                                     .homeCoverPlayButton(context: .album(id: item.id, name: item.name), title: item.name)
+                                    .coverLongPressMenu(context: .album(id: item.id, name: item.name))
                                 }
                             }
                         }

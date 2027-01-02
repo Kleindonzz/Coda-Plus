@@ -437,7 +437,17 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
     }
 
     func close(completion: @escaping () -> Void) {
-        guard let surface else { completion(); return }
+        // Watchdog (kept from the residue fix): if an animator
+        // completion never fires, force the unmount so no frozen
+        // half-faded slice stays over the capsule.
+        var completed = false
+        let finishOnce: () -> Void = {
+            guard !completed else { return }
+            completed = true
+            completion()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { finishOnce() }
+        guard let surface else { finishOnce(); return }
         pan?.isEnabled = false
         let velocity = pendingCloseVelocity
         pendingCloseVelocity = 0
@@ -445,7 +455,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         animator = nil
         if reduceMotion {
             run(UIViewPropertyAnimator(duration: 0.2, curve: .easeInOut) { surface.alpha = 0 }) { _ in
-                completion()
+                finishOnce()
             }
             return
         }
@@ -457,7 +467,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
         )
         animator.addAnimations { self.apply(target, to: surface) }
         guard target.fades else {
-            run(animator) { _ in completion() }
+            run(animator) { _ in finishOnce() }
             return
         }
         // Cross-fade into the mini player as the shrink lands. The fade, not
@@ -469,7 +479,7 @@ private final class CoverZoomMotion: NSObject, UIGestureRecognizerDelegate {
             self?.animator?.stopAnimation(true)
             self?.animator = nil
             self?.fadeAnimator = nil
-            completion()
+            finishOnce()
         }
         let fade = UIViewPropertyAnimator(duration: 0.2, controlPoint1: CGPoint(x: 0.42, y: 0),
                                           controlPoint2: CGPoint(x: 1, y: 1)) { surface.alpha = 0 }
@@ -823,6 +833,14 @@ public struct IOSMainWindow: View {
 
     /// The Safari bottom bar stands in for the tab bar, its mini-player
     /// accessory and the scroll collapse, on iPhone portrait only.
+    /// Floating top capsule instead of the tab roots' large titles,
+    /// on iPhone portrait only, like the Safari bottom bar.
+    private var usesFloatingTopCapsule: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+            && !isPhoneLandscape
+            && settings.topBarStyle == .floatingCapsule
+    }
+
     private var usesSafariBottomBar: Bool {
         UIDevice.current.userInterfaceIdiom == .phone
             && !isPhoneLandscape
@@ -924,7 +942,7 @@ public struct IOSMainWindow: View {
             .loginSheet(isPresented: $showLogin)
             .modifier(FirstLaunchOnboarding())
             .modifier(PlayerChromeTopOverlay(toasts: toasts))
-            .animation(.spring(duration: 0.3), value: toasts.current)
+            .animation(AppAnimation.release, value: toasts.current)
     }
 
     /// The player loads its own artwork; the shared copy serves the ambient background.
@@ -1123,6 +1141,32 @@ public struct IOSMainWindow: View {
                 }
             }
         }
+        .environment(\.topCapsuleActive, usesFloatingTopCapsule)
+        // No top safe-area band for the capsule: a reserved empty strip
+        // left only flat background under the glass, so it read as a solid
+        // pill with no refraction. Root pages reserve their own header
+        // room instead （探索 search row shifts down, tab titles keep their
+        // space), and scrolled content passes under the capsule.
+        .overlay(alignment: .top) {
+            if usesFloatingTopCapsule && binding(for: selectedTab).wrappedValue.isEmpty {
+                FloatingTopCapsule(
+                    selection: selectedTab,
+                    onSelect: { tabSelection.wrappedValue = $0 },
+                    onReselect: handleReselect
+                )
+                // No top padding: the capsule sits in the navigation
+                // bar row itself, vertically centred with the
+                // toolbar settings button beside it (user direction:
+                // move up, same size and position as the gear). The
+                // root pages' header reserves below are unchanged,
+                // so 探索 search row neither moves nor is covered.
+                .zIndex(6)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                : .spring(response: 0.34, dampingFraction: 0.82),
+                   value: usesFloatingTopCapsule)
         .modifier(MiniPlayerAccessoryModifier(
             transitionNamespace: nowPlayingTransition,
             // The Safari capsule carries the player itself.
@@ -1176,7 +1220,14 @@ public struct IOSMainWindow: View {
             if tab != selectedTab { tabSelection.wrappedValue = tab }
         }
         .onChange(of: selectedTab) { tab in
-            if nativeTab != tab { nativeTab = tab }
+            // No implicit TabView cross-fade: NativeTabPush's
+            // CATransition is the single driver. Both together
+            // double-rendered the two pages （切换双影/叠字）.
+            if nativeTab != tab {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { nativeTab = tab }
+            }
         }
     }
     #endif
@@ -1648,6 +1699,7 @@ private struct PlayerChromeCover<Cover: View>: ViewModifier {
 /// Toasts and the hand-off banner over the window, hidden while the player is up.
 private struct PlayerChromeTopOverlay: ViewModifier {
     @ObservedObject private var chrome = PlayerChromeState.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var toasts: ToastCenter
 
     func body(content: Content) -> some View {
@@ -1658,7 +1710,7 @@ private struct PlayerChromeTopOverlay: ViewModifier {
                         ToastView(toast: toast)
                             .frame(maxWidth: 460)
                             .padding(.horizontal, 16)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .transition(ToastView.transition(reduceMotion: reduceMotion))
                     }
                     if !chrome.hasCurrentTrack {
                         PlaybackHandoffBanner()

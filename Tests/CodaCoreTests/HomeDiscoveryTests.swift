@@ -104,7 +104,7 @@ struct HomeDiscoveryTests {
             let model = HomeDiscoveryModel(fetchHome: { _ in
                 count += 1
                 if count == 1 { return try await withCheckedThrowingContinuation { first = $0 } }
-                return Dictionary(uniqueKeysWithValues: MusicProvider.netease.homeDiscoverySlots.map { ($0, .songs([newerSong])) })
+                return Dictionary(MusicProvider.netease.homeDiscoverySlots.map { ($0, .songs([newerSong])) }, uniquingKeysWith: { first, _ in first })
             }, fetchPlaylists: { _ in [] }, fetchSongs: { _ in [] })
             let older = Task { await model.load(loggedIn: false) }
             while first == nil { await Task.yield() }

@@ -51,7 +51,7 @@ struct DesktopLyricScrollTransition {
             let presentationY = previous?.presentationY(for: index, frame: frame, scrollOffset: originOffset, at: now)
             return (index, presentationY ?? y)
         }
-        let initialY = Dictionary(uniqueKeysWithValues: positions)
+        let initialY = Dictionary(positions, uniquingKeysWith: { first, _ in first })
         self.initialY = initialY
         visibleAtOrigin = Set(frames.keys.filter { index in
             guard let frame = frames[index], let y = initialY[index] else { return false }
@@ -88,10 +88,10 @@ struct DesktopLyricScrollTransition {
         duration = min(fullDuration, maximumDuration ?? fullDuration)
         guard duration > 0 else { return }
         let scale = duration / fullDuration
-        rows = Dictionary(uniqueKeysWithValues: plan.map { index, offset, delay in
+        rows = Dictionary(plan.map { index, offset, delay in
             (index, Row(initialOffset: offset, delay: delay * scale, spring: spring,
                         settlingDuration: settling * scale, timeScale: 1 / scale, startedAt: date))
-        })
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     func position(for index: Int) -> DesktopLyricScrollPosition.Phase {

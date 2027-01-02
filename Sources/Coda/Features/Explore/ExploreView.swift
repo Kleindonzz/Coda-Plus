@@ -39,6 +39,7 @@ struct ToplistsView: View {
                 }
                 .buttonStyle(.interactiveCard)
                 .homeCoverPlayButton(context: .playlist(id: toplist.id, name: toplist.name), title: toplist.name)
+                .coverLongPressMenu(context: .playlist(id: toplist.id, name: toplist.name))
             }
         } else if model.failedToplistProviders.contains(provider) {
             ErrorStateView(message: String(localized: "网络连接失败")) {
@@ -89,6 +90,7 @@ struct ProviderToplistsView: View {
                             }
                             .buttonStyle(.cardPress)
                             .homeCoverPlayButton(context: .playlist(id: toplist.id, name: toplist.name), title: toplist.name)
+                            .coverLongPressMenu(context: .playlist(id: toplist.id, name: toplist.name))
                         }
                     }
                 } else if model.failedToplistProviders.contains(provider) {

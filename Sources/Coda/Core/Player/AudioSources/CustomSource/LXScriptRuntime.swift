@@ -76,6 +76,16 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     /// Evaluates the script and waits for its `inited` event.
     func load(script: String, info: [String: String]) async throws -> Capabilities {
+        try await withTaskCancellationHandler {
+            try await loadUnchecked(script: script, info: info)
+        } onCancel: {
+            // An in-flight load must not keep evaluating and firing
+            // network requests after its caller gave up on it.
+            close()
+        }
+    }
+
+    private func loadUnchecked(script: String, info: [String: String]) async throws -> Capabilities {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capabilities, Error>) in
             queue.async { [self] in
                 guard let context = JSContext(virtualMachine: JSVirtualMachine()) else {
@@ -116,9 +126,16 @@ final class LXScriptRuntime: @unchecked Sendable {
             "id": id, "source": platform, "action": "musicUrl",
             "info": ["type": quality, "musicInfo": musicInfo],
         ]
+        let cancelled = LockedFlag()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
                 queue.async { [self] in
+                    // Cancelled before this block ran: never start the
+                    // JS request (finishCall found nothing to finish).
+                    guard !cancelled.value else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     guard context != nil, !isClosed else {
                         continuation.resume(throwing: RuntimeError.notLoaded)
                         return
@@ -131,7 +148,17 @@ final class LXScriptRuntime: @unchecked Sendable {
                 }
             }
         } onCancel: {
+            cancelled.value = true
             queue.async { [weak self] in self?.finishCall(id, .failure(CancellationError())) }
+        }
+    }
+
+    private final class LockedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        var value: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return flag }
+            set { lock.lock(); flag = newValue; lock.unlock() }
         }
     }
 
@@ -152,7 +179,15 @@ final class LXScriptRuntime: @unchecked Sendable {
     private func finishInit(_ result: Result<Capabilities, Error>) {
         guard let continuation = initContinuation else { return }
         initContinuation = nil
-        if case .failure = result { context = nil }
+        if case .failure = result {
+            // The script may still have timers and requests in flight;
+            // mark closed so their callbacks cannot re-enter a context
+            // that is being released.
+            isClosed = true
+            tasks.values.forEach { $0.cancel() }
+            tasks.removeAll()
+            context = nil
+        }
         continuation.resume(with: result)
     }
 
@@ -223,6 +258,7 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 
     private func handle(_ action: String, _ payload: String) {
+        guard !isClosed else { return }
         let object = payload.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0, options: [.fragmentsAllowed]) }
         let data = object as? [String: Any] ?? [:]
         switch action {
@@ -300,6 +336,12 @@ final class LXScriptRuntime: @unchecked Sendable {
                 }
                 let http = response as? HTTPURLResponse
                 let body = body ?? Data()
+                // A script's server answering with an unbounded body would
+                // be copied several times into JS; cap it like a browser.
+                guard body.count <= 8 * 1024 * 1024 else {
+                    self.callJS("response", ["id": id, "error": "Response too large"])
+                    return
+                }
                 var payload: [String: Any] = [
                     "statusCode": http?.statusCode ?? 0,
                     "statusMessage": HTTPURLResponse.localizedString(forStatusCode: http?.statusCode ?? 0),

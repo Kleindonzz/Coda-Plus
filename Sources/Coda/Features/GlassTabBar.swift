@@ -233,81 +233,264 @@ struct GlassTabBar: View {
     var onReselect: (IOSTab) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Finger x (in content space) while actively dragging the pill; nil at rest.
-    @State private var dragX: CGFloat?
-    @State private var isDragging = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+    /// Finger down: the selection pill is grown into the lens.
+    @State private var lensActive = false
+    /// Lens centre (content space) while the finger is down.
+    @State private var lensCenter: CGFloat?
+    @State private var dragStartCenter: CGFloat = 0
+    @State private var maxDragDistance: CGFloat = 0
+    @State private var dragVelocity: CGFloat = 0
+    @State private var lastDragLocationX: CGFloat?
+    @State private var lastDragTime: Date?
+    @State private var velocityGeneration = 0
+    @State private var dragVisitedOther = false
+    /// Content width, read once per layout so the gesture can map
+    /// finger x to segments without a GeometryReader in the label tree.
+    @State private var contentWidth: CGFloat = 0
 
     private let innerInset: CGFloat = 4
     private let contentHeight: CGFloat = 56
-    private var settle: Animation {
-        reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.82)
+
+    private var cellWidth: CGFloat {
+        max(contentWidth, 1) / CGFloat(max(items.count, 1))
+    }
+    private var selectedIndex: Int {
+        items.firstIndex { $0.tab == selection } ?? 0
+    }
+    private func segmentCenter(_ index: Int) -> CGFloat {
+        cellWidth * (CGFloat(index) + 0.5)
+    }
+    private func index(for x: CGFloat) -> Int {
+        min(max(Int(x / max(cellWidth, 1)), 0), max(items.count - 1, 0))
+    }
+    private var effectiveCenter: CGFloat {
+        lensCenter.map { displayedCenter(raw: $0) }
+            ?? segmentCenter(selectedIndex)
+    }
+    private var previewIndex: Int { index(for: effectiveCenter) }
+    private var lensStretch: CGFloat {
+        guard lensActive, !reduceMotion else { return 0 }
+        let speed = abs(dragVelocity)
+        return 0.16 * speed / (speed + 700)
+    }
+
+    /// Magnetic pull toward segment centres plus an end rubber band,
+    /// matching the top capsule's lens feel.
+    private func displayedCenter(raw: CGFloat) -> CGFloat {
+        let lo = segmentCenter(0)
+        let hi = segmentCenter(max(items.count - 1, 0))
+        guard !reduceMotion else { return min(max(raw, lo), hi) }
+        if raw < lo { return lo - min((lo - raw) * 0.18, 12) }
+        if raw > hi { return hi + min((raw - hi) * 0.18, 12) }
+        let nearest = segmentCenter(index(for: raw))
+        let offset = raw - nearest
+        let pull = 0.32 * exp(-pow(Double(offset) / 18, 2))
+        return nearest + offset * CGFloat(1 - pull)
+    }
+
+    // Same motion vocabulary as the top capsule (press/morph/release),
+    // all state-bound outside the glass container.
+    private var settleSpring: Animation {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        return lensActive
+            ? .spring(response: 0.32, dampingFraction: 0.62)
+            : .spring(response: 0.38, dampingFraction: 0.72)
+    }
+    private var morphSpring: Animation {
+        reduceMotion ? .easeOut(duration: 0.15)
+                     : .spring(response: 0.34, dampingFraction: 0.78)
+    }
+    /// Dragging tracks the finger 1:1 (the magnetic pull in
+    /// `displayedCenter` supplies the feel); a state-bound spring on
+    /// the centre fought every onChanged and the lens visibly stayed
+    /// put while the selection still switched on release. Springs
+    /// only fly the lens on press and snap it home on release.
+    private var centerAnimation: Animation? {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        if lensActive && maxDragDistance > 2 { return nil }
+        return lensActive ? morphSpring
+                          : .spring(response: 0.38, dampingFraction: 0.72)
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let count = max(items.count, 1)
-            let cellW = max(geo.size.width, 1) / CGFloat(count)
-            let selectedIndex = items.firstIndex { $0.tab == selection } ?? 0
-            let restX = cellW * (CGFloat(selectedIndex) + 0.5)
-            let pillX = isDragging
-                ? min(max(dragX ?? restX, cellW / 2), geo.size.width - cellW / 2)
-                : restX
-
-            ZStack(alignment: .leading) {
-                selectionPill
-                    .frame(width: cellW - 8, height: contentHeight)
-                    .position(x: pillX, y: geo.size.height / 2)
-
+        ZStack(alignment: .topLeading) {
+            rail
+            // Lens BELOW the labels: clear glass over the label
+            // refracts the text itself into a blurred double image
+            // on device. Under the labels it still refracts the
+            // page beneath; the text stays sharp on top.
+            lens
+            HStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    Button {
-                        if selection == item.tab { onReselect(item.tab) }
-                        else { withAnimation(settle) { selection = item.tab } }
-                    } label: {
-                        itemLabel(item)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selection == item.tab ? .isSelected : [])
-                    .frame(width: cellW, height: contentHeight)
-                    .position(x: cellW * (CGFloat(index) + 0.5), y: contentHeight / 2)
+                    segment(item, index: index)
                 }
             }
-            .contentShape(Rectangle())
-            .simultaneousGesture(dragGesture(cellW: cellW, count: count))
+            .padding(innerInset)
+            .allowsHitTesting(false)
         }
-        .frame(height: contentHeight)
-        .padding(innerInset)
+        .frame(height: contentHeight + innerInset * 2)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            contentWidth = max(0, width - innerInset * 2)
+        }
+        .animation(settleSpring, value: lensActive)
+        .animation(morphSpring, value: selection)
+        .animation(centerAnimation, value: effectiveCenter)
+        .contentShape(Capsule())
+        .gesture(lensGesture)
         .blocksTouchPassThrough(in: Capsule())
-        .modifier(LegacyTabSurface())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("页面切换")
+        .accessibilityValue(items[selectedIndex].title)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                selection = items[min(selectedIndex + 1, items.count - 1)].tab
+            case .decrement:
+                selection = items[max(selectedIndex - 1, 0)].tab
+            @unknown default:
+                break
+            }
+        }
     }
 
-    private func itemLabel(_ item: GlassTabBar.Item) -> some View {
-        TabBarItemLabel(title: Text(item.title), icon: item.icon, isSelected: selection == item.tab)
+    /// Outer rail: fully transparent, NOT material. A material
+    /// rail blurs the page first, leaving the lens nothing sharp to
+    /// refract — on device the pressed lens showed no distortion at
+    /// all. No fill, no white rim, no painted backing at all (user
+    /// direction: fully transparent, no white base); only the clear
+    /// glass lens and a faint shadow read over the page. Reduce
+    /// Transparency turns it opaque.
+    private var rail: some View {
+        Group {
+            if reduceTransparency {
+                Capsule().fill(Platform.windowBackgroundColor)
+            } else {
+                Capsule().fill(.clear)
+            }
+        }
+        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+        .allowsHitTesting(false)
     }
 
-    private var selectionPill: some View { TabSelectionPill() }
-
-    private func index(for x: CGFloat, cellW: CGFloat, count: Int) -> Int {
-        min(max(Int(x / cellW), 0), count - 1)
+    private func segment(_ item: Item, index: Int) -> some View {
+        let isPreview = index == previewIndex
+        let emphasized = lensActive && isPreview
+        return TabBarItemLabel(title: Text(item.title), icon: item.icon,
+                               isSelected: isPreview)
+            .frame(maxWidth: .infinity)
+            .frame(height: contentHeight)
+            .scaleEffect(reduceMotion ? 1
+                         : emphasized ? 1.14
+                         : lensActive ? 0.95 : 1)
+            .opacity(lensActive && !isPreview ? 0.75 : 1)
+            .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                    : .spring(response: 0.38, dampingFraction: 0.66)
+                                        .delay(0.03),
+                       value: lensActive)
+            .animation(reduceMotion ? .easeOut(duration: 0.15)
+                                    : .spring(response: 0.38, dampingFraction: 0.66)
+                                        .delay(0.03),
+                       value: previewIndex)
+            .accessibilityHidden(true)
     }
 
-    private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 8)
+    /// The selection pill / pressed lens: one untinted glass surface
+    /// above the labels, grown past the bar on press and offset after
+    /// the finger while dragging. Hit testing stays on so the glass
+    /// receives the touch its `.interactive()` deformation tracks;
+    /// the container drag gesture still owns the movement.
+    private var lens: some View {
+        let grown = lensActive && !reduceMotion
+        let width = grown ? cellWidth + 30 : max(cellWidth - 8, 1)
+        let height = grown ? contentHeight + 14 : contentHeight
+        return Capsule()
+            .fill(.clear)
+            .frame(width: width, height: height)
+            .modifier(LensGlassSurface(lensActive: lensActive))
+            .shadow(color: .black.opacity(grown ? 0.18 : 0.08),
+                    radius: grown ? 12 : 4,
+                    y: grown ? 5 : 1)
+            .scaleEffect(x: 1 + lensStretch, y: 1 - lensStretch * 0.35)
+            .offset(x: innerInset + effectiveCenter - width / 2,
+                    y: (contentHeight + innerInset * 2 - height) / 2)
+            .opacity(contentWidth > 0 ? 1 : 0)
+    }
+
+    private var lensGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
-                // Wait for a clear horizontal intent before "lifting" the pill,
-                // so a plain tap slides rather than teleporting to the finger.
-                guard abs(value.translation.width) > abs(value.translation.height), !items.isEmpty else { return }
-                if !isDragging && abs(value.translation.width) < 8 { return }
-                isDragging = true
-                dragX = value.location.x
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                if tab != selection { selection = tab }   // live switch, pill tracks finger
+                guard contentWidth > 0, !items.isEmpty else { return }
+                // Content space excludes the rail inset.
+                let x = value.location.x - innerInset
+                if !lensActive {
+                    let pressed = index(for: value.startLocation.x - innerInset)
+                    dragStartCenter = segmentCenter(pressed)
+                    maxDragDistance = 0
+                    dragVisitedOther = pressed != selectedIndex
+                    lastDragLocationX = x
+                    lastDragTime = value.time
+                    dragVelocity = pressed == selectedIndex || reduceMotion
+                        ? 0
+                        : (pressed > selectedIndex ? 950 : -950)
+                    lensActive = true
+                    scheduleVelocityDecay()
+                } else if let lastX = lastDragLocationX,
+                          let lastTime = lastDragTime {
+                    let dt = value.time.timeIntervalSince(lastTime)
+                    if dt > 0.001 {
+                        let instant = min(max((x - lastX) / CGFloat(dt),
+                                              -2500), 2500)
+                        dragVelocity += (instant - dragVelocity) * 0.4
+                    }
+                    lastDragLocationX = x
+                    lastDragTime = value.time
+                    scheduleVelocityDecay()
+                }
+                maxDragDistance = max(maxDragDistance,
+                                      abs(value.translation.width))
+                lensCenter = dragStartCenter + value.translation.width
+                if previewIndex != selectedIndex { dragVisitedOther = true }
             }
-            .onEnded { value in
-                guard isDragging, !items.isEmpty else { return }
-                let tab = items[index(for: value.location.x, cellW: cellW, count: count)].tab
-                withAnimation(settle) { selection = tab; dragX = nil; isDragging = false }
+            .onEnded { _ in
+                guard lensActive, !items.isEmpty else { return }
+                let wasTap = maxDragDistance < 10
+                var target = previewIndex
+                if !wasTap, !reduceMotion,
+                   !(dragVisitedOther && target == selectedIndex) {
+                    let projected = effectiveCenter
+                        + min(max(dragVelocity * 0.06, -cellWidth / 2),
+                              cellWidth / 2)
+                    target = index(for: projected)
+                }
+                velocityGeneration += 1
+                dragVisitedOther = false
+                dragVelocity = 0
+                lastDragLocationX = nil
+                lastDragTime = nil
+                lensActive = false
+                lensCenter = nil
+                if items[target].tab != selection {
+                    selection = items[target].tab
+                } else if wasTap {
+                    onReselect(selection)
+                }
             }
+    }
+
+    private func scheduleVelocityDecay() {
+        guard !reduceMotion else { return }
+        velocityGeneration += 1
+        let generation = velocityGeneration
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard generation == velocityGeneration, lensActive,
+                  dragVelocity != 0 else { return }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.70)) {
+                dragVelocity = 0
+            }
+        }
     }
 }
 
@@ -341,7 +524,7 @@ extension AnyTransition {
     }
 }
 
-/// One tab bar item: icon over title, tinted when selected.
+/// One tab bar item: icon over title, full-strength when selected.
 struct TabBarItemLabel: View {
     struct Metrics {
         var iconSize: CGFloat = 23
@@ -357,6 +540,7 @@ struct TabBarItemLabel: View {
     let icon: String
     let isSelected: Bool
     var metrics: Metrics = .regular
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: metrics.spacing) {
@@ -371,34 +555,20 @@ struct TabBarItemLabel: View {
             }
             if let title {
                 title
-                    .font(.system(size: metrics.titleSize, weight: .semibold))
+                    .font(.system(size: metrics.titleSize,
+                                  weight: isSelected ? .bold : .medium))
                     .lineLimit(1)
             }
         }
+        // Selected label near-black, matching the top capsule
+        // (near white in dark mode); unselected secondary.
         .foregroundStyle(isSelected
-                         ? AnyShapeStyle(Theme.accent)
-                         : AnyShapeStyle(Color.primary.opacity(0.8)))
+                         ? AnyShapeStyle(colorScheme == .dark
+                                         ? Color(white: 0.92)
+                                         : Color(white: 0.08))
+                         : AnyShapeStyle(Color.secondary))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-    }
-}
-
-/// The sliding indicator — a bar-height capsule with Telegram's faint tint.
-struct TabSelectionPill: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Capsule(style: .continuous)
-            .fill(colorScheme == .dark
-                  ? Color.white.opacity(0.10)
-                  : Color.black.opacity(0.075))
-    }
-}
-
-/// Shared floating glass material for the tab capsule.
-struct LegacyTabSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content.modifier(FloatingGlassSurface(shape: Capsule(), interactive: true))
     }
 }
 
@@ -1176,3 +1346,420 @@ private struct MiniPlayerZoomSource: ViewModifier {
         #endif
     }
 }
+
+/// The single selection lens surface shared by the top capsule and the
+/// bottom bar. No tint at all: an accent tint covered the pill in red
+/// on device and killed the refraction. It is untinted `.clear`
+/// glass at rest and while pressed alike, so
+/// the labels and page content under it stay sharp in the middle and
+/// distort at the rim — the magnifying-lens look of the system tab
+/// bar. `.regular` frosts everything under it, which read as no
+/// lens at all, so the pill is `.clear` at rest and pressed alike
+/// (user direction: fully transparent liquid glass); only Reduce
+/// Transparency falls back to `.regular`. Before OS 26 there is no
+/// refraction to be had, so the surface is transparent plus the rim
+/// the caller draws; it sits above the labels, so a material here
+/// would blur the text.
+private struct LensGlassSurface: ViewModifier {
+    /// Finger down or at rest: clear glass either way.
+    let lensActive: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content.glassEffect(
+                reduceTransparency
+                    ? .regular.interactive()
+                    : .clear.interactive(),
+                in: Capsule())
+        } else {
+            legacy(content)
+        }
+        #else
+        legacy(content)
+        #endif
+    }
+
+    private func legacy(_ content: Content) -> some View {
+        content.background {
+            Capsule().fill(reduceTransparency
+                           ? Platform.windowBackgroundColor
+                           : Color.clear)
+        }
+    }
+}
+
+#if os(iOS)
+/// Floating liquid-glass top capsule switching 推荐/探索/音乐库, replacing
+/// the tab roots' large titles when 顶部样式 is 悬浮顶栏胶囊.
+///
+/// Modelled on the system tab bar's Liquid Glass lens: at rest the
+/// selected segment is a light glass pill; pressing grows it into a
+/// magnifying lens taller and wider than the capsule itself, the
+/// segment under it swells under the clear lens, dragging
+/// carries the lens across segments with a fluid lag and a live
+/// preview, and releasing springs it shut onto the segment it covers.
+/// A quick tap flies the lens to the tapped segment and settles the
+/// same way, so the pill stretches instead of teleporting. Each phase
+/// has its own spring: press overshoots elastically, the label swells
+/// a beat behind the glass, dragging stretches the lens with finger
+/// velocity and lightly magnetises to segment centres, and release
+/// projects the flick momentum before rebounding onto its segment.
+struct FloatingTopCapsule: View {
+    let selection: IOSTab
+    let onSelect: (IOSTab) -> Void
+    let onReselect: (IOSTab) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+    /// Finger down: the pill is grown into the lens.
+    @State private var lensActive = false
+    /// Lens centre while the finger is down; nil rests on the selection.
+    @State private var lensCenter: CGFloat?
+    @State private var dragStartCenter: CGFloat = 0
+    @State private var maxDragDistance: CGFloat = 0
+    /// Smoothed finger velocity (pt/s) while the lens is down; drives
+    /// the velocity stretch and the release momentum projection. A tap
+    /// on another segment seeds it synthetically so the flying lens
+    /// stretches too, then the idle decay relaxes it.
+    @State private var dragVelocity: CGFloat = 0
+    @State private var lastDragLocationX: CGFloat?
+    @State private var lastDragTime: Date?
+    /// Invalidates a pending velocity-decay task when newer input lands.
+    @State private var velocityGeneration = 0
+    /// The drag has covered a segment other than the selection; a
+    /// release back on the selection then rebounds without the
+    /// momentum projection carrying it past home.
+    @State private var dragVisitedOther = false
+
+    private static let segmentWidth: CGFloat = 88
+    /// Same height as the toolbar's circular settings button
+    /// (44 on iOS), so the capsule and the gear share one row:
+    /// equal height, equal vertical centre (user direction).
+    private static let height: CGFloat = FloatingGlassCircleButton.defaultDiameter
+    private static let inset: CGFloat = 4
+    /// The grown lens overflows the capsule on every side, like the
+    /// system tab bar's, so its rim and refraction read over the page.
+    private static let lensWidth: CGFloat = 124
+    private static let lensHeight: CGFloat = 62
+
+    private var tabs: [IOSTab] { IOSTab.barItems.map(\.tab) }
+    private var selectedIndex: Int { tabs.firstIndex(of: selection) ?? 0 }
+    private var capsuleWidth: CGFloat {
+        Self.segmentWidth * CGFloat(tabs.count) + Self.inset * 2
+    }
+    private func segmentCenter(_ index: Int) -> CGFloat {
+        Self.inset + CGFloat(index) * Self.segmentWidth + Self.segmentWidth / 2
+    }
+    private var effectiveCenter: CGFloat {
+        lensCenter.map { displayedCenter(raw: $0) } ?? segmentCenter(selectedIndex)
+    }
+
+    /// Where the lens actually sits for a raw finger centre: a light
+    /// magnetic pull toward the nearest segment centre (strongest at
+    /// the centre, gone at the boundary, so the preview flip point
+    /// does not move) and a rubber band past either end instead of a
+    /// hard stop. Reduce Motion tracks 1:1 with a plain clamp.
+    private func displayedCenter(raw: CGFloat) -> CGFloat {
+        let lo = segmentCenter(0)
+        let hi = segmentCenter(tabs.count - 1)
+        guard !reduceMotion else { return min(max(raw, lo), hi) }
+        if raw < lo { return lo - min((lo - raw) * 0.18, 12) }
+        if raw > hi { return hi + min((raw - hi) * 0.18, 12) }
+        let nearest = segmentCenter(index(for: raw))
+        let offset = raw - nearest
+        let pull = 0.32 * exp(-pow(Double(offset) / 18, 2))
+        return nearest + offset * CGFloat(1 - pull)
+    }
+
+    private func index(for x: CGFloat) -> Int {
+        let raw = Int(((x - Self.inset) / Self.segmentWidth).rounded(.down))
+        return min(max(raw, 0), tabs.count - 1)
+    }
+
+    /// Velocity stretch: the lens elongates along its travel and
+    /// thins slightly, saturating instead of growing without bound.
+    private var lensStretch: CGFloat {
+        guard lensActive, !reduceMotion else { return 0 }
+        let speed = abs(dragVelocity)
+        return 0.18 * speed / (speed + 700)
+    }
+    /// Segment the lens currently covers; the selection at rest.
+    private var previewIndex: Int {
+        let raw = Int(((effectiveCenter - Self.inset) / Self.segmentWidth).rounded(.down))
+        return min(max(raw, 0), tabs.count - 1)
+    }
+    private var sliderWidth: CGFloat {
+        lensActive && !reduceMotion ? Self.lensWidth : Self.segmentWidth
+    }
+    private var sliderHeight: CGFloat {
+        lensActive && !reduceMotion
+            ? Self.lensHeight
+            : Self.height - Self.inset * 2
+    }
+    // Motion vocabulary (apple-motion-feel: bounce is earned by
+    // momentum, response stays in 0.3–0.4s). One spring per phase
+    // instead of one settle for everything, all state-bound below so
+    // rapid input retargets mid-flight instead of queueing.
+    /// Press: the lens grows with a small elastic overshoot past its
+    /// grown size, then settles — never a linear swell.
+    private var pressSpring: Animation {
+        .spring(response: 0.32, dampingFraction: 0.62)
+    }
+    /// Release: momentum-driven, so it may overshoot — the lens lands
+    /// past the segment centre and rebounds while it shrinks shut.
+    private var releaseSpring: Animation {
+        .spring(response: 0.38, dampingFraction: 0.72)
+    }
+    /// Grow on the way down, snap-and-shrink on the way up.
+    private var settleSpring: Animation {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        return lensActive ? pressSpring : releaseSpring
+    }
+    /// Preview/selection morph between cells: nearer critically
+    /// damped, since a tap or a boundary crossing threw nothing.
+    private var morphSpring: Animation {
+        reduceMotion ? .easeOut(duration: 0.15)
+                     : .spring(response: 0.34, dampingFraction: 0.78)
+    }
+    /// Labels follow the lens a beat behind it (30ms stagger, slightly
+    /// softer spring), so icon and title swell after the glass does.
+    private var labelSpring: Animation {
+        reduceMotion ? .easeOut(duration: 0.15)
+                     : .spring(response: 0.38, dampingFraction: 0.66)
+                        .delay(0.03)
+    }
+    /// Dragging tracks the finger 1:1 — a state-bound spring on the
+    /// centre fought every onChanged and the lens visibly stayed put
+    /// while the selection still switched on release. The magnetic
+    /// pull in `displayedCenter` supplies the fluid feel; springs
+    /// only fly the lens on press and snap it home on release.
+    private var centerAnimation: Animation? {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        if lensActive && maxDragDistance > 2 { return nil }
+        return lensActive ? morphSpring : releaseSpring
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            rail
+            // Lens BELOW the labels (single surface, offset after
+            // the finger): glass over the label refracts the text
+            // into a blurred double image on device （顶栏模糊）.
+            // Under the labels it refracts the page beneath and
+            // the selected text stays sharp.
+            lens
+            HStack(spacing: 0) {
+                ForEach(Array(IOSTab.barItems.enumerated()), id: \.element.tab) { index, item in
+                    segment(item, index: index)
+                }
+            }
+            .padding(Self.inset)
+            .allowsHitTesting(false)
+        }
+        .frame(width: capsuleWidth, height: Self.height)
+        // State-bound animation outside the glass container: wrapping
+        // the tap/drag mutations in withAnimation captures stale state
+        // on rapid input and desyncs the morph.
+        .animation(settleSpring, value: lensActive)
+        .animation(morphSpring, value: selection)
+        .animation(centerAnimation, value: effectiveCenter)
+        .contentShape(Capsule())
+        .gesture(lensGesture)
+        .blocksTouchPassThrough(in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("页面切换")
+        .accessibilityValue(IOSTab.barItems[selectedIndex].title)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                onSelect(tabs[min(selectedIndex + 1, tabs.count - 1)])
+            case .decrement:
+                onSelect(tabs[max(selectedIndex - 1, 0)])
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    /// Outer rail: fully transparent, NOT material and NOT glass.
+    /// The km pattern's material rail blurred the page first,
+    /// leaving the lens nothing sharp to refract — on device the
+    /// pressed lens showed no distortion at all, and a glass rail
+    /// would mute the lens the same way. No fill at all (user
+    /// direction: fully transparent, no white base); no white rim
+    /// stroke either — it read as a white pill on device. Only the
+    /// clear glass lens and a faint shadow remain. Reduce
+    /// Transparency turns it opaque.
+    private var rail: some View {
+        Group {
+            if reduceTransparency {
+                Capsule().fill(Platform.windowBackgroundColor)
+            } else {
+                Capsule().fill(.clear)
+            }
+        }
+        .frame(width: capsuleWidth, height: Self.height)
+        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+        .allowsHitTesting(false)
+    }
+
+    /// The selection pill / pressed lens: one untinted glass surface
+    /// above the labels, grown past the capsule on press and offset
+    /// after the finger while dragging. Hit testing stays on so the
+    /// glass receives the touch its `.interactive()` deformation
+    /// tracks; the container drag gesture still owns the movement.
+    /// No painted fill over the glass and no tint: both flattened the
+    /// refraction on device (milky pill, then red cover).
+    private var lens: some View {
+        Capsule()
+            .fill(.clear)
+            .frame(width: sliderWidth, height: sliderHeight)
+            .modifier(LensGlassSurface(lensActive: lensActive))
+            .shadow(color: .black.opacity(lensActive ? 0.18 : 0.08),
+                    radius: lensActive ? 12 : 4,
+                    y: lensActive ? 5 : 1)
+            // Transform, not frame: the stretch interpolates exactly
+            // and never forces layout while the finger is moving.
+            .scaleEffect(x: 1 + lensStretch, y: 1 - lensStretch * 0.35)
+            .offset(x: effectiveCenter - sliderWidth / 2,
+                    y: (Self.height - sliderHeight) / 2)
+    }
+
+    private func segment(_ item: GlassTabBar.Item, index: Int) -> some View {
+        let isPreview = index == previewIndex
+        // Under the lens the covered segment magnifies, as in the
+        // system tab bar; the rest recede.
+        let emphasized = lensActive && isPreview
+        return HStack(spacing: 5) {
+            Image(systemName: item.icon)
+                .font(.system(size: 14,
+                              weight: isPreview ? .bold : .semibold))
+            Text(item.title)
+                .font(.system(size: 15,
+                              weight: isPreview ? .bold : .medium))
+                .lineLimit(1)
+        }
+        // Selected label near-black bold per user direction (near
+        // white in dark mode so it stays readable); unselected
+        // secondary. The glass is fully transparent, so the label
+        // contrast carries the selection.
+        .foregroundStyle(isPreview
+                         ? AnyShapeStyle(colorScheme == .dark
+                                         ? Color(white: 0.92)
+                                         : Color(white: 0.08))
+                         : AnyShapeStyle(Color.secondary))
+        .frame(width: Self.segmentWidth, height: Self.height - Self.inset * 2)
+        .scaleEffect(reduceMotion ? 1
+                     : emphasized ? 1.18
+                     : lensActive ? 0.94 : 1)
+        .opacity(lensActive && !isPreview ? 0.75 : 1)
+        // The label's own staggered spring; the lens above it keeps
+        // the container-level phase/centre animations.
+        .animation(labelSpring, value: lensActive)
+        .animation(labelSpring, value: previewIndex)
+        .accessibilityHidden(true)
+    }
+
+    private var lensGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                if !lensActive {
+                    // The lens forms over the pressed segment, so a
+                    // press on another page previews it before release.
+                    let pressed = index(for: value.startLocation.x)
+                    dragStartCenter = segmentCenter(pressed)
+                    maxDragDistance = 0
+                    dragVisitedOther = pressed != selectedIndex
+                    lastDragLocationX = value.location.x
+                    lastDragTime = value.time
+                    // A press away from the selection flies the lens
+                    // there; seed the stretch so the flight elongates
+                    // and relaxes on arrival, like a fast drag does.
+                    dragVelocity = pressed == selectedIndex || reduceMotion
+                        ? 0
+                        : (pressed > selectedIndex ? 950 : -950)
+                    lensActive = true
+                    scheduleVelocityDecay()
+                } else if let lastX = lastDragLocationX,
+                          let lastTime = lastDragTime {
+                    // Manual velocity (DragGesture.Value.velocity is
+                    // iOS 17+; deployment is iOS 16), exponentially
+                    // smoothed so one jittery sample cannot spike the
+                    // stretch.
+                    let dt = value.time.timeIntervalSince(lastTime)
+                    if dt > 0.001 {
+                        let instant = min(max(
+                            (value.location.x - lastX) / CGFloat(dt),
+                            -2500), 2500)
+                        dragVelocity += (instant - dragVelocity) * 0.4
+                    }
+                    lastDragLocationX = value.location.x
+                    lastDragTime = value.time
+                    scheduleVelocityDecay()
+                }
+                maxDragDistance = max(maxDragDistance,
+                                      abs(value.translation.width))
+                // Raw centre, unclamped: displayedCenter adds the
+                // magnetic pull and the end rubber band.
+                lensCenter = dragStartCenter + value.translation.width
+                if previewIndex != selectedIndex { dragVisitedOther = true }
+            }
+            .onEnded { _ in
+                let wasTap = maxDragDistance < 10
+                var target = previewIndex
+                if !wasTap, !reduceMotion,
+                   !(dragVisitedOther && target == selectedIndex) {
+                    // Momentum projection: a flick released short of
+                    // the boundary still carries into the next
+                    // segment; capped at half a segment so it can
+                    // never skip one. Dragging back onto the current
+                    // segment projects within it, so the release just
+                    // rebounds home without switching or re-selecting.
+                    let projected = effectiveCenter
+                        + min(max(dragVelocity * 0.06,
+                                  -Self.segmentWidth / 2),
+                              Self.segmentWidth / 2)
+                    target = index(for: projected)
+                }
+                velocityGeneration += 1
+                dragVisitedOther = false
+                dragVelocity = 0
+                lastDragLocationX = nil
+                lastDragTime = nil
+                lensActive = false
+                lensCenter = nil
+                if tabs[target] != selection {
+                    onSelect(tabs[target])
+                } else if wasTap {
+                    onReselect(selection)
+                }
+            }
+    }
+
+    /// No onChanged fires while the finger holds still, so without
+    /// this a fast drag stopped mid-press would freeze the lens in
+    /// its stretched shape. After ~90ms without movement the stretch
+    /// springs back to round; newer input invalidates the task.
+    private func scheduleVelocityDecay() {
+        guard !reduceMotion else { return }
+        velocityGeneration += 1
+        let generation = velocityGeneration
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard generation == velocityGeneration, lensActive,
+                  dragVelocity != 0 else { return }
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15)
+                                       : .spring(response: 0.32,
+                                                 dampingFraction: 0.70)) {
+                dragVelocity = 0
+            }
+        }
+    }
+}
+
+#endif

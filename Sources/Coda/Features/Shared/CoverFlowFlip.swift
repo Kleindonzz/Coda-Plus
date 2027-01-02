@@ -470,8 +470,8 @@ final class CoverFlowFlip {
 
 /// One cover with its reflection, turning about the cover's center.
 final class CoverFlowCardLayer: CALayer {
-    static let stillActions: [String: CAAction] = Dictionary(uniqueKeysWithValues:
-        ["position", "bounds", "transform", "opacity", "contents", "hidden", "sublayers", "backgroundColor", "onOrderIn", "onOrderOut"].map { ($0, NSNull()) })
+    static let stillActions: [String: CAAction] = Dictionary(
+        ["position", "bounds", "transform", "opacity", "contents", "hidden", "sublayers", "backgroundColor", "onOrderIn", "onOrderOut"].map { ($0, NSNull()) }, uniquingKeysWith: { first, _ in first })
 
     let shade = CALayer()
     private let face = CALayer()

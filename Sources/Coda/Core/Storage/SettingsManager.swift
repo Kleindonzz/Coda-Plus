@@ -50,6 +50,7 @@ enum DownloadQuality: String, CaseIterable, Identifiable {
     case exhigh
     case lossless
     case hires
+    case jyeffect
     case master
 
     var id: String { rawValue }
@@ -63,6 +64,7 @@ enum DownloadQuality: String, CaseIterable, Identifiable {
         case .exhigh: return .exhigh
         case .lossless: return .lossless
         case .hires: return .hires
+        case .jyeffect: return .jyeffect
         case .master: return .jymaster
         }
     }
@@ -128,6 +130,22 @@ enum BottomBarStyle: String, CaseIterable, Identifiable {
         switch self {
         case .scrollCollapse: return String(localized: "滚动收缩")
         case .safari: return "Safari"
+        }
+    }
+}
+
+/// The iPhone portrait top chrome of the three tab roots: the official
+/// large titles, or a floating liquid-glass capsule switching 推荐/探索/音乐库.
+enum TopBarStyle: String, CaseIterable, Identifiable {
+    case official
+    case floatingCapsule
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .official: return String(localized: "官方样式")
+        case .floatingCapsule: return String(localized: "悬浮顶栏胶囊")
         }
     }
 }
@@ -225,7 +243,7 @@ enum PlaybackSourceMode: String, CaseIterable, Identifiable, Sendable {
 /// One stop on the expected-quality slider. Spatial audio is a separate
 /// switch, since it is a different mix rather than a higher tier.
 enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
-    case standard, higher, exhigh, lossless, hires, master, highest
+    case standard, higher, exhigh, lossless, hires, jyeffect, master, highest
 
     var id: String { rawValue }
 
@@ -236,6 +254,7 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .exhigh: return String(localized: "极高")
         case .lossless: return String(localized: "无损")
         case .hires: return String(localized: "Hi-Res")
+        case .jyeffect: return String(localized: "高清臻音")
         case .master: return String(localized: "母带")
         case .highest: return String(localized: "最高")
         }
@@ -249,6 +268,7 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .exhigh: return String(localized: "320 kbps")
         case .lossless: return String(localized: "16 bit / 44.1 kHz")
         case .hires: return String(localized: "24 bit 及以上")
+        case .jyeffect: return String(localized: "臻音音效，没有时取最好的一档")
         case .master: return String(localized: "母带音质，没有时取最好的一档")
         case .highest: return String(localized: "取能播放的最高一档")
         }
@@ -262,6 +282,7 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .exhigh: return .exhigh
         case .lossless: return .lossless
         case .hires: return .hires
+        case .jyeffect: return .jyeffect
         case .master: return .jymaster
         case .highest: return nil
         }
@@ -274,7 +295,8 @@ enum PlaybackQualityLevel: String, CaseIterable, Identifiable, Sendable {
         case .higher: self = .higher
         case .exhigh: self = .exhigh
         case .lossless: self = .lossless
-        case .hires, .jyeffect, .sky: self = .hires
+        case .hires, .sky: self = .hires
+        case .jyeffect: self = .jyeffect
         case .jymaster: self = .master
         }
     }
@@ -323,6 +345,8 @@ final class SettingsManager: ObservableObject {
         static let mixWithOtherApps = "settings.mixWithOtherApps"
         static let shakeToRotate = "settings.shakeToRotate"
         static let bottomBarStyle = "settings.bottomBarStyle"
+        static let lyricsAutoFullscreen = "settings.lyricsAutoFullscreen"
+        static let topBarStyle = "settings.topBarStyle"
         #endif
         #if os(macOS)
         static let systemNowPlaying = "settings.systemNowPlayingEnabled"
@@ -590,6 +614,18 @@ final class SettingsManager: ObservableObject {
     @Published var bottomBarStyle: BottomBarStyle {
         didSet { RunLog.setting("底栏样式", oldValue, bottomBarStyle); UserDefaults.standard.set(bottomBarStyle.rawValue, forKey: Keys.bottomBarStyle) }
     }
+
+    /// Lyrics page controls fade out after 3s idle while playing, leaving
+    /// full-screen lyrics. On until chosen otherwise, as before the switch
+    /// existed; off keeps the controls shown (tap/scroll hiding still works).
+    @Published var lyricsAutoFullscreen: Bool {
+        didSet { RunLog.setting("歌词自动全屏", oldValue, lyricsAutoFullscreen); UserDefaults.standard.set(lyricsAutoFullscreen, forKey: Keys.lyricsAutoFullscreen) }
+    }
+
+    /// iPhone portrait top style; official large titles until chosen otherwise.
+    @Published var topBarStyle: TopBarStyle {
+        didSet { RunLog.setting("顶部样式", oldValue, topBarStyle); UserDefaults.standard.set(topBarStyle.rawValue, forKey: Keys.topBarStyle) }
+    }
     #endif
 
     #if os(macOS)
@@ -687,6 +723,9 @@ final class SettingsManager: ObservableObject {
         shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
         bottomBarStyle = defaults.string(forKey: Keys.bottomBarStyle)
             .flatMap(BottomBarStyle.init) ?? .scrollCollapse
+        lyricsAutoFullscreen = defaults.object(forKey: Keys.lyricsAutoFullscreen) as? Bool ?? true
+        topBarStyle = defaults.string(forKey: Keys.topBarStyle)
+            .flatMap(TopBarStyle.init) ?? .official
         #endif
         #if os(macOS)
         systemNowPlayingEnabled = defaults.object(forKey: Keys.systemNowPlaying) as? Bool ?? true

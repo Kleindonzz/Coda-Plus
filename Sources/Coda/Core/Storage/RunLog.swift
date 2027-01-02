@@ -55,6 +55,17 @@ public enum RunLog {
     // MARK: - Writing
 
     static func info(_ category: Category, _ message: String) { write(.info, category, message) }
+
+    /// Synchronous variant for crash breadcrumbs: the line is on disk
+    /// before the caller goes on, so a crash or jetsam right after still
+    /// leaves it in the log (the async queue loses its tail).
+    static func infoSync(_ category: Category, _ message: String) {
+        let date = Date()
+        queue.sync {
+            let body = message.replacingOccurrences(of: "\n", with: " ⏎ ")
+            append("\(formatter.string(from: date)) [\(category.rawValue)] \(body)\n")
+        }
+    }
     static func warning(_ category: Category, _ message: String) { write(.warning, category, message) }
     static func error(_ category: Category, _ message: String) { write(.error, category, message) }
 

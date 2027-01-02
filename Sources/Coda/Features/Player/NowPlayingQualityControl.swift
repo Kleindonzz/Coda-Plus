@@ -7,8 +7,22 @@ import SwiftUI
 struct NowPlayingQualityControl: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var autoMix = PlayerService.shared.autoMixStatus
+    @ObservedObject private var downloads = DownloadManager.shared
+    @ObservedObject private var downloadProgress = DownloadManager.shared.progress
+    @ObservedObject private var cacheProgress = QualityCacheProgress.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsOptions = false
+    /// The current song's local copies by tier raw value, for the panel's
+    /// checkmarks and real file sizes; `localTrackID` says whose they are.
+    @State private var localCopies: [String: LocalCopy] = [:]
+    @State private var localTrackID: Int?
+
+    /// A file already on this device at one tier: a download, or the
+    /// playback cache's copy when there is no download at that tier.
+    private struct LocalCopy: Sendable {
+        let byteCount: Int64
+        let isDownload: Bool
+    }
 
     private var currentQuality: AudioQuality? {
         player.servedQuality.flatMap(AudioQuality.init(rawValue:))
@@ -79,94 +93,308 @@ struct NowPlayingQualityControl: View {
         MeteredDownloadCenter.shared.playbackSourceRequest = DownloadSourceRequest(track: track)
     }
 
-    /// Short tier label: 最高 and 母带 stand alone, the rest keep only
-    /// their spec beside the name.
-    private func optionTitle(_ level: PlaybackQualityLevel) -> String {
-        switch level {
-        case .highest, .master: return level.title
-        default: return "\(level.title) · \(level.detail)"
-        }
-    }
-
-    /// Compact quality pop-up shared by iOS and macOS. Picking a tier
-    /// switches the current song to it right away. The current tier is
-    /// highlighted (background, semibold, checkmark); text stays the
-    /// default colour, never the app's red accent tint.
+    /// Reference-style quality pop-up shared by iOS and macOS: platform
+    /// header, one capsule row per tier (标准 up to 母带), the playing
+    /// tier as a white capsule, a checkmark on every tier already on
+    /// this device (downloaded or cached, with its real file size), the
+    /// estimated size elsewhere, live download/cache progress while a
+    /// tier is on its way, and 切换音源 at the bottom. Picking a tier
+    /// switches the current song to it right away.
     #if os(iOS)
-    private var optionRowHeight: CGFloat { 44 }
-    private var optionFontSize: CGFloat { 15 }
-    private var panelWidth: CGFloat? { nil }
+    private var optionRowHeight: CGFloat { 38 }
+    private var optionFontSize: CGFloat { 14 }
     #else
-    private var optionRowHeight: CGFloat { 30 }
-    private var optionFontSize: CGFloat { 13 }
-    private var panelWidth: CGFloat? { 176 }
+    private var optionRowHeight: CGFloat { 32 }
+    private var optionFontSize: CGFloat { 12 }
     #endif
 
-    private var qualityOptionsPanel: some View {
-        VStack(spacing: 2) {
-            ForEach(PlaybackQualityLevel.allCases.reversed()) { level in
-                // Highlight the tier actually playing; picking one does
-                // not change the expected-quality preference.
-                let isCurrent = currentQuality.map {
-                    PlaybackQualityLevel(quality: $0, alwaysHighest: false) == level
-                } ?? false
-                Button {
-                    // Capture the service itself before dismissing: on iOS
-                    // the sheet teardown must not drop the switch task.
-                    let service = player
-                    showsOptions = false
-                    Task { await service.switchAudioQuality(to: level.quality, alwaysHighest: level == .highest) }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(optionTitle(level))
-                            .font(.system(size: optionFontSize, weight: isCurrent ? .semibold : .regular))
-                        Spacer(minLength: 8)
-                        if isCurrent {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 8)
-                    .frame(height: optionRowHeight)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7)
-                            .fill(isCurrent ? Color.primary.opacity(0.12) : .clear)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
+    /// The serving source's name: an external source when one is playing,
+    /// else the song's own platform.
+    private var sourceName: String {
+        player.externalSource ?? player.currentTrack?.provider.name ?? String(localized: "音质")
+    }
+
+    /// Estimated size from the song's length and the tier's typical
+    /// bitrate; the panel labels it 约, never as an exact figure.
+    private func sizeText(_ quality: AudioQuality) -> String? {
+        let seconds = player.duration > 0 ? player.duration : (player.currentTrack?.duration ?? 0)
+        guard seconds > 0 else { return nil }
+        let kbps: Double
+        switch quality {
+        case .standard: kbps = 128
+        case .higher: kbps = 192
+        case .exhigh: kbps = 320
+        case .lossless: kbps = 1_700
+        case .hires: kbps = 3_000
+        case .jyeffect: kbps = 2_280
+        case .sky: kbps = 890
+        case .jymaster: kbps = 5_340
+        }
+        let megabytes = kbps * seconds / 8_000
+        return String(localized: "约 \(megabytes.formatted(.number.precision(.fractionLength(1)))) MB")
+    }
+
+    /// The local copy at a tier, once the panel has read the current
+    /// song's files; nil for another song's leftovers.
+    private func localCopy(_ quality: AudioQuality) -> LocalCopy? {
+        guard localTrackID == player.currentTrack?.id else { return nil }
+        return localCopies[quality.rawValue]
+    }
+
+    /// A local tier's real size, never the estimate.
+    private func localSizeText(_ copy: LocalCopy) -> String {
+        ByteCountFormatter.string(fromByteCount: copy.byteCount, countStyle: .file)
+    }
+
+    /// One row's transfer state: a short label, the fraction when the
+    /// transfer knows its size, and whether a spinner stands in for a
+    /// fraction it does not know yet.
+    private struct RowProgress {
+        let label: String
+        let fraction: Double?
+        let isActive: Bool
+    }
+
+    private static func percent(_ fraction: Double) -> Int {
+        Int((min(max(fraction, 0), 1) * 100).rounded())
+    }
+
+    /// The current song's download at a tier first, then its cache
+    /// transfer (see `QualityCacheProgress`); nil when neither is moving.
+    private func rowProgress(_ quality: AudioQuality) -> RowProgress? {
+        guard let trackID = player.currentTrack?.id else { return nil }
+        if let job = downloads.jobs.first(where: {
+            $0.track.id == trackID && $0.quality == quality.rawValue
+                && $0.status != .complete && $0.status != .cancelled
+        }) {
+            let fraction = downloadProgress.fraction(for: job)
+            switch job.status {
+            case .downloading:
+                return RowProgress(
+                    label: fraction.map { String(localized: "下载 \(Self.percent($0))%") }
+                        ?? String(localized: "下载中"),
+                    fraction: fraction, isActive: true)
+            case .verifying:
+                return RowProgress(label: job.status.label, fraction: fraction, isActive: true)
+            case .paused:
+                return RowProgress(
+                    label: fraction.map { String(localized: "已暂停 \(Self.percent($0))%") }
+                        ?? job.status.label,
+                    fraction: fraction, isActive: false)
+            case .failed, .unavailable:
+                return RowProgress(label: job.status.label, fraction: nil, isActive: false)
+            default:
+                return RowProgress(label: job.status.label, fraction: nil, isActive: true)
             }
-            Divider().padding(.vertical, 2)
+        }
+        if let cached = cacheProgress.value(trackID: trackID, quality: quality),
+           (cached.fraction ?? 0) < 1 {
+            return RowProgress(
+                label: cached.fraction.map { String(localized: "缓存 \(Self.percent($0))%") }
+                    ?? String(localized: "缓存中"),
+                fraction: cached.fraction, isActive: true)
+        }
+        return nil
+    }
+
+    /// Reloads the local copies when the song changes or one of its
+    /// downloads completes while the panel is open.
+    private var localReloadKey: String {
+        let trackID = player.currentTrack?.id ?? 0
+        let completed = downloads.jobs
+            .filter { $0.track.id == trackID && $0.status == .complete }
+            .map(\.id.uuidString).sorted().joined(separator: ",")
+        return "\(trackID)|\(completed)"
+    }
+
+    /// Reads the song's downloaded copies and cached file, the way
+    /// 音源优选's `loadLocal` does; their tiers are checked against the
+    /// files off the main thread. A download wins its tier over the
+    /// cached copy, which is kept only where no download sits.
+    private func loadLocal() async {
+        guard let track = player.currentTrack else {
+            localCopies = [:]
+            localTrackID = nil
+            return
+        }
+        let trackID = track.id
+        let files = (try? await OfflineStore.shared.playableCopies(
+            accountScope: DownloadManager.scope, trackID: trackID)) ?? []
+        let entry = try? await AudioCache.shared.storedEntry(for: trackID)
+        let found = await Task.detached(priority: .userInitiated) { () -> [String: LocalCopy] in
+            var copies: [String: LocalCopy] = [:]
+            for file in files {
+                guard let tier = AudioQualityCheck.localLevel(
+                    url: file.url, reported: file.descriptor.identity.quality),
+                      copies[tier] == nil else { continue }
+                copies[tier] = LocalCopy(byteCount: file.descriptor.byteCount, isDownload: true)
+            }
+            if let entry,
+               let tier = AudioQualityCheck.localLevel(
+                   url: entry.fileURL, reported: entry.metadata.servedQuality),
+               copies[tier] == nil {
+                copies[tier] = LocalCopy(byteCount: entry.metadata.byteCount, isDownload: false)
+            }
+            return copies
+        }.value
+        guard !Task.isCancelled, player.currentTrack?.id == trackID else { return }
+        localCopies = found
+        localTrackID = trackID
+    }
+
+    /// What VoiceOver adds to a row: playing, on this device (and how it
+    /// got there), on its way, or the estimated size.
+    private func rowAccessibilityValue(_ quality: AudioQuality, isCurrent: Bool,
+                                       local: LocalCopy?, progress: RowProgress?) -> String {
+        var parts: [String] = []
+        if isCurrent { parts.append(String(localized: "正在播放")) }
+        if let local {
+            parts.append((local.isDownload ? String(localized: "已下载") : String(localized: "已缓存"))
+                + " · " + localSizeText(local))
+        }
+        if let progress { parts.append(progress.label) }
+        if local == nil, progress == nil, let size = sizeText(quality) { parts.append(size) }
+        return parts.joined(separator: "，")
+    }
+
+    private var qualityOptionsPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if player.externalSource == nil, let provider = player.currentTrack?.provider {
+                    PlatformMark(provider: provider, size: 14)
+                } else {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                Text(sourceName)
+                    .font(.system(size: optionFontSize - 1, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 13)
+            .padding(.bottom, 10)
+
+            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 16)
+
+            VStack(spacing: 0) {
+                ForEach(AudioQuality.allCases) { quality in
+                    let isCurrent = currentQuality == quality
+                    let local = localCopy(quality)
+                    let progress = rowProgress(quality)
+                    Button {
+                        // Capture the service itself before dismissing: on iOS
+                        // the popover teardown must not drop the switch task.
+                        let service = player
+                        showsOptions = false
+                        Task { await service.switchAudioQuality(to: quality, alwaysHighest: false) }
+                    } label: {
+                        HStack(spacing: 14) {
+                            Text(quality.displayName)
+                                .font(.system(size: optionFontSize, weight: isCurrent ? .semibold : .regular))
+                                .foregroundStyle(isCurrent ? Color.black : Color.white.opacity(0.94))
+                                .lineLimit(1)
+                                .padding(.horizontal, 11)
+                                .frame(minWidth: 56, minHeight: 26)
+                                .background(Capsule().fill(isCurrent ? Color.white : .clear))
+                                .overlay {
+                                    Capsule().strokeBorder(
+                                        isCurrent ? Color.clear : Color.white.opacity(0.45),
+                                        lineWidth: 0.75)
+                                }
+                                .frame(width: 78, alignment: .leading)
+                            if let progress {
+                                HStack(spacing: 6) {
+                                    if let fraction = progress.fraction {
+                                        ProgressView(value: fraction)
+                                            .progressViewStyle(.linear)
+                                            .frame(width: 28)
+                                    } else if progress.isActive {
+                                        ProgressView().controlSize(.mini)
+                                    }
+                                    Text(progress.label)
+                                        .font(.system(size: optionFontSize - 2))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(Color.white.opacity(0.75))
+                                .monospacedDigit()
+                            } else if let local {
+                                Text(localSizeText(local))
+                                    .font(.system(size: optionFontSize))
+                                    .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.72))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            } else if let size = sizeText(quality) {
+                                Text(size)
+                                    .font(.system(size: optionFontSize))
+                                    .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.72))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            if local != nil {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(height: optionRowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : [.isButton])
+                    .accessibilityValue(rowAccessibilityValue(
+                        quality, isCurrent: isCurrent, local: local, progress: progress))
+                }
+            }
+            .padding(.vertical, 8)
+
+            Divider().overlay(Color.white.opacity(0.18)).padding(.horizontal, 16)
+
             Button {
                 let service = player
                 showsOptions = false
-                // Let the sheet finish dismissing before presenting the
+                // Let the popover finish dismissing before presenting the
                 // source picker, or iOS drops the second presentation.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     Self.openSourcePicker(player: service)
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text("音源优选")
-                        .font(.system(size: optionFontSize))
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: optionFontSize - 1, weight: .medium))
+                    Text("切换音源")
+                        .font(.system(size: optionFontSize, weight: .medium))
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.65))
                 }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 8)
-                .frame(height: optionRowHeight)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .frame(height: optionRowHeight + 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(6)
-        .frame(width: panelWidth)
-        .frame(maxWidth: panelWidth == nil ? .infinity : nil)
-        .tint(.primary)
+        .frame(width: 250)
+        .background(Color.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+        }
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
+        .task(id: localReloadKey) { await loadLocal() }
+        .onChange(of: cacheProgress.value) { value in
+            // A finished cache transfer becomes a local copy: reread the
+            // files so its tier gains the checkmark and real size.
+            guard let value, (value.fraction ?? 0) >= 1,
+                  value.trackID == player.currentTrack?.id else { return }
+            Task { await loadLocal() }
+        }
     }
 
     private var badgeLabel: some View {
@@ -223,31 +451,82 @@ struct NowPlayingQualityControl: View {
     }
 }
 
-/// macOS shows the options in a popover by the badge. On iOS the badge
-/// sits near the bottom of the screen, so a compact popover there is
-/// clipped (tiers cut off, taps landing outside dismiss instead of
-/// switching); a sheet with a detent tall enough for every tier plus
-/// 音源优选 shows them all with full-size rows.
+/// The song cache's transfer progress, for the quality panel's rows.
+///
+/// Nothing observable reports it yet: `AudioCache` is an actor with no
+/// published state, `QueuePrefetcher` is a plain class, and the streaming
+/// cache writer counts bytes privately. Whoever wires one of those up
+/// feeds this instead: `update` as bytes land (fraction nil while the
+/// size is unknown), `finish` once the entry is committed — the panel
+/// then rereads the local files and the tier's checkmark takes over —
+/// and `clear` when the next transfer starts or the song moves on.
+@MainActor
+final class QualityCacheProgress: ObservableObject {
+    static let shared = QualityCacheProgress()
+
+    struct Value: Equatable {
+        let trackID: Int
+        let quality: AudioQuality
+        /// 0...1, or nil while the transfer's size is unknown.
+        let fraction: Double?
+    }
+
+    @Published private(set) var value: Value?
+
+    private init() {}
+
+    func update(trackID: Int, quality: AudioQuality, fraction: Double?) {
+        value = Value(trackID: trackID, quality: quality,
+                      fraction: fraction.map { min(max($0, 0), 1) })
+    }
+
+    func finish(trackID: Int, quality: AudioQuality) {
+        update(trackID: trackID, quality: quality, fraction: 1)
+    }
+
+    func clear() {
+        value = nil
+    }
+
+    /// The live transfer for one song at one tier, if that is what is
+    /// caching now.
+    func value(trackID: Int, quality: AudioQuality) -> Value? {
+        guard let value, value.trackID == trackID, value.quality == quality else { return nil }
+        return value
+    }
+}
+
+/// Both platforms show the options in a glass popover by the badge,
+/// arrow pointing at it, the way the reference does. On iPhone a popover
+/// normally adapts to a sheet, so compact adaptation is pinned to
+/// popover where available (iOS 16.4+); older iOS keeps a sheet.
 private struct QualityOptionsPresentation<Panel: View>: ViewModifier {
     @Binding var isPresented: Bool
     @ViewBuilder var panel: () -> Panel
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        content.sheet(isPresented: $isPresented) {
-            panel()
-                .padding(.horizontal, 10)
-                .padding(.top, 14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .presentationDetents([.height(430)])
-                .presentationDragIndicator(.visible)
-                // The player page disables interactive dismissal so only a
-                // top-region pull closes it; this sheet keeps its own.
-                .interactiveDismissDisabled(false)
+        if #available(iOS 16.4, *) {
+            content.popover(isPresented: $isPresented, arrowEdge: .bottom) {
+                panel()
+                    .presentationCompactAdaptation(.popover)
+                    .presentationBackground(.ultraThinMaterial)
+            }
+        } else {
+            content.sheet(isPresented: $isPresented) {
+                panel()
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .padding(.top, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .presentationDetents([.height(440)])
+                    .presentationDragIndicator(.visible)
+                    .interactiveDismissDisabled(false)
+            }
         }
         #else
-        content.popover(isPresented: $isPresented, arrowEdge: .top) {
+        content.popover(isPresented: $isPresented, arrowEdge: .bottom) {
             panel()
+                .presentationBackground(.ultraThinMaterial)
         }
         #endif
     }

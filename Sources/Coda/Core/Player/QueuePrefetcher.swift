@@ -184,17 +184,26 @@ final class QueuePrefetcher {
 
     private func run(_ request: QueuePrefetchRequest, ticket: Int) async {
         let tracks = limits.window(request.tracks)
+        // The first upcoming song is exempt from the window's byte budget:
+        // it is fetched however large it is, and its bytes do not consume
+        // the budget the songs behind it share. Only that one song — if it
+        // is already downloaded or cached, the guarantee is met and no
+        // later song inherits the exemption.
+        let exemptTrackID = tracks.first(where: { $0.id != request.currentTrackID })?.id
         while let track = tracks.first(where: { !visitedTrackIDs.contains($0.id) && !pendingDownloadTrackIDs.contains($0.id) }) {
             guard isCurrent(ticket) else { return }
             // Held: the next song waits for the release (`update`).
             guard !held else { return }
+            let exempt = track.id == exemptTrackID
             visitedTrackIDs.insert(track.id)
             if isDownloaded(track.id) { continue }
             do {
                 if let cached = try await cache.entry(for: track.id, goal: Self.goal(request.quality)) {
                     guard isCurrent(ticket) else { return }
-                    guard cached.metadata.byteCount <= limits.bytes - windowBytes else { windowStopped = true; return }
-                    windowBytes += cached.metadata.byteCount
+                    if !exempt {
+                        guard cached.metadata.byteCount <= limits.bytes - windowBytes else { windowStopped = true; return }
+                        windowBytes += cached.metadata.byteCount
+                    }
                     continue
                 }
                 guard isCurrent(ticket) else { return }
@@ -207,9 +216,10 @@ final class QueuePrefetcher {
                 let limitMB = await cacheLimitMB()
                 guard isCurrent(ticket) else { return }
                 // A song the cache could never hold is skipped; one the window
-                // has no room for ends the window.
+                // has no room for ends the window. The exempt first song is
+                // bounded only by what the cache itself can hold.
                 guard CachingAudioResourceLoader.canCache(contentLength: max(source.byteCount, 1), maximumSizeMB: limitMB) else { continue }
-                guard source.byteCount <= limits.bytes - windowBytes else { windowStopped = true; return }
+                guard exempt || source.byteCount <= limits.bytes - windowBytes else { windowStopped = true; return }
                 let stored: Int64?
                 do {
                     stored = try await store(source, track: track, quality: request.quality, limitMB: limitMB, ticket: ticket)
@@ -221,7 +231,7 @@ final class QueuePrefetcher {
                 }
                 guard isCurrent(ticket) else { return }
                 guard let stored else { continue }
-                windowBytes += stored
+                if !exempt { windowBytes += stored }
                 await completion(track)
                 if isCurrent(ticket) { completedTrackIDs.append(track.id) }
             } catch {
@@ -361,7 +371,9 @@ final class QueuePrefetcher {
     }
 
     /// The goal prefetch fills the cache for: the playback goal, at the
-    /// request's tier. Prefetch runs only while "always highest" is off.
+    /// request's tier. "Always highest" prefetches too: the request then
+    /// carries the master tier and `Goal.current` is not strict, so a
+    /// high-resolution copy satisfies it, exactly as in playback.
     static func goal(_ quality: String) -> QualityRace.Goal {
         var goal = QualityRace.Goal.current
         if let wanted = AudioQuality(rawValue: quality) { goal.wanted = wanted }

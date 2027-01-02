@@ -456,7 +456,7 @@ extension View {
 
 /// Every signed-in account's avatar, the first one in front. Wide, they all sit
 /// side by side; narrow, at most two peek out from behind the first.
-private struct LibraryAvatarStack: View {
+struct LibraryAvatarStack: View {
     typealias Entry = LibraryAccountEntry
 
     let entries: [Entry]

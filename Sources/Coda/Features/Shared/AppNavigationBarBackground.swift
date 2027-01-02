@@ -59,6 +59,10 @@ private struct AppTabRootTitleKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
 
+private struct TopCapsuleActiveKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private struct PhoneLandscapeChromeKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -68,6 +72,12 @@ extension EnvironmentValues {
     var phoneLandscapeChrome: Bool {
         get { self[PhoneLandscapeChromeKey.self] }
         set { self[PhoneLandscapeChromeKey.self] = newValue }
+    }
+
+    /// The floating top capsule replaces the tab roots' large titles.
+    var topCapsuleActive: Bool {
+        get { self[TopCapsuleActiveKey.self] }
+        set { self[TopCapsuleActiveKey.self] = newValue }
     }
 
     var appMainTitleHidden: Bool {
@@ -93,6 +103,7 @@ struct AppTabRootTitleHeader: View {
     /// Space the page already puts between the title and the next row.
     var pageGapBelow: CGFloat = 0
     @Environment(\.appTabRootTitle) private var title
+    @Environment(\.topCapsuleActive) private var topCapsuleActive
     private var phoneLayout = PhonePageLayout()
 
     init(pageGapBelow: CGFloat = 0) {
@@ -114,8 +125,17 @@ struct AppTabRootTitleHeader: View {
                 .anchorPreference(key: AppTabRootTitleBoundsKey.self, value: .bounds) { $0 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, phoneLayout.contentInset)
+                // Capsule mode: the 48pt floating capsule is taller than
+                // the title line it replaces; reserve the difference so
+                // the first content row clears it at rest, while scrolled
+                // content still passes under the glass.
+                .padding(.top, topCapsuleActive ? 14 : 0)
                 .padding(.bottom, Self.gapBelow - pageGapBelow)
                 .allowsHitTesting(false)
+                // Capsule mode: keep the layout space, hide the title
+                // itself; the floating capsule sits in its place.
+                .opacity(topCapsuleActive ? 0 : 1)
+                .accessibilityHidden(topCapsuleActive)
         }
     }
 }
@@ -168,6 +188,7 @@ private struct AppRootNavigationTitle: ViewModifier {
     #if os(iOS)
     var phoneLayout = PhonePageLayout()
     @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
+    @Environment(\.topCapsuleActive) private var topCapsuleActive
     @Environment(\.appMainTitleHidden) private var mainTitleHidden
     private var drawsTitle: Bool { tabRoot && phoneLayout.isEnabled && !phoneLandscapeChrome }
     #endif
@@ -186,11 +207,19 @@ private struct AppRootNavigationTitle: ViewModifier {
             .toolbar {
                 if drawsTitle {
                     ToolbarItem(placement: .principal) {
+                        // Capsule mode: the floating capsule already names
+                        // the page, so the inline title that normally
+                        // fades in once the large title scrolls away must
+                        // never appear — it landed under the capsule and
+                        // doubled its label. The (invisible) principal
+                        // item stays so the system title doesn't take
+                        // its place; navigationTitle itself is kept for
+                        // pushed pages' back buttons.
                         Text(title)
                             .font(.headline)
-                            .opacity(mainTitleHidden ? 1 : 0)
+                            .opacity(mainTitleHidden && !topCapsuleActive ? 1 : 0)
                             .animation(.easeInOut(duration: 0.2), value: mainTitleHidden)
-                            .accessibilityHidden(!mainTitleHidden)
+                            .accessibilityHidden(topCapsuleActive || !mainTitleHidden)
                     }
                 }
             }

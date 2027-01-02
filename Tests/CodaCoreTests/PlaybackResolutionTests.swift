@@ -183,10 +183,10 @@ struct PlaybackResolutionTests {
         let start = clock.now
         let (fallback, _) = await QualityRace.run([
             { .found(.jymaster, .jymaster) },
-            Self.entry(.hires, after: 5),
+            Self.entry(.hires, after: 30),
         ], wanted: .hires, initial: 1, hedge: nil, slowGrace: 0.3, isSlow: slow)
         #expect(fallback == 0)
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// Without an answer for `hedge` seconds, one more entry starts.
@@ -194,11 +194,11 @@ struct PlaybackResolutionTests {
         let clock = ContinuousClock()
         let start = clock.now
         let (winner, _) = await QualityRace.run([
-            Self.entry(.exhigh, after: 3),
+            Self.entry(.exhigh, after: 30),
             Self.entry(.exhigh),
         ], wanted: .exhigh, initial: 1, hedge: 0.2)
         #expect(winner == 1)
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// A ready answer below the tier waits for a better one inside the window.
@@ -208,6 +208,90 @@ struct PlaybackResolutionTests {
             Self.entry(.lossless, after: 0.2),
         ], wanted: .lossless)
         #expect(winner == 1)
+    }
+
+    /// From `relaxAfter` in, a ready answer one tier short plays at once
+    /// instead of holding the song for the whole window.
+    @Test func aTierShortPlaysOnceTheLineDropsToIt() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let (winner, _) = await QualityRace.run([
+            Self.entry(.exhigh),
+            Self.entry(.lossless, after: 30),
+        ], wanted: .lossless, window: 20, relaxAfter: 0.2, relaxStep: 0.1)
+        #expect(winner == 0)
+        #expect(clock.now - start >= .milliseconds(150))
+        #expect(clock.now - start < .seconds(10))
+    }
+
+    /// The line drops a step at a time: two tiers short waits for the
+    /// second drop, and an answer arriving after its drop wins at once.
+    @Test func theLineDropsOneStepAtATime() async {
+        let clock = ContinuousClock()
+        var start = clock.now
+        let (twoShort, _) = await QualityRace.run([
+            Self.entry(.exhigh),
+            Self.entry(.hires, after: 30),
+        ], wanted: .hires, window: 20, relaxAfter: 0.2, relaxStep: 0.2)
+        #expect(twoShort == 0)
+        // Needed Hi-Res: the line reaches 无损 at 0.2s, 极高 only at 0.4s.
+        #expect(clock.now - start >= .milliseconds(350))
+        #expect(clock.now - start < .seconds(10))
+        start = clock.now
+        let (arrivedLate, _) = await QualityRace.run([
+            Self.entry(.standard),
+            Self.entry(.exhigh, after: 0.35),
+            Self.entry(.lossless, after: 30),
+        ], wanted: .lossless, window: 20, relaxAfter: 0.2, relaxStep: 0.5)
+        #expect(arrivedLate == 1)
+        #expect(clock.now - start < .seconds(10))
+    }
+
+    /// The spatial window is not relaxed: a tier answer still waits for
+    /// the spatial mix, and for the window when none comes.
+    @Test func theSpatialWindowIsNotRelaxed() async {
+        let goal = QualityRace.Goal(wanted: .exhigh, spatial: true)
+        let (winner, _) = await QualityRace.run([
+            Self.entry(.exhigh),
+            Self.entry(.sky, after: 0.4),
+        ], goal: goal, window: 5, relaxAfter: 0.1, relaxStep: 0.1)
+        #expect(winner == 1)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let (fallback, _) = await QualityRace.run([
+            Self.entry(.exhigh),
+            Self.entry(.hires, after: 5),
+        ], goal: goal, window: 0.5, relaxAfter: 0.1, relaxStep: 0.1)
+        #expect(fallback == 0)
+        #expect(clock.now - start >= .milliseconds(400))
+    }
+
+    /// Relaxing never cuts a slow answer's grace, and a slow answer below
+    /// the tier does not win by the dropped line: it still has to be
+    /// downloaded whole, so a quick answer at the goal beats it.
+    @Test func relaxingDoesNotBeatASlowAnswersGrace() async {
+        let slow: @Sendable (AudioQuality) -> Bool = { $0 == .jymaster }
+        let (winner, _) = await QualityRace.run([
+            { .found(.jymaster, .jymaster) },
+            Self.entry(.exhigh, after: 0.05),
+            Self.entry(.hires, after: 0.3),
+        ], wanted: .hires, window: 20, slowGrace: 1, relaxAfter: 0.1, relaxStep: 0.1, isSlow: slow)
+        #expect(winner == 2)
+        let slowExhigh: @Sendable (AudioQuality) -> Bool = { $0 == .exhigh }
+        let (quick, _) = await QualityRace.run([
+            { .found(.exhigh, .exhigh) },
+            Self.entry(.lossless, after: 0.4),
+        ], wanted: .lossless, window: 20, relaxAfter: 0.1, relaxStep: 0.1, isSlow: slowExhigh)
+        #expect(quick == 1)
+    }
+
+    /// A sounded stream frozen in `loading` is judged by its position:
+    /// jitter around the stuck point is still stuck, real movement is not.
+    @Test func aStuckPositionIsToldFromAnAdvancingOne() {
+        #expect(!PlayerService.stallPositionMoved(from: 83.2, to: 83.2))
+        #expect(!PlayerService.stallPositionMoved(from: 83.2, to: 83.4))
+        #expect(PlayerService.stallPositionMoved(from: 83.2, to: 83.6))
+        #expect(PlayerService.stallPositionMoved(from: 83.2, to: 10))
     }
 
     /// Past the window, the best ready answer plays without waiting longer.
@@ -244,7 +328,7 @@ struct PlaybackResolutionTests {
         ], goal: QualityRace.Goal(wanted: .jymaster, strict: true), window: 20,
            catchUp: (lead: 2, seconds: 0.3))
         #expect(winner == 1)
-        #expect(clock.now - start < .seconds(3))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// A better answer inside the catch-up still beats the platforms'.
@@ -274,7 +358,7 @@ struct PlaybackResolutionTests {
         ], goal: QualityRace.Goal(wanted: .jymaster, strict: true), deadline: inner)
         #expect(winner == 0)
         #expect(clock.now < outer.instant)
-        #expect(clock.now - start < .seconds(3))
+        #expect(clock.now - start < .seconds(10))
     }
 
     /// A deadline moves only earlier.

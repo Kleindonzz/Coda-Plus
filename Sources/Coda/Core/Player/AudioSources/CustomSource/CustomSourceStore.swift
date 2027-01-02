@@ -70,7 +70,7 @@ final class CustomSourceStore: ObservableObject {
     private var measurements: [String: Task<Void, Never>] = [:]
     private var runtimes: [String: LXScriptRuntime] = [:]
     /// Finishes only once the runtime is registered, so every waiter can use it.
-    private var loading: [String: (token: UUID, task: Task<LXScriptRuntime.Capabilities, Error>)] = [:]
+    private var loading: [String: (token: UUID, runtime: LXScriptRuntime, task: Task<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>)] = [:]
     private let fileURL: URL
 
     init(fileURL: URL = CodaDirectories.applicationSupport("CustomSources").appendingPathComponent("sources.json")) {
@@ -236,16 +236,23 @@ final class CustomSourceStore: ObservableObject {
 
     /// The loaded runtime and its declared platforms, loading the script on first use.
     func runtime(for id: String) async throws -> (LXScriptRuntime, LXScriptRuntime.Capabilities) {
-        let capabilities = try await capabilities(of: id)
-        guard let runtime = runtimes[id] else { throw LXScriptRuntime.RuntimeError.notLoaded }
-        return (runtime, capabilities)
+        try await loadedRuntime(of: id)
     }
 
     @discardableResult
     private func capabilities(of id: String) async throws -> LXScriptRuntime.Capabilities {
+        try await loadedRuntime(of: id).1
+    }
+
+    /// The runtime comes back from the load itself, never re-read from
+    /// `runtimes`: a waiter resuming after another caller unloaded or
+    /// replaced the script would otherwise find the dictionary empty and
+    /// report a just-loaded script as not loaded (and its entries would
+    /// sit out the race). Concurrent callers share the one load task.
+    private func loadedRuntime(of id: String) async throws -> (LXScriptRuntime, LXScriptRuntime.Capabilities) {
         if let pending = loading[id] { return try await pending.task.value }
         guard let source = sources.first(where: { $0.id == id }) else { throw LXScriptRuntime.RuntimeError.notLoaded }
-        if runtimes[id] != nil { return source.capabilities ?? [:] }
+        if let runtime = runtimes[id] { return (runtime, source.capabilities ?? [:]) }
 
         let runtime = LXScriptRuntime(name: source.name)
         runtime.onUpdateNotice = { [weak self] notice in
@@ -254,11 +261,11 @@ final class CustomSourceStore: ObservableObject {
         statuses[id] = .loading
         let token = UUID()
         let task = Task { try await self.load(source, into: runtime, token: token) }
-        loading[id] = (token, task)
+        loading[id] = (token, runtime, task)
         return try await task.value
     }
 
-    private func load(_ source: CustomSource, into runtime: LXScriptRuntime, token: UUID) async throws -> LXScriptRuntime.Capabilities {
+    private func load(_ source: CustomSource, into runtime: LXScriptRuntime, token: UUID) async throws -> (LXScriptRuntime, LXScriptRuntime.Capabilities) {
         let id = source.id
         do {
             let capabilities = try await runtime.load(script: source.script, info: source.info)
@@ -281,7 +288,7 @@ final class CustomSourceStore: ObservableObject {
                 sources[index].capabilities = capabilities
                 save()
             }
-            return capabilities
+            return (runtime, capabilities)
         } catch {
             runtime.close()
             if loading[id]?.token == token {
@@ -297,8 +304,13 @@ final class CustomSourceStore: ObservableObject {
     private func unload(_ id: String) {
         measurements.removeValue(forKey: id)?.cancel()
         latencies[id] = nil
-        loading[id]?.task.cancel()
-        loading[id] = nil
+        // Close the in-flight runtime too, not just cancel its task: an
+        // unclosed script keeps evaluating beside its replacement, two
+        // JS contexts for one script firing requests and timers.
+        if let pending = loading.removeValue(forKey: id) {
+            pending.task.cancel()
+            pending.runtime.close()
+        }
         runtimes.removeValue(forKey: id)?.close()
         statuses[id] = .idle
         updateNotices[id] = nil

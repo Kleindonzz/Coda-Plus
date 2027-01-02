@@ -188,6 +188,13 @@ enum AppAnimation {
     static let standard = Animation.easeInOut(duration: 0.25)
     static let smooth = Animation.easeInOut(duration: 0.35)
     static let spring = Animation.spring(response: 0.35, dampingFraction: 0.7)
+    /// Liquid Glass motion vocabulary (iOS 27 spec, shared by the top
+    /// capsule, tab bar, press styles and toasts): press grows with a
+    /// small elastic overshoot, morph is near-critically damped,
+    /// release may overshoot because momentum earned it.
+    static let press = Animation.spring(response: 0.32, dampingFraction: 0.62)
+    static let morph = Animation.spring(response: 0.34, dampingFraction: 0.78)
+    static let release = Animation.spring(response: 0.38, dampingFraction: 0.72)
     static let bouncy = Animation.spring(response: 0.4, dampingFraction: 0.6)
     static let snappy = Animation.spring(response: 0.25, dampingFraction: 0.8)
 

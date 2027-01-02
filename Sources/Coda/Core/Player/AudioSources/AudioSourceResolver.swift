@@ -308,6 +308,12 @@ actor AudioSourceFailureMemory {
 /// A slow answer (`isSlow`: an encrypted file that has to be downloaded whole
 /// before it plays) does not win at once even at the expected tier: for
 /// `slowGrace` seconds the race looks on for one that plays straight away.
+///
+/// Below the expected tier the wait is not all-or-nothing: from `relaxAfter`
+/// seconds in, the tier a quick answer needs to win at once drops one step
+/// every `relaxStep` seconds, so a ready answer a tier short starts the song
+/// instead of holding it for the whole window. The spatial mix is never
+/// relaxed this way: its window stays as it was.
 enum QualityRace {
     /// How long a ready answer below the expected tier waits for a better one.
     static let window: TimeInterval = 6
@@ -315,6 +321,10 @@ enum QualityRace {
     static let spatialWindow: TimeInterval = 3
     /// How long a slow answer that meets the goal waits for a quick one.
     static let slowGrace: TimeInterval = 2
+    /// When the acceptable tier starts dropping, a step at a time.
+    static let relaxAfter: TimeInterval = 1.0
+    /// How often the acceptable tier drops another step.
+    static let relaxStep: TimeInterval = 0.5
     /// How much earlier than the race around it a nested race ends, so its
     /// best answer arrives while the outer race is still waiting.
     static let nestedLead: TimeInterval = 0.2
@@ -380,12 +390,17 @@ enum QualityRace {
                         spatial: settings.preferSpatialAudio)
         }
 
+        /// The lowest tier rank that meets the goal at once: the wanted tier
+        /// itself for the "母带" stop, high-resolution lossless for "最高".
+        var neededRank: Int {
+            let wantedRank = DownloadSourceSearch.rank(wanted)
+            return strict ? wantedRank : min(wantedRank, DownloadSourceSearch.rank(.hires))
+        }
+
         /// The tier alone; the spatial mix is judged separately.
         func meetsTier(_ served: AudioQuality?) -> Bool {
             guard let served else { return false }
-            let wantedRank = DownloadSourceSearch.rank(wanted)
-            let needed = strict ? wantedRank : min(wantedRank, DownloadSourceSearch.rank(.hires))
-            return DownloadSourceSearch.rank(served) >= needed
+            return DownloadSourceSearch.rank(served) >= neededRank
         }
 
         /// Wins at once: the spatial mix when it is wanted, else the tier.
@@ -405,6 +420,8 @@ enum QualityRace {
         case hedge(Int)
         /// A slow answer has waited long enough for a quick one.
         case graceEnded
+        /// The acceptable tier dropped to this rank.
+        case relaxed(Int)
     }
 
     static func run<T: Sendable>(
@@ -414,10 +431,12 @@ enum QualityRace {
         initial: Int = .max,
         hedge: TimeInterval? = nil,
         slowGrace: TimeInterval = QualityRace.slowGrace,
+        relaxAfter: TimeInterval = QualityRace.relaxAfter,
+        relaxStep: TimeInterval = QualityRace.relaxStep,
         isSlow: (@Sendable (T) -> Bool)? = nil
     ) async -> (winner: Int?, answers: [Answer<T>?]) {
         await run(entries, goal: Goal(wanted: wanted), window: window, initial: initial, hedge: hedge,
-                  slowGrace: slowGrace, isSlow: isSlow)
+                  slowGrace: slowGrace, relaxAfter: relaxAfter, relaxStep: relaxStep, isSlow: isSlow)
     }
 
     /// When nothing wins at once: the spatial mix if it was wanted and came,
@@ -429,6 +448,11 @@ enum QualityRace {
     ///   - catchUp: once the first `lead` entries have all answered and one
     ///     of them has a stream, the others have at most `seconds` more to
     ///     beat it, rather than the rest of the window.
+    ///   - relaxAfter: from this long into the race, the tier a quick answer
+    ///     needs to win at once drops one step every `relaxStep` seconds,
+    ///     down to the lowest tier. Never for the spatial mix, and never
+    ///     past a slow answer at the goal still in its grace: that wait is
+    ///     for a quick answer at the goal, not for a lower tier.
     static func run<T: Sendable>(
         _ entries: [@Sendable () async -> Answer<T>],
         goal: Goal,
@@ -438,6 +462,8 @@ enum QualityRace {
         hedge: TimeInterval? = nil,
         catchUp: (lead: Int, seconds: TimeInterval)? = nil,
         slowGrace: TimeInterval = QualityRace.slowGrace,
+        relaxAfter: TimeInterval = QualityRace.relaxAfter,
+        relaxStep: TimeInterval = QualityRace.relaxStep,
         isSlow: (@Sendable (T) -> Bool)? = nil
     ) async -> (winner: Int?, answers: [Answer<T>?]) {
         guard !entries.isEmpty else { return (nil, []) }
@@ -457,6 +483,18 @@ enum QualityRace {
                     return .hedge(round)
                 }
             }
+            // One tick per step down to the lowest tier; a tick past the
+            // window simply never lands, the window ends the race first.
+            if !goal.spatial, goal.neededRank > 0, relaxAfter.isFinite, relaxStep.isFinite {
+                for drop in 1...goal.neededRank {
+                    let at = max(0, relaxAfter) + Double(drop - 1) * max(0, relaxStep)
+                    let line = goal.neededRank - drop
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: UInt64(at * 1_000_000_000))
+                        return .relaxed(line)
+                    }
+                }
+            }
             group.addTask {
                 // The deadline may be pulled in while the race waits.
                 let clock = ContinuousClock()
@@ -472,6 +510,13 @@ enum QualityRace {
             var answers: [Answer<T>?] = Array(repeating: nil, count: entries.count)
             var remaining = entries.count
             var best: (index: Int, rank: Int)?
+            /// The best answer that plays straight away, and the tier it
+            /// serves: the one a dropped acceptable line can let win. A slow
+            /// answer never wins this way; it still has to be downloaded.
+            var bestQuick: (index: Int, rank: Int, servedRank: Int)?
+            /// The tier rank a quick answer needs to win at once right now,
+            /// once the line has started dropping; nil before that.
+            var relaxedLine: Int?
             var windowEnded = false
             var graceStarted = false
             var graceEnded = false
@@ -495,6 +540,9 @@ enum QualityRace {
                             : (served.map(DownloadSourceSearch.rank) ?? -1) * 2
                         if !slow { rank += 1 }
                         if best == nil || rank > best!.rank { best = (index, rank) }
+                        if !slow, bestQuick == nil || rank > bestQuick!.rank {
+                            bestQuick = (index, rank, served.map(DownloadSourceSearch.rank) ?? -1)
+                        }
                         if slow, goal.meets(served), !graceStarted {
                             graceStarted = true
                             group.addTask {
@@ -513,8 +561,17 @@ enum QualityRace {
                     graceEnded = true
                 case .hedge(let round):
                     startNext = round == hedgeRound ? 1 : 0
+                case .relaxed(let line):
+                    relaxedLine = min(relaxedLine ?? line, line)
                 }
                 if graceEnded, let best, best.rank >= 200 { return (best.index, answers) }
+                // The line has dropped to what a ready quick answer serves:
+                // it plays now rather than at the window. A slow answer at
+                // the goal (rank 200) keeps its grace instead.
+                if let relaxedLine, (best?.rank ?? 0) < 200,
+                   let bestQuick, bestQuick.servedRank >= relaxedLine {
+                    return (bestQuick.index, answers)
+                }
                 if let catchUp, !caughtUp, best != nil, leadAnswered >= min(catchUp.lead, entries.count) {
                     caughtUp = true
                     deadline.pull(to: ContinuousClock.now + .seconds(max(0, catchUp.seconds)))

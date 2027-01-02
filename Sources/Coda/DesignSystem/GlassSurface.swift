@@ -303,8 +303,8 @@ private struct PressDeformation: ViewModifier {
             content
                 .scaleEffect(x: sx, y: sy)
                 .offset(x: stretch.width * 60, y: stretch.height * 60)
-                .animation(pressed ? .spring(response: 0.22, dampingFraction: 0.62)
-                                   : .spring(response: 0.42, dampingFraction: 0.48), value: pressed)
+                .animation(pressed ? AppAnimation.press
+                                   : AppAnimation.release, value: pressed)
                 .animation(.interactiveSpring(response: 0.18, dampingFraction: 0.7), value: stretch)
         } else {
             content
@@ -485,7 +485,7 @@ private struct MacGlassCircleHoverAnimation: ViewModifier {
             }
             .scaleEffect(scale)
             .animation(reduceMotion ? .easeOut(duration: 0.15)
-                                    : .spring(response: 0.32, dampingFraction: 0.55),
+                                    : AppAnimation.press,
                        value: scale)
             .animation(.easeOut(duration: 0.18), value: highlight)
             .scrollAwareHover(pointingHand: true) { isHovering in

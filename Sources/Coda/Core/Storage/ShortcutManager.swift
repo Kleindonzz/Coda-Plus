@@ -140,7 +140,7 @@ private struct ShortcutBindings: Codable, Equatable {
 
     static var defaults: Self {
         // Global hotkeys are opt-in; resetting must not claim system-wide key combinations.
-        Self(app: Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.map { ($0, $0.defaultShortcut) }), global: [:])
+        Self(app: Dictionary(ShortcutAction.allCases.map { ($0, $0.defaultShortcut) }, uniquingKeysWith: { first, _ in first }), global: [:])
     }
 }
 

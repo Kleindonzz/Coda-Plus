@@ -23,7 +23,7 @@ private final class FakeDownloadTransport: DownloadTransport {
     }
     func restoreTasks() async -> [String: Int64] {
         await beforeRestore?()
-        return Dictionary(uniqueKeysWithValues: existing.map { ($0, restoredReceivedBytes[$0, default: 0]) })
+        return Dictionary(existing.map { ($0, restoredReceivedBytes[$0, default: 0]) }, uniquingKeysWith: { first, _ in first })
     }
     func completedDownloads() throws -> [CompletedDownload] {
         guard FileManager.default.fileExists(atPath: inbox.path) else { return [] }

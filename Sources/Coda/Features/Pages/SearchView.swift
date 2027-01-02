@@ -342,6 +342,7 @@ struct SearchView: View {
     #if os(iOS)
     @Environment(\.iPadChrome) private var iPadChrome
     @Environment(\.phoneLandscapeChrome) private var phoneLandscapeChrome
+    @Environment(\.topCapsuleActive) private var topCapsuleActive
     @Environment(\.pushedDestination) private var pushedDestination
     /// Phone portrait tab root: the 探索/search row sits where the
     /// navigation bar would be, so the bar itself is hidden (below) and
@@ -506,6 +507,7 @@ struct SearchView: View {
                              : hidesNavigationBarForHeader
                                 ? exploreHeaderTopPadding + 48
                                     + AppTabRootTitleHeader.gapBelow - Theme.Spacing.component
+                                    + (topCapsuleActive ? 56 : 0)
                                 : Theme.Spacing.small + 48 + AppTabRootTitleHeader.gapBelow)
             }
             .overlay(alignment: .top) { exploreStickyHeader }
@@ -552,6 +554,11 @@ struct SearchView: View {
     /// and field text sized to match, content scrolls underneath.
     private var exploreStickyHeader: some View {
         HStack(alignment: .center, spacing: Theme.Spacing.control) {
+            // Capsule mode: the floating top capsule carries the title,
+            // so the 探索 capsule leaves the layout entirely — keeping it
+            // invisible-but-present pushed the search field off-center.
+            // The field then spans the full row with symmetric insets.
+            if !topCapsuleActive {
             // Tapping 探索 scrolls the page back to the top, like
             // re-tapping a bottom tab. The whole capsule is the target.
             Button {
@@ -571,6 +578,7 @@ struct SearchView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(.isHeader)
             .accessibilityHint("回到页面顶部")
+            }
             glassSearchField
                 .frame(maxWidth: .infinity)
                 .frame(height: 48)
@@ -581,7 +589,11 @@ struct SearchView: View {
         // symmetric. The top padding above still lands the 探索 text
         // on the same line as the other tab roots' titles.
         .padding(.horizontal, phoneLayout.contentInset)
-        .padding(.top, exploreHeaderTopPadding)
+        // Capsule mode: the floating top capsule sits above this row, so
+        // the search row (and the content padding above) shift down by
+        // the capsule's height instead of hiding under it.
+        .padding(.top, exploreHeaderTopPadding
+                 + (topCapsuleActive && hidesNavigationBarForHeader ? 56 : 0))
         // No upward offset into the navigation bar row: an offset row
         // sits outside the scroll view's bounds, hit testing stops at
         // those bounds, and the transparent system bar above it takes
@@ -876,7 +888,7 @@ private struct SearchTabPicker: View {
 /// segment selects it; dragging horizontally pulls the pill along with the
 /// finger (slightly squashed, liquid-style) and it snaps to the nearest
 /// segment on release. Vertical drags are left to the page scroll.
-private struct LiquidGlassSegmentedControl<Value: Hashable>: View {
+struct LiquidGlassSegmentedControl<Value: Hashable>: View {
     struct Option: Identifiable {
         let value: Value
         let title: Text
@@ -1270,7 +1282,17 @@ private struct SearchResultsView: View {
             }
             .buttonStyle(.cardPress)
             .homeCoverPlayButton(context: .album(id: album.id, name: album.name), title: album.name)
-            .contextMenu { versionMenu(aggregate.versions.albums[album.id]) { .album($0.id) } }
+            .contextMenu {
+                // Play/open first: the version menu alone is empty for
+                // single-platform albums, so long-press showed nothing.
+                Button {
+                    PlayerService.shared.play(context: .album(id: album.id, name: album.name))
+                } label: { Label("播放", systemImage: "play") }
+                Button { openDestination(.album(album.id)) } label: {
+                    Label("打开专辑", systemImage: "music.note.list")
+                }
+                versionMenu(aggregate.versions.albums[album.id]) { .album($0.id) }
+            }
         }
     }
 
@@ -1281,6 +1303,7 @@ private struct SearchResultsView: View {
             }
             .buttonStyle(.cardPress)
             .homeCoverPlayButton(context: .playlist(id: playlist.id, name: playlist.name), title: playlist.name)
+            .coverLongPressMenu(context: .playlist(id: playlist.id, name: playlist.name))
         }
     }
 
