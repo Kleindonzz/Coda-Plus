@@ -760,7 +760,7 @@ final class FluidBackgroundNativeView: PlatformView {
         display.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         #else
         let display = CADisplayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
-        display.preferredFramesPerSecond = 20
+        display.preferredFramesPerSecond = 30
         #endif
         display.add(to: .main, forMode: .common)
         link = display
@@ -770,11 +770,7 @@ final class FluidBackgroundNativeView: PlatformView {
         FrameMeter.record("动态背景", link: display)
         let now = CACurrentMediaTime()
         guard let lastTime else { self.lastTime = now; return }
-        #if os(iOS)
-        guard now - lastTime >= 1.0 / 22 else { return }
-        #else
         guard now - lastTime >= 1.0 / 32 else { return }
-        #endif
         let delta = min(now - lastTime, 0.1)
         self.lastTime = now
         dark += (targetDark - dark) * Float(1 - exp(-delta / 0.25))
